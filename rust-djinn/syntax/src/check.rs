@@ -212,7 +212,22 @@ fn check_expr(e: &Expr, scope: &Scope, muts: &HashSet<String>, old_ok: bool) -> 
                 check_expr(pred, &scope.with(&[var.to_string()]), muts, old_ok)
             };
             match &**m {
-                Method::Count { seq, var, pred } | Method::All { seq, var, pred } | Method::Any { seq, var, pred } | Method::Windows2All { seq, var, pred } => with_var(seq, var, pred),
+                Method::Count { seq, var, pred }
+                | Method::All { seq, var, pred }
+                | Method::Any { seq, var, pred }
+                | Method::Windows2All { seq, var, pred }
+                | Method::FilterSum { seq, var, pred } => with_var(seq, var, pred),
+                Method::MapSum { seq, var, body } => with_var(seq, var, body),
+                Method::RangeSum { lo, hi, filter, var, body } => {
+                    rec(lo)?;
+                    rec(hi)?;
+                    if let Some((fvar, pred)) = filter {
+                        bind_ok(scope, fvar, span)?;
+                        check_expr(pred, &scope.with(&[fvar.clone()]), muts, old_ok)?;
+                    }
+                    bind_ok(scope, var, span)?;
+                    check_expr(body, &scope.with(&[var.clone()]), muts, old_ok)
+                }
                 other => other.children().into_iter().try_for_each(rec),
             }
         }

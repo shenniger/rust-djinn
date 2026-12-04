@@ -265,8 +265,22 @@ impl Decl {
                     out.insert(v.clone());
                 }
                 ExprKind::Method(m) => {
-                    if let Method::Count { var, .. } | Method::All { var, .. } | Method::Any { var, .. } | Method::Windows2All { var, .. } = &**m {
-                        out.insert(var.clone());
+                    match &**m {
+                        Method::Count { var, .. }
+                        | Method::All { var, .. }
+                        | Method::Any { var, .. }
+                        | Method::Windows2All { var, .. }
+                        | Method::FilterSum { var, .. }
+                        | Method::MapSum { var, .. } => {
+                            out.insert(var.clone());
+                        }
+                        Method::RangeSum { filter, var, .. } => {
+                            if let Some((fv, _)) = filter {
+                                out.insert(fv.clone());
+                            }
+                            out.insert(var.clone());
+                        }
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -276,8 +290,24 @@ impl Decl {
                 x.clone()
             });
             if let ExprKind::Method(m) = &e.kind {
-                if let Method::Count { pred, .. } | Method::All { pred, .. } | Method::Any { pred, .. } | Method::Windows2All { pred, .. } = &**m {
-                    expr(pred, out);
+                match &**m {
+                    Method::Count { pred, .. }
+                    | Method::All { pred, .. }
+                    | Method::Any { pred, .. }
+                    | Method::Windows2All { pred, .. }
+                    | Method::FilterSum { pred, .. } => {
+                        expr(pred, out);
+                    }
+                    Method::MapSum { body, .. } => {
+                        expr(body, out);
+                    }
+                    Method::RangeSum { filter, body, .. } => {
+                        if let Some((_, pred)) = filter {
+                            expr(pred, out);
+                        }
+                        expr(body, out);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -669,6 +699,13 @@ impl Expr {
                     Method::Count { seq, var, pred } => Method::Count { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::All { seq, var, pred } => Method::All { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::Any { seq, var, pred } => Method::Any { seq: g(seq), var: var.clone(), pred: pred.clone() },
+                    Method::FilterSum { seq, var, pred } => Method::FilterSum { seq: g(seq), var: var.clone(), pred: pred.clone() },
+                    Method::MapSum { seq, var, body } => Method::MapSum { seq: g(seq), var: var.clone(), body: body.clone() },
+                    Method::RangeSum { lo, hi, filter, var, body } => {
+                        let lo = g(lo);
+                        let hi = g(hi);
+                        Method::RangeSum { lo, hi, filter: filter.clone(), var: var.clone(), body: body.clone() }
+                    }
                     Method::Windows2All { seq, var, pred } => Method::Windows2All { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::SizeBound { .. } | Method::SizeBits => (**m).clone(),
                 };
@@ -737,6 +774,12 @@ pub enum Method {
     All { seq: Expr, var: String, pred: Expr },
     Any { seq: Expr, var: String, pred: Expr },
     Sum(Expr),
+    /// `s.iter().filter(|var| pred).sum()`
+    FilterSum { seq: Expr, var: String, pred: Expr },
+    /// `s.iter().map(|var| body).sum()`
+    MapSum { seq: Expr, var: String, body: Expr },
+    /// `(lo..hi).map(|var| body).sum()` or `(lo..hi).filter(|fv| pred).map(|var| body).sum()`
+    RangeSum { lo: Expr, hi: Expr, filter: Option<(String, Expr)>, var: String, body: Expr },
     First(Expr),
     Last(Expr),
     Abs(Expr),
@@ -832,7 +875,16 @@ impl Method {
             Method::Contains(a, b) | Method::Min(a, b) | Method::Max(a, b) | Method::Pow(a, b) | Method::MapGet(a, b) | Method::ContainsKey(a, b) | Method::Rotate(_, a, b) | Method::Wrapping(_, a, b) => vec![a, b],
             Method::BitCount(_, x) => vec![x],
             Method::SizeBound { .. } | Method::SizeBits => vec![],
-            Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } => vec![seq, pred],
+            Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } | Method::FilterSum { seq, pred, .. } => vec![seq, pred],
+            Method::MapSum { seq, body, .. } => vec![seq, body],
+            Method::RangeSum { lo, hi, filter, body, .. } => {
+                let mut v = vec![lo, hi];
+                if let Some((_, pred)) = filter {
+                    v.push(pred);
+                }
+                v.push(body);
+                v
+            }
         }
     }
     /// Is the result a proposition (rather than a value)?

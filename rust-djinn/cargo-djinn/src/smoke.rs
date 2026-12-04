@@ -1536,6 +1536,44 @@ impl<'a> Lo<'a> {
                     }
                     Val::Int(if v.is_empty() { IntT::Lit(0) } else { IntT::Term(format!("(+ 0 {})", v.join(" "))) })
                 }
+                Method::FilterSum { seq, var, pred } => {
+                    let elems = self.seq(seq)?;
+                    let mut v = Vec::new();
+                    for el in elems {
+                        let t = match &el {
+                            Val::Int(t) => t.s(),
+                            _ => return Err("`.filter(..).sum()` over non-integers".into()),
+                        };
+                        let p = self.with(vec![(var.clone(), el)], |l| l.prop(pred))?;
+                        v.push(format!("(ite {p} {t} 0)"));
+                    }
+                    Val::Int(if v.is_empty() { IntT::Lit(0) } else { IntT::Term(format!("(+ 0 {})", v.join(" "))) })
+                }
+                Method::MapSum { seq, var, body } => {
+                    let elems = self.seq(seq)?;
+                    let mut v = Vec::new();
+                    for el in elems {
+                        let t = self.with(vec![(var.clone(), el)], |l| l.num(body))?;
+                        v.push(t.s());
+                    }
+                    Val::Int(if v.is_empty() { IntT::Lit(0) } else { IntT::Term(format!("(+ 0 {})", v.join(" "))) })
+                }
+                Method::RangeSum { lo, hi, filter, var, body } => {
+                    let l = self.num(lo)?.lit().ok_or("non-literal lower bound in range `.sum()`")?;
+                    let h = self.num(hi)?.lit().ok_or("non-literal upper bound in range `.sum()`")?;
+                    let mut v = Vec::new();
+                    for i in l..h {
+                        let iv = Val::Int(IntT::Lit(i));
+                        let t = self.with(vec![(var.clone(), iv.clone())], |l| l.num(body))?;
+                        if let Some((fvar, pred)) = filter {
+                            let p = self.with(vec![(fvar.clone(), iv)], |l| l.prop(pred))?;
+                            v.push(format!("(ite {p} {} 0)", t.s()));
+                        } else {
+                            v.push(t.s());
+                        }
+                    }
+                    Val::Int(if v.is_empty() { IntT::Lit(0) } else { IntT::Term(format!("(+ 0 {})", v.join(" "))) })
+                }
                 Method::First(s) | Method::Last(s) => {
                     self.needs_opt = true;
                     let elems = self.seq(s)?;
