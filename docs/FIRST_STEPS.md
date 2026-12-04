@@ -272,7 +272,9 @@ in [ANY.md](ANY.md). `example/choice` and the compression levels of
 ## Reference: The command line
 
 Everything the editor does is a `cargo djinn` subcommand, run in the crate
-directory (or with `--manifest-path`). The ones you will use:
+directory (or with `--manifest-path`). Pass `--no-default-features` and/or
+`--features LIST` to any command to work on a non-default Cargo feature profile
+(stored under `djinn/profiles/<profile>/`). The ones you will use:
 
 | Command | What it does |
 |---|---|
@@ -333,6 +335,7 @@ The bodies constrain the output. The forms you will use first:
 | `pub rel name(…) -> r: T { … }` | a relation: used by `fn`s, never implemented, may be ambiguous |
 | `#[decreases(e)]` `#[total]` | termination measure of a recursive `rel`; ask for its existence proof |
 | `#[override_smoke_test]` | skip the smoke-test for this declaration, when its bounded search cannot reach it (a 288-element table, say) |
+| `#[cfg(feature = "…")]` `#[cfg_attr(…, ensures(…))]` | conditional compilation on items, enum variants, struct fields, declarations, `match` arms, statements, and `requires`/`ensures` (use `djinn::solution!();` in `src/lib.rs` to pick the active profile's solution) |
 | `any x: T where c;` | a value the implementer chooses, within `c` — in a `fn` marked `#[weakly_specified]` (see [ANY.md](ANY.md)) |
 | `#[weakly_specified]` | required on every `fn` that has an `any` or calls one that does: the implementer's choices are reviewed by a human |
 

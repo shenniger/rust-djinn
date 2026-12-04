@@ -159,10 +159,27 @@ fn write_runner(cfg: &Config) -> Result<PathBuf, String> {
         _ => ("0".to_string(), format!("{{ {krate}::{w}(); None }}")),
     };
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+    let mut dep_parts = vec![format!("path = \"{}\"", cfg.crate_dir.display())];
+    if cfg.no_default_features {
+        dep_parts.push("default-features = false".into());
+    }
+    if !cfg.features_cli.is_empty() {
+        let fs: Vec<String> = cfg
+            .features_cli
+            .iter()
+            .flat_map(|s| s.split([',', ' ']))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\"{s}\""))
+            .collect();
+        if !fs.is_empty() {
+            dep_parts.push(format!("features = [{}]", fs.join(", ")));
+        }
+    }
     let manifest = format!(
-        "[package]\nname = \"djinn-bench-runner\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\n{} = {{ path = \"{}\" }}\n\n[profile.release]\n{}\n[workspace]\n",
+        "[package]\nname = \"djinn-bench-runner\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\n{} = {{ {} }}\n\n[profile.release]\n{}\n[workspace]\n",
         cfg.crate_name,
-        cfg.crate_dir.display(),
+        dep_parts.join(", "),
         // the crate's own release profile, so the runner measures what `cargo build --release` ships
         cfg.release_profile.clone().unwrap_or_else(|| "opt-level = 3\ndebug = false\n".into())
     );

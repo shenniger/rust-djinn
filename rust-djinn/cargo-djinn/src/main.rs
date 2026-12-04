@@ -10,7 +10,7 @@
 //! guide                print GUIDE.md
 //! mcp --jail DIR       the MCP server the agents call (internal)
 
-use cargo_djinn::config::{load_config_with, Backend};
+use cargo_djinn::config::{load_config_with_features, Backend};
 use cargo_djinn::{agent, bench, guide, mcp, optimize, smoke, status, verify};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -20,10 +20,12 @@ const SPEC_ONLY: u8 = 3;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cargo djinn <command> [--manifest-path Cargo.toml] [--backend lean|verus]
+        "usage: cargo djinn <command> [--manifest-path Cargo.toml] [--backend lean|verus] [--no-default-features] [--features LIST]
   --backend lean|verus                         the verifier: Lean over the Aeneas model (default), or Verus;
                                                also DJINN_BACKEND, [package.metadata.djinn] backend, else
                                                the backend of the last report
+  --no-default-features / --features LIST      verify/implement a specific Cargo feature profile (non-default
+                                               feature sets use djinn/profiles/<profile>/{{solution,proofs,report.toml}})
   translate
   verify [--jail DIR]                          exit status: 0 PASS, 1 FAIL, 3 specification verified
                                                but some fn not implemented yet (not a PASS)
@@ -60,6 +62,8 @@ fn main() -> ExitCode {
     let mut cmd: Option<String> = None;
     let mut jail: Option<PathBuf> = None;
     let mut backend: Option<Backend> = None;
+    let mut no_default_features = false;
+    let mut features_cli: Vec<String> = Vec::new();
     let mut opts = agent::Opts {
         agent: agent::Agent::Codex,
         model: None,
@@ -92,6 +96,8 @@ fn main() -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--manifest-path" => manifest = PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
+            "--no-default-features" => no_default_features = true,
+            "--features" => features_cli.push(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
             "--jail" => jail = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
             "--backend" => {
                 let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
@@ -167,7 +173,7 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
-    let mut cfg = match load_config_with(&manifest, backend) {
+    let mut cfg = match load_config_with_features(&manifest, backend, no_default_features, &features_cli) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error: {e}");
