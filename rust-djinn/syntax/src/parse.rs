@@ -1202,7 +1202,7 @@ fn convert_method(m: &syn::ExprMethodCall) -> Result<Expr> {
                 _ => err(method_hint(&name)),
             };
         }
-        if iname == "filter" && name == "count" {
+        if iname == "filter" && (name == "count" || name == "sum") {
             if let S::MethodCall(it) = &*inner.receiver {
                 if it.method == "iter" && it.args.is_empty() {
                     let seq = convert_expr(&it.receiver)?;
@@ -1210,8 +1210,53 @@ fn convert_method(m: &syn::ExprMethodCall) -> Result<Expr> {
                         Some(S::Closure(c)) => (closure_param(c)?, convert_expr(&c.body)?),
                         _ => return err("`.filter(..)` expects a closure".into()),
                     };
-                    return mk(Method::Count { seq, var, pred });
+                    return mk(if name == "count" { Method::Count { seq, var, pred } } else { Method::FilterSum { seq, var, pred } });
                 }
+            }
+        }
+        if iname == "map" && name == "sum" {
+            let (var, body) = match inner.args.iter().next() {
+                Some(S::Closure(c)) => (closure_param(c)?, convert_expr(&c.body)?),
+                _ => return err("`.map(..)` expects a closure".into()),
+            };
+            let unwrap_range = |e: &S| -> Option<Result<(Expr, Expr)>> {
+                let inner = match e {
+                    S::Paren(p) => &*p.expr,
+                    other => other,
+                };
+                if let S::Range(r) = inner {
+                    if !matches!(r.limits, syn::RangeLimits::HalfOpen(_)) {
+                        return Some(Err(Error::new(r.span(), "only half-open ranges `lo..hi` are supported before `.map(..).sum()`")));
+                    }
+                    let (Some(lo), Some(hi)) = (&r.start, &r.end) else {
+                        return Some(Err(Error::new(r.span(), "bounded range `lo..hi` required before `.map(..).sum()`")));
+                    };
+                    return Some(Ok(match (convert_expr(lo), convert_expr(hi)) {
+                        (Ok(l), Ok(h)) => (l, h),
+                        (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+                    }));
+                }
+                None
+            };
+            if let S::MethodCall(it) = &*inner.receiver {
+                if it.method == "iter" && it.args.is_empty() {
+                    let seq = convert_expr(&it.receiver)?;
+                    return mk(Method::MapSum { seq, var, body });
+                }
+                if it.method == "filter" {
+                    if let Some(range) = unwrap_range(&it.receiver) {
+                        let (lo, hi) = range?;
+                        let (fvar, pred) = match it.args.iter().next() {
+                            Some(S::Closure(c)) => (closure_param(c)?, convert_expr(&c.body)?),
+                            _ => return err("`.filter(..)` expects a closure".into()),
+                        };
+                        return mk(Method::RangeSum { lo, hi, filter: Some((fvar, pred)), var, body });
+                    }
+                }
+            }
+            if let Some(range) = unwrap_range(&inner.receiver) {
+                let (lo, hi) = range?;
+                return mk(Method::RangeSum { lo, hi, filter: None, var, body });
             }
         }
         if iname == "windows" && name == "all" {

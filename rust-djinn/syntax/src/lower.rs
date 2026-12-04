@@ -1910,6 +1910,71 @@ impl<'a> L<'a> {
                     let y = self.as_num("y".into(), &et);
                     (format!("({st}.map (fun y => {y})).sum"), SType::Int)
                 }
+                Method::FilterSum { seq, var, pred } => {
+                    let (st, et) = self.seq(seq)?;
+                    let (v, p) = self.under_elem(var, et.clone(), &st, pred)?;
+                    let y = self.as_num("y".into(), &et);
+                    (format!("(({st}.filter (fun {v} => decide ({p}))).map (fun y => {y})).sum"), SType::Int)
+                }
+                Method::MapSum { seq, var, body } => {
+                    let (st, et) = self.seq(seq)?;
+                    let v = lean_ident(var);
+                    let tl = stype_lean(&et, self.names);
+                    self.flush_guards();
+                    self.cx.push(Cx::Forall(v.clone(), tl.clone()));
+                    self.binders.push((v.clone(), tl));
+                    self.cx.push(Cx::Guard(format!("{v} ∈ {st}")));
+                    let b = self.with_env(&[(var.clone(), v.clone(), et)], |l| {
+                        let b = l.num(body)?;
+                        l.flush_guards();
+                        Ok(b)
+                    });
+                    self.cx.pop();
+                    self.binders.pop();
+                    self.cx.pop();
+                    (format!("({st}.map (fun {v} => {})).sum", b?), SType::Int)
+                }
+                Method::RangeSum { lo, hi, filter, var, body } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let range_list = format!("((List.range ({hi_t} - {lo_t}).toNat).map (fun _k => {lo_t} + (_k : ℤ)))");
+                    let filt_lean = if let Some((fvar, pred)) = filter {
+                        let fv = lean_ident(fvar);
+                        self.flush_guards();
+                        self.cx.push(Cx::Forall(fv.clone(), "ℤ".into()));
+                        self.binders.push((fv.clone(), "ℤ".into()));
+                        self.cx.push(Cx::Guard(format!("{lo_t} ≤ {fv} ∧ {fv} < {hi_t}")));
+                        let p = self.with_env(&[(fvar.clone(), fv.clone(), SType::Int)], |l| {
+                            let p = l.constraint_inner(pred)?;
+                            l.flush_guards();
+                            Ok(p)
+                        });
+                        self.cx.pop();
+                        self.binders.pop();
+                        self.cx.pop();
+                        Some((fv, p?))
+                    } else {
+                        None
+                    };
+                    let v = lean_ident(var);
+                    self.flush_guards();
+                    self.cx.push(Cx::Forall(v.clone(), "ℤ".into()));
+                    self.binders.push((v.clone(), "ℤ".into()));
+                    self.cx.push(Cx::Guard(format!("{lo_t} ≤ {v} ∧ {v} < {hi_t}")));
+                    let b = self.with_env(&[(var.clone(), v.clone(), SType::Int)], |l| {
+                        let b = l.num(body)?;
+                        l.flush_guards();
+                        Ok(b)
+                    });
+                    self.cx.pop();
+                    self.binders.pop();
+                    self.cx.pop();
+                    let b = b?;
+                    match filt_lean {
+                        Some((fv, p)) => (format!("(({range_list}.filter (fun {fv} => decide ({p}))).map (fun {v} => {b})).sum"), SType::Int),
+                        None => (format!("({range_list}.map (fun {v} => {b})).sum"), SType::Int),
+                    }
+                }
                 Method::First(s) => {
                     let (st, et) = self.seq(s)?;
                     (format!("{st}.head?"), opt(et))
@@ -2098,6 +2163,15 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
     let ExprKind::Method(m) = &e2.kind else { return e2 };
     let m2 = match &**m {
         Method::Count { seq, var, pred } if var != w => Method::Count { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::FilterSum { seq, var, pred } if var != w => Method::FilterSum { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::MapSum { seq, var, body } if var != w => Method::MapSum { seq: seq.clone(), var: var.clone(), body: subst_window(body, w, a, b) },
+        Method::RangeSum { lo, hi, filter, var, body } => Method::RangeSum {
+            lo: subst_window(lo, w, a, b),
+            hi: subst_window(hi, w, a, b),
+            filter: filter.as_ref().map(|(fv, p)| (fv.clone(), if fv != w { subst_window(p, w, a, b) } else { p.clone() })),
+            var: var.clone(),
+            body: if var != w { subst_window(body, w, a, b) } else { body.clone() },
+        },
         Method::All { seq, var, pred } if var != w => Method::All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Any { seq, var, pred } if var != w => Method::Any { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Windows2All { seq, var, pred } if var != w => Method::Windows2All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
@@ -2479,5 +2553,24 @@ mod bit_tests {
         assert_eq!(crate::types::view_of("m", &t), "(m.entries.map (fun y => ((Djinn.Vocab.bytes y.1), y.2)))");
         let t = RType::Map(Box::new(RType::Int { signed: false, bits: 32 }), Box::new(RType::Int { signed: false, bits: 64 }));
         assert_eq!(crate::types::view_of("m", &t), "m.entries");
+    }
+
+    #[test]
+    fn filtered_mapped_and_range_sums() {
+        let src = "djinn! {\n\
+            pub rel f(s: &[i64], mask: &[bool]) -> r: int {\n\
+                r == s.iter().filter(|x| x > 0).sum() + s.iter().map(|x| x * 2).sum();\n\
+            }\n\
+            #[requires(s.len() == mask.len())]\n\
+            pub rel g(s: &[i64], mask: &[bool]) -> r: int {\n\
+                r == (0..s.len()).filter(|i| mask[i] == true).map(|i| s[i]).sum() + (0..s.len()).map(|i| s[i]).sum();\n\
+            }\n\
+        }";
+        let l = lowered(src);
+        assert!(l[0].spec[0].contains("((s.filter (fun x => decide (x.val > 0))).map (fun y => y.val)).sum"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[0].contains("(s.map (fun x => (x.val * 2))).sum"), "{}", l[0].spec[0]);
+        assert!(l[1].spec[0].contains("((((List.range ((s.length : ℤ) - 0).toNat).map (fun _k => 0 + (_k : ℤ))).filter (fun i => decide (mask[i.toNat]! = true))).map (fun i => (s[i.toNat]!).val)).sum"), "{}", l[1].spec[0]);
+        assert!(l[1].spec[0].contains("(((List.range ((s.length : ℤ) - 0).toNat).map (fun _k => 0 + (_k : ℤ))).map (fun i => (s[i.toNat]!).val)).sum"), "{}", l[1].spec[0]);
+        assert!(l[1].wf.iter().any(|w| w.contains("0 ≤ i ∧ i < (s.length : ℤ)") && w.contains("i < (mask.length : ℤ)")), "{:?}", l[1].wf);
     }
 }
