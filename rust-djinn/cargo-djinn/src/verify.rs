@@ -19,18 +19,28 @@ use std::process::Command;
 pub struct Log {
     pub text: String,
     pub echo: bool,
+    pub stage_file: Option<std::path::PathBuf>,
 }
 
 impl Log {
     pub fn new(echo: bool) -> Self {
-        Log { text: String::new(), echo }
+        Log { text: String::new(), echo, stage_file: None }
     }
     pub fn line(&mut self, s: &str) {
         if self.echo {
+            use std::io::Write;
             eprintln!("{s}");
+            let _ = std::io::stderr().flush();
         }
         self.text.push_str(s);
         self.text.push('\n');
+    }
+    pub fn progress(&self, s: &str) {
+        if self.echo {
+            use std::io::Write;
+            eprintln!("{s}");
+            let _ = std::io::stderr().flush();
+        }
     }
 }
 
@@ -404,7 +414,7 @@ fn rust_paths(cfg: &Config, specs: &[SpecFile], prog: &Program) -> HashMap<Strin
 pub fn parse_spec(cfg: &Config) -> Result<Program, String> {
     let texts = cfg.spec_texts()?;
     let srcs: Vec<String> = texts.into_iter().map(|(_, t)| t).collect();
-    let prog = djinn_syntax::parse_sources(&srcs).map_err(|e| fail_at(cfg, e))?;
+    let prog = djinn_syntax::parse_sources_with_features(&srcs, &cfg.features).map_err(|e| fail_at(cfg, e))?;
     if prog.decls.is_empty() {
         return Err(format!("{}: no `djinn! {{ … }}` declarations found", cfg.specs_display()));
     }
@@ -413,7 +423,9 @@ pub fn parse_spec(cfg: &Config) -> Result<Program, String> {
 
 /// The report's entries of the specification (empty if it does not parse).
 pub fn spec_entries(cfg: &Config) -> Vec<djinn_syntax::project::Entry> {
-    cfg.spec_texts().map(|t| djinn_syntax::project::index_texts(&t.into_iter().map(|(_, s)| s).collect::<Vec<_>>())).unwrap_or_default()
+    cfg.spec_texts()
+        .map(|t| djinn_syntax::project::index_texts_with_features(&t.into_iter().map(|(_, s)| s).collect::<Vec<_>>(), &cfg.features))
+        .unwrap_or_default()
 }
 
 /// Parse and lower the specification.
@@ -1029,17 +1041,39 @@ pub(crate) fn gate_build_script(cfg: &Config, log: &mut Log) -> Result<(), Strin
     let manifest = fs::read_to_string(cfg.crate_dir.join("Cargo.toml")).unwrap_or_default();
     let own = manifest.lines().any(|l| l.trim_start().starts_with("build") && l.contains('='));
     const HEADER: &str = "// Written by `cargo djinn translate`: rebuild (and so rerun the djinn build\n// gate) when a file is added under the solution or the proofs.\n";
-    let write = |log: &mut Log, what: &str| -> Result<(), String> {
-        let body: String = lines.iter().map(|l| format!("    println!(\"{l}\");\n")).collect();
-        fs::write(&path, format!("{HEADER}fn main() {{\n{body}}}\n")).map_err(|e| format!("build.rs: {e}"))?;
+    const FEAT_SNIPPET: &str = "    let mut feats: Vec<String> = std::env::vars()\n        .filter_map(|(k, v)| {\n            let s = k.strip_prefix(\"CARGO_FEATURE_\")?;\n            if v.is_empty() || v == \"0\" || s == \"DEFAULT\" { return None; }\n            Some(s.to_ascii_lowercase())\n        })\n        .collect();\n    feats.sort();\n    println!(\"cargo:rustc-env=DJINN_ACTIVE_FEATURES={}\", feats.join(\",\"));\n";
+    let write = |log: &mut Log, what: &str, existing: Option<&str>| -> Result<(), String> {
+        let mut merged = Vec::new();
+        if let Some(prev) = existing {
+            for l in prev.lines() {
+                if let Some(inner) = l.trim().strip_prefix("println!(\"").and_then(|s| s.strip_suffix("\");")) {
+                    if (inner.starts_with("cargo:rerun-if-changed=") || inner.starts_with("cargo:rerun-if-env-changed=")) && !merged.iter().any(|x| x == inner) {
+                        // Only keep paths that still exist (avoid rerunning on deleted dirs)
+                        if let Some(p) = inner.strip_prefix("cargo:rerun-if-changed=") {
+                            if !cfg.crate_dir.join(p).exists() {
+                                continue;
+                            }
+                        }
+                        merged.push(inner.to_string());
+                    }
+                }
+            }
+        }
+        for l in &lines {
+            if !merged.iter().any(|x| x == l) {
+                merged.push(l.clone());
+            }
+        }
+        let body: String = merged.iter().map(|l| format!("    println!(\"{l}\");\n")).collect();
+        fs::write(&path, format!("{HEADER}fn main() {{\n{FEAT_SNIPPET}{body}}}\n")).map_err(|e| format!("build.rs: {e}"))?;
         log.line(what);
         Ok(())
     };
     match fs::read_to_string(&path) {
-        Ok(t) if lines.iter().all(|l| t.contains(l.as_str())) => Ok(()),
-        // ours, for the other backend (or an older layout): rewritten
-        Ok(t) if t.starts_with(HEADER) && !own => write(log, "rewrote build.rs for this backend's proof directory"),
-        Err(_) if !own => write(log, "wrote build.rs (reruns the build gate when files are added)"),
+        Ok(t) if t.contains("DJINN_ACTIVE_FEATURES") && lines.iter().all(|l| t.contains(l.as_str())) => Ok(()),
+        // ours, for another profile/backend (or an older layout): merged & rewritten
+        Ok(t) if t.starts_with(HEADER) && !own => write(log, "rewrote build.rs for this profile/backend's proof directory", Some(&t)),
+        Err(_) if !own => write(log, "wrote build.rs (reruns the build gate when files are added)", None),
         _ => {
             log.line(&format!("note: the crate has a build script of its own; add `{}` to it so the build gate sees newly added files", lines.join("`, `")));
             Ok(())
@@ -1284,30 +1318,131 @@ fn sync_lake_files(cfg: &Config, log: &mut Log) -> Result<(), String> {
 /// Charon or Aeneas with a memory limit (`DJINN_TOOL_MEM_GB`, default 40; 0: none) that dies with
 /// its parent: a run that blows up fails on its own, and none outlives the verify that started it.
 fn guarded_tool(tool: &str) -> Command {
-    let gb: u64 = std::env::var("DJINN_TOOL_MEM_GB").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
-    if gb == 0 {
-        return Command::new(tool);
+    #[cfg(not(target_os = "linux"))]
+    {
+        Command::new(tool)
     }
-    // real memory in a cgroup, not address space (`prlimit --as` stops runtimes that reserve
-    // large thread stacks); `setpriv --pdeathsig` ends it with its parent
-    // no user session bus (an MCP server started by an agent's sandbox): the run's own cgroup,
-    // when the wrapper set one, still bounds it, and the tool still dies with its parent
-    let bus = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join("bus").exists()).unwrap_or(false);
-    if !bus {
-        let mut c = Command::new("setpriv");
-        c.args(["--pdeathsig", "KILL"]).arg(tool);
-        return c;
+    #[cfg(target_os = "linux")]
+    {
+        let gb: u64 = std::env::var("DJINN_TOOL_MEM_GB").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+        if gb == 0 {
+            return Command::new(tool);
+        }
+        // real memory in a cgroup, not address space (`prlimit --as` stops runtimes that reserve
+        // large thread stacks); `setpriv --pdeathsig` ends it with its parent
+        // no user session bus (an MCP server started by an agent's sandbox): the run's own cgroup,
+        // when the wrapper set one, still bounds it, and the tool still dies with its parent
+        let bus = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join("bus").exists()).unwrap_or(false);
+        if !bus {
+            let mut c = Command::new("setpriv");
+            c.args(["--pdeathsig", "KILL"]).arg(tool);
+            return c;
+        }
+        let mut c = Command::new("systemd-run");
+        c.args(["--user", "--scope", "-q", "-p"]).arg(format!("MemoryMax={gb}G")).args(["-p", "MemorySwapMax=0", "setpriv", "--pdeathsig", "KILL"]).arg(tool);
+        c
     }
-    let mut c = Command::new("systemd-run");
-    c.args(["--user", "--scope", "-q", "-p"]).arg(format!("MemoryMax={gb}G")).args(["-p", "MemorySwapMax=0", "setpriv", "--pdeathsig", "KILL"]).arg(tool);
-    c
+}
+
+fn is_progress_line(line: &str) -> bool {
+    let t = line.trim();
+    !t.is_empty()
+        && (t.starts_with("ℹ [")
+            || t.starts_with("✔ [")
+            || t.starts_with("✖ [")
+            || t.starts_with("Building ")
+            || t.starts_with("Compiling ")
+            || t.starts_with("Finished ")
+            || t.starts_with("Build completed")
+            || t.starts_with("Decompressing ")
+            || t.starts_with("Already decompressed")
+            || t.starts_with("error:")
+            || t.starts_with("error["))
 }
 
 pub(crate) fn run(cmd: &mut Command, what: &str, log: &mut Log) -> Result<String, String> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
     log.line(&format!("== {what}"));
-    let out = cmd.output().map_err(|e| format!("{what}: cannot run: {e}"))?;
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if !out.status.success() {
+    if let Some(sf) = &log.stage_file {
+        if let Some(p) = sf.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let _ = fs::write(sf, format!("{what}\n{}\n", now()));
+    }
+    let t0 = Instant::now();
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("{what}: cannot run: {e}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    let t_out = stdout.map(|s| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(s).lines().map_while(Result::ok) {
+                let _ = tx.send((false, line));
+            }
+        })
+    });
+    let t_err = stderr.map(|s| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(s).lines().map_while(Result::ok) {
+                let _ = tx.send((true, line));
+            }
+        })
+    });
+    drop(tx);
+
+    let mut out_lines = Vec::new();
+    let mut err_lines = Vec::new();
+    let mut last_print = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok((is_err, line)) => {
+                if is_progress_line(&line) {
+                    log.progress(&format!("  | {}", line.trim()));
+                    last_print = Instant::now();
+                }
+                if is_err {
+                    err_lines.push(line);
+                } else {
+                    out_lines.push(line);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if last_print.elapsed() >= Duration::from_secs(10) {
+                    let secs = t0.elapsed().as_secs();
+                    log.progress(&format!("  ... {what} running ({secs}s)"));
+                    last_print = Instant::now();
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if let Some(h) = t_out {
+        let _ = h.join();
+    }
+    if let Some(h) = t_err {
+        let _ = h.join();
+    }
+    let status = child.wait().map_err(|e| format!("{what}: wait failed: {e}"))?;
+    let secs = t0.elapsed().as_secs();
+    if secs >= 2 {
+        log.progress(&format!("  done: {what} ({secs}s)"));
+    }
+    let mut text = out_lines.join("\n");
+    if !out_lines.is_empty() {
+        text.push('\n');
+    }
+    if !err_lines.is_empty() {
+        text.push_str(&err_lines.join("\n"));
+        text.push('\n');
+    }
+    if !status.success() {
         let tail: Vec<&str> = text.lines().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(format!("FAIL: {what}\n{}", tail.join("\n")));
     }
@@ -1345,10 +1480,24 @@ pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Report {
         evidence: String::new(),
         backend: cfg.backend,
     };
+    let stage_file = cfg.state_dir().join("verify-stage");
+    let had_stage_file = log.stage_file.is_some();
+    if !had_stage_file {
+        log.stage_file = Some(stage_file.clone());
+    }
     if cfg.is_verus() {
-        return crate::verify_verus::verify(cfg, jail, log, report);
+        let rep = crate::verify_verus::verify(cfg, jail, log, report);
+        if !had_stage_file {
+            let _ = fs::remove_file(&stage_file);
+            log.stage_file = None;
+        }
+        return rep;
     }
     let result = verify_inner(cfg, jail, log, &mut report);
+    if !had_stage_file {
+        let _ = fs::remove_file(&stage_file);
+        log.stage_file = None;
+    }
     match result {
         Ok(()) => {
             report.pass = true;
@@ -1390,7 +1539,8 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     let stage = |s: &str, e: String| (s.to_string(), e);
     // 1. the crate builds: signatures of spec and solution agree
     // the verifier is the one party allowed to compile an unverified crate
-    run(Command::new("cargo").args(["build", "--quiet"]).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir), "cargo build", log)
+    let feat_args = cfg.cargo_feature_args();
+    run(Command::new("cargo").args(["build", "--quiet"]).args(&feat_args).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir), "cargo build", log)
         .map_err(|e| stage("cargo build", e))?;
     // 1b. only safe Rust: the solution must be included under
     // `#[forbid(unsafe_code)]`, and must not spell `unsafe` at all
@@ -1430,7 +1580,7 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     }
     // and only the library target: binaries (`src/main.rs`, `src/bin/`) are
     // drivers, which Charon must not even compile
-    charon.args(["--", "--lib"]);
+    charon.args(["--", "--lib"]).args(&feat_args);
     run(&mut charon, "charon", log).map_err(|e| stage("charon", e))?;
     // 2b. what Aeneas has no Lean form for (byte strings, floats), and what it
     // would print into a Lean comment (source paths, names), must not be there
@@ -2247,5 +2397,58 @@ mod tests {
         let p = super::external_patterns(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(p, vec!["core::num::{u64}::count_ones".to_string(), "bits::spec::K".to_string()]);
+    }
+
+    #[test]
+    fn progress_line_filter_matches_build_events() {
+        assert!(super::is_progress_line("✔ [12/20] Built Foo.Proofs (2.1s)"));
+        assert!(super::is_progress_line("   Compiling mycrate v0.1.0"));
+        assert!(super::is_progress_line("    Finished `dev` profile in 1.2s"));
+        assert!(super::is_progress_line("error[E0004]: non-exhaustive patterns"));
+        assert!(!super::is_progress_line(""));
+        assert!(!super::is_progress_line("trace: .> LEAN_PATH=..."));
+    }
+
+    #[test]
+    fn gate_build_script_merges_profiles_and_forwards_features() {
+        let dir = std::env::temp_dir().join(format!("djinn-build-rs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("djinn/solution")).unwrap();
+        std::fs::create_dir_all(dir.join("djinn/proofs/Demo")).unwrap();
+        std::fs::create_dir_all(dir.join("djinn/profiles/no-default-features/solution")).unwrap();
+        std::fs::create_dir_all(dir.join("djinn/profiles/no-default-features/proofs/Demo")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["a"]
+a = []
+
+[package.metadata.djinn]
+namespace = "Demo"
+"#,
+        )
+        .unwrap();
+        let manifest = dir.join("Cargo.toml");
+        let mut log = super::Log::new(false);
+        let full = crate::config::load_config_with_features(&manifest, Some(crate::config::Backend::Lean), false, &[]).unwrap();
+        super::gate_build_script(&full, &mut log).unwrap();
+        let none = crate::config::load_config_with_features(&manifest, Some(crate::config::Backend::Lean), true, &[]).unwrap();
+        super::gate_build_script(&none, &mut log).unwrap();
+
+        let build_rs = std::fs::read_to_string(dir.join("build.rs")).unwrap();
+        assert!(build_rs.contains("cargo:rustc-env=DJINN_ACTIVE_FEATURES="));
+        assert!(build_rs.contains("cargo:rerun-if-changed=djinn/solution"));
+        assert!(build_rs.contains("cargo:rerun-if-changed=djinn/proofs/Demo"));
+        assert!(build_rs.contains("cargo:rerun-if-changed=djinn/profiles/no-default-features/solution"));
+        assert!(build_rs.contains("cargo:rerun-if-changed=djinn/profiles/no-default-features/proofs/Demo"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

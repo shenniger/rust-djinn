@@ -1066,7 +1066,8 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let sources = crate::verify::source_snapshot(cfg);
     // 1. the real crate builds: the signatures of spec and solution agree, and
     // the solution compiles with its ghost code erased
-    crate::verify::run(Command::new("cargo").args(["build", "--quiet"]).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir), "cargo build", log).map_err(|e| stage("cargo build", e))?;
+    let feat_args = cfg.cargo_feature_args();
+    crate::verify::run(Command::new("cargo").args(["build", "--quiet"]).args(&feat_args).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir), "cargo build", log).map_err(|e| stage("cargo build", e))?;
     // 1b. only safe Rust, and no escape hatch in the implementer's files
     crate::verify::check_safe(cfg).map_err(|e| stage("unsafe", e))?;
     audit_sources(cfg).map_err(|e| stage("escape hatch", e))?;
