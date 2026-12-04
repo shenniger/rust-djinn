@@ -1937,7 +1937,7 @@ impl<'a> L<'a> {
                 Method::RangeSum { lo, hi, filter, var, body } => {
                     let lo_t = self.num(lo)?;
                     let hi_t = self.num(hi)?;
-                    let range_list = format!("((List.range ({hi_t} - {lo_t}).toNat).map (fun _k => {lo_t} + (_k : ℤ)))");
+                    let range_list = format!("((List.range ({hi_t} - {lo_t}).toNat).map (fun (_k : ℕ) => {lo_t} + (_k : ℤ)))");
                     let filt_lean = if let Some((fvar, pred)) = filter {
                         let fv = lean_ident(fvar);
                         self.flush_guards();
@@ -2569,8 +2569,8 @@ mod bit_tests {
         let l = lowered(src);
         assert!(l[0].spec[0].contains("((s.filter (fun x => decide (x.val > 0))).map (fun y => y.val)).sum"), "{}", l[0].spec[0]);
         assert!(l[0].spec[0].contains("(s.map (fun x => (x.val * 2))).sum"), "{}", l[0].spec[0]);
-        assert!(l[1].spec[0].contains("((((List.range ((s.length : ℤ) - 0).toNat).map (fun _k => 0 + (_k : ℤ))).filter (fun i => decide (mask[i.toNat]! = true))).map (fun i => (s[i.toNat]!).val)).sum"), "{}", l[1].spec[0]);
-        assert!(l[1].spec[0].contains("(((List.range ((s.length : ℤ) - 0).toNat).map (fun _k => 0 + (_k : ℤ))).map (fun i => (s[i.toNat]!).val)).sum"), "{}", l[1].spec[0]);
+        assert!(l[1].spec[0].contains("((((List.range ((s.length : ℤ) - 0).toNat).map (fun (_k : ℕ) => 0 + (_k : ℤ))).filter (fun i => decide (mask[i.toNat]! = true))).map (fun i => (s[i.toNat]!).val)).sum"), "{}", l[1].spec[0]);
+        assert!(l[1].spec[0].contains("(((List.range ((s.length : ℤ) - 0).toNat).map (fun (_k : ℕ) => 0 + (_k : ℤ))).map (fun i => (s[i.toNat]!).val)).sum"), "{}", l[1].spec[0]);
         assert!(l[1].wf.iter().any(|w| w.contains("0 ≤ i ∧ i < (s.length : ℤ)") && w.contains("i < (mask.length : ℤ)")), "{:?}", l[1].wf);
     }
 }
