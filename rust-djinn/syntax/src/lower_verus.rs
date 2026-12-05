@@ -2380,6 +2380,73 @@ impl<'a> L<'a> {
                     let y = self.as_num("y".into(), &et);
                     (format!("crate::vocab::sum({st}.map_values(|y: {}| {y}))", stype_verus(&et, self.names)), SType::Int)
                 }
+                Method::FilterSum { seq, var, pred } => {
+                    let (st, et) = self.seq(seq)?;
+                    let tl = stype_verus(&et, self.names);
+                    let (v, p) = self.under_elem(var, et.clone(), &st, pred)?;
+                    let y = self.as_num("y".into(), &et);
+                    (format!("crate::vocab::sum({st}.filter(|{v}: {tl}| {p}).map_values(|y: {tl}| {y}))"), SType::Int)
+                }
+                Method::MapSum { seq, var, body } => {
+                    let (st, et) = self.seq(seq)?;
+                    let v = verus_ident(var);
+                    let tl = stype_verus(&et, self.names);
+                    self.flush_guards();
+                    self.cx.push(Cx::Forall(v.clone(), tl.clone()));
+                    self.binders.push((v.clone(), tl.clone()));
+                    self.cx.push(Cx::Guard(format!("{st}.contains({v})")));
+                    let b = self.with_env(&[(var.clone(), v.clone(), et)], |l| {
+                        let b = l.num(body)?;
+                        l.flush_guards();
+                        Ok(b)
+                    });
+                    self.cx.pop();
+                    self.binders.pop();
+                    self.cx.pop();
+                    (format!("crate::vocab::sum({st}.map_values(|{v}: {tl}| {}))", b?), SType::Int)
+                }
+                Method::RangeSum { lo, hi, filter, var, body } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let range_seq = format!("Seq::new((({hi_t}) - ({lo_t})) as nat, |_k: int| ({lo_t}) + _k)");
+                    let filt_verus = if let Some((fvar, pred)) = filter {
+                        let fv = verus_ident(fvar);
+                        self.flush_guards();
+                        self.cx.push(Cx::Forall(fv.clone(), "int".into()));
+                        self.binders.push((fv.clone(), "int".into()));
+                        self.cx.push(Cx::Guard(format!("({lo_t}) <= {fv} && {fv} < ({hi_t})")));
+                        let p = self.with_env(&[(fvar.clone(), fv.clone(), SType::Int)], |l| {
+                            let p = l.constraint_inner(pred)?;
+                            l.flush_guards();
+                            Ok(p)
+                        });
+                        self.cx.pop();
+                        self.binders.pop();
+                        self.cx.pop();
+                        Some((fv, p?))
+                    } else {
+                        None
+                    };
+                    let v = verus_ident(var);
+                    self.flush_guards();
+                    self.cx.push(Cx::Forall(v.clone(), "int".into()));
+                    self.binders.push((v.clone(), "int".into()));
+                    self.cx.push(Cx::Guard(format!("({lo_t}) <= {v} && {v} < ({hi_t})")));
+                    let b = self.with_env(&[(var.clone(), v.clone(), SType::Int)], |l| {
+                        let b = l.num(body)?;
+                        l.flush_guards();
+                        Ok(b)
+                    });
+                    self.cx.pop();
+                    self.binders.pop();
+                    self.cx.pop();
+                    let b = b?;
+                    let inner = match filt_verus {
+                        Some((fv, p)) => format!("{range_seq}.filter(|{fv}: int| {p}).map_values(|{v}: int| {b})"),
+                        None => format!("{range_seq}.map_values(|{v}: int| {b})"),
+                    };
+                    (format!("crate::vocab::sum(if ({lo_t}) <= ({hi_t}) {{ {inner} }} else {{ Seq::empty() }})"), SType::Int)
+                }
                 Method::First(s) => {
                     let (st, et) = self.seq(s)?;
                     (format!("crate::vocab::first({st})"), opt(et))
@@ -2548,6 +2615,15 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
     let ExprKind::Method(m) = &e2.kind else { return e2 };
     let m2 = match &**m {
         Method::Count { seq, var, pred } if var != w => Method::Count { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::FilterSum { seq, var, pred } if var != w => Method::FilterSum { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::MapSum { seq, var, body } if var != w => Method::MapSum { seq: seq.clone(), var: var.clone(), body: subst_window(body, w, a, b) },
+        Method::RangeSum { lo, hi, filter, var, body } => Method::RangeSum {
+            lo: subst_window(lo, w, a, b),
+            hi: subst_window(hi, w, a, b),
+            filter: filter.as_ref().map(|(fv, p)| (fv.clone(), if fv != w { subst_window(p, w, a, b) } else { p.clone() })),
+            var: var.clone(),
+            body: if var != w { subst_window(body, w, a, b) } else { body.clone() },
+        },
         Method::All { seq, var, pred } if var != w => Method::All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Any { seq, var, pred } if var != w => Method::Any { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Windows2All { seq, var, pred } if var != w => Method::Windows2All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
@@ -2854,5 +2930,24 @@ mod tests {
         assert!(s.contains("completion_spec(g, a.unwrap())"), "{s}");
         assert!(s.contains("a == Option::None"), "{s}");
         assert!(l[1].wf.iter().any(|w| w.contains("completion_pre(g)")), "{:?}", l[1].wf);
+    }
+
+    #[test]
+    fn filtered_mapped_and_range_sums() {
+        let src = "djinn! {\n\
+            pub rel f(s: &[i64], mask: &[bool]) -> r: int {\n\
+                r == s.iter().filter(|x| x > 0).sum() + s.iter().map(|x| x * 2).sum();\n\
+            }\n\
+            #[requires(s.len() == mask.len())]\n\
+            pub rel g(s: &[i64], mask: &[bool]) -> r: int {\n\
+                r == (0..s.len()).filter(|i| mask[i] == true).map(|i| s[i]).sum() + (0..s.len()).map(|i| s[i]).sum();\n\
+            }\n\
+        }";
+        let l = lowered(src);
+        assert!(l[0].spec[0].contains("crate::vocab::sum(s.filter(|x: i64| (x as int) > 0).map_values(|y: i64| (y as int)))"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[0].contains("crate::vocab::sum(s.map_values(|x: i64| ((x as int) * 2)))"), "{}", l[0].spec[0]);
+        assert!(l[1].spec[0].contains("Seq::new((((s.len() as int)) - (0)) as nat, |_k: int| (0) + _k).filter(|i: int| mask[i] == true).map_values(|i: int| (s[i] as int))"), "{}", l[1].spec[0]);
+        assert!(l[1].spec[0].contains("Seq::new((((s.len() as int)) - (0)) as nat, |_k: int| (0) + _k).map_values(|i: int| (s[i] as int))"), "{}", l[1].spec[0]);
+        assert!(l[1].wf.iter().any(|w| w.contains("0 <= i && i < (mask.len() as int)")), "{:?}", l[1].wf);
     }
 }
