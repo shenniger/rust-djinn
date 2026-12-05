@@ -274,7 +274,9 @@ in [ANY.md](ANY.md). `example/choice` and the compression levels of
 Everything the editor does is a `cargo djinn` subcommand, run in the crate
 directory (or with `--manifest-path`). Pass `--no-default-features` and/or
 `--features LIST` to any command to work on a non-default Cargo feature profile
-(stored under `djinn/profiles/<profile>/`). The ones you will use:
+(stored under `djinn/profiles/<profile>/`); a profile's jobs, reports and
+jails are its own, so `jobs`, `status --job` and `kill` need the same flags.
+The ones you will use:
 
 | Command | What it does |
 |---|---|

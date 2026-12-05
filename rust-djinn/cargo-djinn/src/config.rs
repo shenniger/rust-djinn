@@ -3,7 +3,6 @@
 use djinn_syntax::cfg::{self, Features};
 pub use djinn_syntax::project::Backend;
 use djinn_syntax::project::SpecFile;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -239,13 +238,9 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         .unwrap_or(toml::Value::Table(Default::default()));
     let get = |k: &str| meta.get(k).and_then(|v| v.as_str()).map(|s| s.to_string());
     let env = |k: &str| std::env::var(k).ok();
-    let mut ftable: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if let Some(ft) = toml.get("features").and_then(|v| v.as_table()) {
-        for (k, v) in ft {
-            let deps: Vec<String> = v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
-            ftable.insert(k.clone(), deps);
-        }
-    }
+    // the crate's features as the build gate (`djinn-macros`) sees them, so
+    // that both name the same profile
+    let ftable = cfg::feature_table(&toml);
     let no_default = no_default_features || env("DJINN_NO_DEFAULT_FEATURES").is_some_and(|v| !v.trim().is_empty() && v.trim() != "0");
     let cli_feats: Vec<String> = if !features_cli.is_empty() {
         features_cli.to_vec()
@@ -254,6 +249,11 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
     } else {
         Vec::new()
     };
+    // Cargo would refuse them too; a profile must not be named after a typo
+    let unknown = cfg::undeclared_features(&ftable, &cli_feats);
+    if !unknown.is_empty() {
+        return Err(format!("{}: the crate has no feature {}", manifest.display(), unknown.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")));
+    }
     let default_features = cfg::resolve_features(&ftable, false, &[]);
     let active_features = cfg::resolve_features(&ftable, no_default, &cli_feats);
     let profile_subdir = cfg::profile_subdir(&active_features, &default_features);
@@ -427,6 +427,48 @@ aeneas_lean = "../../tools/aeneas/backends/lean"
         assert_eq!(both.profile_subdir.as_deref(), Some("profiles/a+b"));
         assert_eq!(both.cargo_feature_args(), vec!["--features", "b"]);
 
+        // a dependency's feature goes to Cargo and names no profile; a typo is refused
+        let dep = load_config_with_features(&manifest, Some(Backend::Lean), false, &["serde/std".into()]).unwrap();
+        assert_eq!(dep.profile_subdir, None);
+        assert_eq!(dep.cargo_feature_args(), vec!["--features", "serde/std"]);
+        let e = load_config_with_features(&manifest, Some(Backend::Lean), false, &["c".into()]).err().expect("a typo is refused");
+        assert!(e.contains("no feature `c`"), "{e}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn implicit_optional_dependency_feature_is_the_default_profile() {
+        let dir = std::env::temp_dir().join(format!("djinn-cfg-implicit-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            r#"
+[package]
+name = "implicitdemo"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["serde"]
+
+[dependencies]
+serde = { version = "1", optional = true }
+
+[package.metadata.djinn]
+namespace = "ImplicitDemo"
+"#,
+        )
+        .unwrap();
+        let manifest = dir.join("Cargo.toml");
+        // the default build is `{serde}` here, as `build.rs` reports it to the
+        // macro (`CARGO_FEATURE_SERDE`): the standard layout, not `profiles/serde`
+        let def = load_config_with_features(&manifest, Some(Backend::Lean), false, &[]).unwrap();
+        assert_eq!(def.features, ["serde".to_string()].into_iter().collect::<Features>());
+        assert_eq!(def.profile_subdir, None);
+        let none = load_config_with_features(&manifest, Some(Backend::Lean), true, &[]).unwrap();
+        assert_eq!(none.profile_subdir.as_deref(), Some("profiles/no-default-features"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

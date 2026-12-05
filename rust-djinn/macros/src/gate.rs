@@ -12,7 +12,7 @@ use djinn_syntax::cfg::{self, Features};
 use djinn_syntax::project::{index, stale, Backend, Entry};
 use djinn_syntax::{Decl, Kind};
 use quote::{quote, quote_spanned};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 
@@ -34,33 +34,18 @@ pub(crate) struct Project {
     in_jail: bool,
 }
 
-fn features_table(toml: &toml::Value) -> BTreeMap<String, Vec<String>> {
-    let mut table = BTreeMap::new();
-    if let Some(ft) = toml.get("features").and_then(|v| v.as_table()) {
-        for (k, v) in ft {
-            let deps: Vec<String> = v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
-            table.insert(k.clone(), deps);
-        }
-    }
-    table
-}
-
 pub(crate) fn project() -> Option<Project> {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
     let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
     let toml: toml::Value = toml::from_str(&text).ok()?;
-    let ftable = features_table(&toml);
+    // the same table `cargo djinn` resolves its profile from
+    let ftable = cfg::feature_table(&toml);
     let declared: BTreeSet<String> = ftable.keys().cloned().collect();
     let default_features = cfg::resolve_features(&ftable, false, &[]);
-    let active_features = if std::env::var_os("DJINN_ACTIVE_FEATURES").is_some()
-        || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CARGO_FEATURE_"))
-    {
-        cfg::features_from_cargo_env(&declared)
-    } else {
-        // Before `cargo djinn translate` writes `build.rs` (or if a crate has
-        // its own build script without `DJINN_ACTIVE_FEATURES`), assume default features.
-        default_features.clone()
-    };
+    // Before `cargo djinn translate` writes `build.rs` (or if a crate has its
+    // own build script without the `DJINN_ACTIVE_FEATURES` line), assume
+    // default features.
+    let active_features = cfg::features_from_cargo_env(&declared).unwrap_or_else(|| default_features.clone());
     let profile_sub = cfg::profile_subdir(&active_features, &default_features);
 
     let meta = toml.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")).cloned().unwrap_or(toml::Value::Table(Default::default()));

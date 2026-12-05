@@ -223,8 +223,8 @@ fn line_range(text: &str, line1: usize) -> Range {
 }
 
 /// Declarations of a document: (name, kind, 1-based line, 0-based column, name length)
-fn decls_of(text: &str) -> Result<Vec<(String, String, usize, usize)>, djinn_syntax::Error> {
-    let decls = djinn_syntax::parse_file(text)?;
+fn decls_of(cfg: &Config, text: &str) -> Result<Vec<(String, String, usize, usize)>, djinn_syntax::Error> {
+    let decls = djinn_syntax::parse_file_with_features(text, &cfg.features)?;
     Ok(decls
         .into_iter()
         .map(|d| {
@@ -404,7 +404,7 @@ fn code_lenses(ctx: &Ctx, uri: &Uri) -> Vec<CodeLens> {
     let st = ctx.state.lock().unwrap();
     let Some(doc) = st.docs.get(uri.as_str()) else { return vec![] };
     let Some(cfg) = crate_for(&path, Some(&doc.text)) else { return vec![] };
-    let Ok(decls) = decls_of(&doc.text) else { return vec![] };
+    let Ok(decls) = decls_of(&cfg, &doc.text) else { return vec![] };
     let views = status_views(&cfg, &path, &doc.text);
     let smoke = st.smoke.get(uri.as_str());
     let mut out = Vec::new();
@@ -431,7 +431,7 @@ fn inlay_hints(ctx: &Ctx, uri: &Uri) -> Vec<InlayHint> {
     let st = ctx.state.lock().unwrap();
     let Some(doc) = st.docs.get(uri.as_str()) else { return vec![] };
     let Some(cfg) = crate_for(&path, Some(&doc.text)) else { return vec![] };
-    let Ok(decls) = decls_of(&doc.text) else { return vec![] };
+    let Ok(decls) = decls_of(&cfg, &doc.text) else { return vec![] };
     let views = status_views(&cfg, &path, &doc.text);
     let smoke = st.smoke.get(uri.as_str());
     let mut out = Vec::new();
@@ -490,7 +490,7 @@ fn schedule_lint(ctx: &Ctx, uri: &str, delay_ms: u64) {
 fn lint(ctx: &Ctx, cfg: &Config, uri: &str, text: &str) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     // syntax and scoping first
-    if let Err(e) = djinn_syntax::parse_file(text) {
+    if let Err(e) = djinn_syntax::parse_file_with_features(text, &cfg.features) {
         let s = e.span.start();
         diags.push(Diagnostic {
             range: Range { start: pos(s.line, s.column), end: pos(s.line, s.column + 1) },
@@ -509,7 +509,7 @@ fn lint(ctx: &Ctx, cfg: &Config, uri: &str, text: &str) -> Vec<Diagnostic> {
         Ok(u) => u,
         Err(_) => return diags,
     }), text);
-    let mut report = match smoke::smoke_run_sources(&texts, &bounds) {
+    let mut report = match smoke::smoke_run_sources_with_features(&texts, &bounds, &cfg.features) {
         Ok(r) => r,
         Err((_, e)) => {
             ctx.log(format!("smoke-test failed: {e}"));

@@ -20,7 +20,7 @@ mod gate;
 fn active_features(project: Option<&gate::Project>) -> Features {
     match project {
         Some(p) => p.features.clone(),
-        None => djinn_syntax::cfg::features_from_cargo_env(&std::collections::BTreeSet::new()),
+        None => djinn_syntax::cfg::features_from_cargo_env(&std::collections::BTreeSet::new()).unwrap_or_default(),
     }
 }
 

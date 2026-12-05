@@ -1075,7 +1075,11 @@ pub(crate) fn gate_build_script(cfg: &Config, log: &mut Log) -> Result<(), Strin
         Ok(t) if t.starts_with(HEADER) && !own => write(log, "rewrote build.rs for this profile/backend's proof directory", Some(&t)),
         Err(_) if !own => write(log, "wrote build.rs (reruns the build gate when files are added)", None),
         _ => {
-            log.line(&format!("note: the crate has a build script of its own; add `{}` to it so the build gate sees newly added files", lines.join("`, `")));
+            let mut note = format!("note: the crate has a build script of its own; add `{}` to it so the build gate sees newly added files", lines.join("`, `"));
+            if !fs::read_to_string(&path).unwrap_or_default().contains("DJINN_ACTIVE_FEATURES") {
+                note.push_str(&format!(", and the following so `djinn!` and `djinn::solution!()` know the active Cargo features (without it they assume the default ones, whatever `--features` says):\n{FEAT_SNIPPET}"));
+            }
+            log.line(&note);
             Ok(())
         }
     }
@@ -1320,6 +1324,12 @@ fn sync_lake_files(cfg: &Config, log: &mut Log) -> Result<(), String> {
 fn guarded_tool(tool: &str) -> Command {
     #[cfg(not(target_os = "linux"))]
     {
+        // no cgroups, no `setpriv`: the tool runs plainly, and a blow-up is
+        // the machine's to survive (said once, when someone asked for the cap)
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        if std::env::var_os("DJINN_TOOL_MEM_GB").is_some() {
+            WARNED.call_once(|| eprintln!("warning: DJINN_TOOL_MEM_GB is ignored: the memory cap (and the scope that ends the tools with their parent) needs Linux"));
+        }
         Command::new(tool)
     }
     #[cfg(target_os = "linux")]
@@ -1374,26 +1384,41 @@ pub(crate) fn run(cmd: &mut Command, what: &str, log: &mut Log) -> Result<String
         let _ = fs::write(sf, format!("{what}\n{}\n", now()));
     }
     let t0 = Instant::now();
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // no stdin: the MCP server reads its protocol from this process's, and a
+    // build script or a tool that reads its input would eat those messages
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("{what}: cannot run: {e}"))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (tx, rx) = mpsc::channel::<(bool, String)>();
+    // byte lines, converted lossily: a line that is not UTF-8 (a tool quoting
+    // raw bytes) must not end the reader, which would close the pipe on the tool
+    fn pump(src: impl std::io::Read, is_err: bool, tx: mpsc::Sender<(bool, String)>) {
+        let mut r = BufReader::new(src);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match r.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if buf.last() == Some(&b'\n') {
+                        buf.pop();
+                        if buf.last() == Some(&b'\r') {
+                            buf.pop();
+                        }
+                    }
+                    let _ = tx.send((is_err, String::from_utf8_lossy(&buf).into_owned()));
+                }
+            }
+        }
+    }
     let t_out = stdout.map(|s| {
         let tx = tx.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(s).lines().map_while(Result::ok) {
-                let _ = tx.send((false, line));
-            }
-        })
+        std::thread::spawn(move || pump(s, false, tx))
     });
     let t_err = stderr.map(|s| {
         let tx = tx.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(s).lines().map_while(Result::ok) {
-                let _ = tx.send((true, line));
-            }
-        })
+        std::thread::spawn(move || pump(s, true, tx))
     });
     drop(tx);
 

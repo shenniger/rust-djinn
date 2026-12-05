@@ -155,6 +155,37 @@ pub fn allowed_tools_for(no_runs: bool) -> (Vec<&'static str>, Vec<&'static str>
     }
 }
 
+/// `--permission-prompts none` (Claude Code 2.1.259 and later): a call that
+/// would prompt is denied at once rather than waited on — even with a
+/// permission host passed through `--args` — and the agent is told not to
+/// retry it. Older versions reject the flag as an unknown option, so it is
+/// passed only when the installed `claude` takes it (checked once, with a
+/// warning when it does not).
+fn claude_permission_prompts_args() -> Vec<String> {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ok = *SUPPORTED.get_or_init(|| {
+        let out = |arg: &str| Command::new("claude").arg(arg).stdin(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let version = out("--version");
+        let parsed = version.split(|c: char| !c.is_ascii_digit() && c != '.').find_map(|w| {
+            let mut it = w.split('.').map(|n| n.parse::<u64>().ok());
+            Some((it.next()??, it.next()??, it.next()??))
+        });
+        let ok = match parsed {
+            Some(v) => v >= (2, 1, 259),
+            None => out("--help").contains("--permission-prompts"),
+        };
+        if !ok {
+            eprintln!("warning: Claude Code {} does not take `--permission-prompts none` (2.1.259 or later does): a denied tool call may be retried, and a permission host given through --args would be waited on; consider updating", version.trim());
+        }
+        ok
+    });
+    if ok {
+        vec!["--permission-prompts".to_string(), "none".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Claude Code's permission arguments for a jail.
 fn claude_permission_args(jail: &Path, yolo: bool, no_runs: bool) -> Vec<String> {
     let s = |x: &str| x.to_string();
@@ -500,6 +531,7 @@ fn agent_argv(cfg: &Config, opts: &Opts, jail: &Path, bin: &Path, manifest: &Pat
                 s(".mcp.json"),
                 s("--strict-mcp-config"),
             ];
+            a.extend(claude_permission_prompts_args());
             a.extend(claude_permission_args(jail, opts.yolo, no_local_runs()));
             if let Some(m) = &opts.model {
                 a.extend([s("--model"), m.clone()]);
@@ -696,6 +728,9 @@ Option instead), then continue. The failure:\n{e}", x.map(|x| format!("{x}\n\n")
     };
     let prompt = task_prompt(cfg, extra.as_deref(), existing_status.as_deref());
     fs::write(jail.join("PROMPT.md"), &prompt).map_err(|e| e.to_string())?;
+    // a verify killed mid-run (Ctrl-C, the watchdog) leaves its stage behind;
+    // the monitor must not report it as still running
+    let _ = fs::remove_file(cfg.state_dir().join("verify-stage"));
     let argv = agent_argv(cfg, &opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"));
     let log_path = jail.join("agent.log");
     let script = run_script(&jail, &argv, &log_path);

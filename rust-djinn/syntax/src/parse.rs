@@ -106,7 +106,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
 
     // Skip disabled declarations before validating parameter/return types so
     // a feature-gated signature may mention types only available under that cfg.
-    if !cfg::attrs_enabled(&header.attrs, features)? {
+    if !cfg::attrs_enabled(&header.attrs, features, cfg::CfgScope::Spec)? {
         return Ok(None);
     }
 
@@ -361,7 +361,8 @@ fn parse_stmts_with_features(tts: &[TokenTree], span: Span, features: &Features)
         let (attrs, next_pos) = cfg::parse_leading_attrs_tts(tts, pos)?;
         if !attrs.is_empty() {
             pos = next_pos;
-            let enabled = cfg::attrs_enabled(&attrs, features)?;
+            cfg::only_cfg(&attrs, "statement")?;
+            let enabled = cfg::attrs_enabled(&attrs, features, cfg::CfgScope::Spec)?;
             if pos >= tts.len() {
                 return Err(Error::new(span, "expected a statement after `#[cfg(..)]`"));
             }
@@ -542,7 +543,8 @@ fn parse_arms(tts: &[TokenTree], span: Span, features: &Features) -> Result<Vec<
     let mut i = 0;
     while i < tts.len() {
         let (attrs, next_i) = cfg::parse_leading_attrs_tts(tts, i)?;
-        let enabled = cfg::attrs_enabled(&attrs, features)?;
+        cfg::only_cfg(&attrs, "`match` arm")?;
+        let enabled = cfg::attrs_enabled(&attrs, features, cfg::CfgScope::Spec)?;
         i = next_i;
         if i >= tts.len() {
             return Err(Error::new(span, "expected `pattern => …` after `#[cfg(..)]` in `match` arm"));
@@ -1404,7 +1406,7 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
     for item in &file.items {
         match item {
             syn::Item::Enum(e) => {
-                if !cfg::attrs_enabled(&e.attrs, features)? {
+                if !cfg::attrs_enabled(&e.attrs, features, cfg::CfgScope::Item)? {
                     continue;
                 }
                 if !e.generics.params.is_empty() {
@@ -1412,7 +1414,7 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                 }
                 let mut variants = Vec::new();
                 for v in &e.variants {
-                    if !cfg::attrs_enabled(&v.attrs, features)? {
+                    if !cfg::attrs_enabled(&v.attrs, features, cfg::CfgScope::Item)? {
                         continue;
                     }
                     let fields = match &v.fields {
@@ -1428,7 +1430,7 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                 t.enums.insert(e.ident.to_string(), EnumDef { name: e.ident.to_string(), variants });
             }
             syn::Item::Struct(s) => {
-                if !cfg::attrs_enabled(&s.attrs, features)? {
+                if !cfg::attrs_enabled(&s.attrs, features, cfg::CfgScope::Item)? {
                     continue;
                 }
                 if !s.generics.params.is_empty() {
@@ -1438,7 +1440,7 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                     syn::Fields::Named(n) => {
                         let mut fs = Vec::new();
                         for f in &n.named {
-                            if !cfg::attrs_enabled(&f.attrs, features)? {
+                            if !cfg::attrs_enabled(&f.attrs, features, cfg::CfgScope::Item)? {
                                 continue;
                             }
                             let (ty, _) = convert_type(&f.ty)?;
@@ -1450,7 +1452,7 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                 };
                 if let syn::Fields::Named(n) = &s.fields {
                     for f in &n.named {
-                        if !cfg::attrs_enabled(&f.attrs, features)? {
+                        if !cfg::attrs_enabled(&f.attrs, features, cfg::CfgScope::Item)? {
                             continue;
                         }
                         if let Some(id) = &f.ident {
@@ -1466,7 +1468,7 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                 t.structs.insert(s.ident.to_string(), StructDef { name: s.ident.to_string(), fields });
             }
             syn::Item::Fn(f) => {
-                if !cfg::attrs_enabled(&f.attrs, features)? {
+                if !cfg::attrs_enabled(&f.attrs, features, cfg::CfgScope::Item)? {
                     continue;
                 }
                 let name = f.sig.ident.to_string();
@@ -1524,7 +1526,7 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                 }
             }
             syn::Item::Const(c) => {
-                if !cfg::attrs_enabled(&c.attrs, features)? {
+                if !cfg::attrs_enabled(&c.attrs, features, cfg::CfgScope::Item)? {
                     continue;
                 }
                 // an array of integer literals is a table: `Spec.lean` defines it once

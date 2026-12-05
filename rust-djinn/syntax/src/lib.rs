@@ -35,7 +35,7 @@ pub fn parse_program_with_features(src: &str, features: &Features) -> Result<Pro
     let mut decls = Vec::new();
     for item in file.items {
         if let syn::Item::Macro(m) = item {
-            if !cfg::attrs_enabled(&m.attrs, features)? {
+            if !cfg::attrs_enabled(&m.attrs, features, cfg::CfgScope::Item)? {
                 continue;
             }
             let name = m.mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
@@ -145,6 +145,11 @@ pub fn dependency_order(decls: &[Decl]) -> Vec<&Decl> {
 /// The declarations of a source file (see `parse_program`).
 pub fn parse_file(src: &str) -> Result<Vec<Decl>> {
     parse_program(src).map(|p| p.decls)
+}
+
+/// Like `parse_file`, evaluating `#[cfg(..)]` / `#[cfg_attr(..)]` under `features`.
+pub fn parse_file_with_features(src: &str, features: &Features) -> Result<Vec<Decl>> {
+    parse_program_with_features(src, features).map(|p| p.decls)
 }
 
 /// Lower a whole program.

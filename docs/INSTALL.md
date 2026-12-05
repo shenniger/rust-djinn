@@ -181,7 +181,8 @@ Charon and Aeneas run in a scope capped at `DJINN_TOOL_MEM_GB` gigabytes of real
 memory (default 40; `0` turns the cap off) that ends with the `verify` that started
 them, so a run that blows up fails on its own. The cap needs a user session bus
 (`systemd-run --user`); without one, as inside an agent's sandbox, the tools still
-die with their parent but are not capped.
+die with their parent but are not capped. Both need Linux: on macOS the tools run
+plainly, with no cap and no scope, and `DJINN_TOOL_MEM_GB` is ignored with a warning.
 
 ### Checking the installation
 
@@ -281,8 +282,12 @@ else in Djinn needs one: `translate`, `verify`, `status`, `smoke-test` and
 
 | Agent | Models | Install |
 |---|---|---|
-| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | Claude | `npm install -g @anthropic-ai/claude-code`, or `brew install --cask claude-code` |
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 2.1.259 or later | Claude | `npm install -g @anthropic-ai/claude-code`, or `brew install --cask claude-code` |
 | [Codex CLI](https://github.com/openai/codex) | GPT | `npm install -g @openai/codex`, or `brew install codex` |
+
+An older Claude Code still works, with a warning: it lacks `--permission-prompts
+none`, so a tool call the jail denies may be retried, and a permission host
+passed through `--args` would be waited on.
 
 Coding agents are expensive. You have two options:
 

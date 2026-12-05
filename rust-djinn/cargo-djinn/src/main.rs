@@ -97,7 +97,8 @@ fn main() -> ExitCode {
         match args[i].as_str() {
             "--manifest-path" => manifest = PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
             "--no-default-features" => no_default_features = true,
-            "--features" => features_cli.push(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
+            "--features" | "-F" => features_cli.push(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
+            a if a.starts_with("--features=") => features_cli.push(a["--features=".len()..].to_string()),
             "--jail" => jail = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
             "--backend" => {
                 let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
