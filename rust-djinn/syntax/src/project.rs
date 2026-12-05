@@ -324,6 +324,11 @@ pub fn index_texts(srcs: &[String]) -> Vec<Entry> {
     crate::parse_sources(srcs).map(|p| index_program(&p)).unwrap_or_default()
 }
 
+/// Like `index_texts`, evaluating `#[cfg(..)]` / `#[cfg_attr(..)]` under `features`.
+pub fn index_texts_with_features(srcs: &[String], features: &crate::Features) -> Vec<Entry> {
+    crate::parse_sources_with_features(srcs, features).map(|p| index_program(&p)).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

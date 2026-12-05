@@ -4,6 +4,7 @@
 //! `in` / `not in` operators).
 
 use crate::ast::*;
+use crate::cfg::{self, Features};
 use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::parse::{Parse, ParseStream, Parser};
@@ -12,6 +13,11 @@ use syn::spanned::Spanned;
 /// Parse a `djinn! { … }` block: a sequence of items, each
 /// `[#[attr]…] [pub] (fn|rel) name(params) [-> [out:] T] { constraints }`.
 pub fn parse_block(tokens: TokenStream) -> Result<Vec<Decl>> {
+    parse_block_with_features(tokens, &Features::new())
+}
+
+/// Like `parse_block`, evaluating `#[cfg(..)]` and `#[cfg_attr(..)]` under `features`.
+pub fn parse_block_with_features(tokens: TokenStream, features: &Features) -> Result<Vec<Decl>> {
     let tts: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -49,15 +55,21 @@ pub fn parse_block(tokens: TokenStream) -> Result<Vec<Decl>> {
         if kind == Kind::Rel {
             item[kw_pos - start] = TokenTree::Ident(Ident::new("fn", tts[kw_pos].span()));
         }
-        let mut d = parse_decl(kind, item.into_iter().collect())?;
-        d.source = source;
-        out.push(d);
+        if let Some(mut d) = parse_decl_with_features(kind, item.into_iter().collect(), features)? {
+            d.source = source;
+            out.push(d);
+        }
         i = j + 1;
     }
     Ok(out)
 }
 
 pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
+    parse_decl_with_features(kind, tokens, &Features::new())?
+        .ok_or_else(|| Error::new(Span::call_site(), "declaration disabled by `#[cfg(..)]`"))
+}
+
+pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Features) -> Result<Option<Decl>> {
     let span = tokens.clone().into_iter().next().map(|t| t.span()).unwrap_or_else(Span::call_site);
     let source = crate::project::canonical(&tokens);
     let header = (|input: ParseStream| -> syn::Result<Header> {
@@ -91,6 +103,12 @@ pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
     })
     .parse2(tokens)
     .map_err(|e| Error::new(e.span(), format!("{e}")))?;
+
+    // Skip disabled declarations before validating parameter/return types so
+    // a feature-gated signature may mention types only available under that cfg.
+    if !cfg::attrs_enabled(&header.attrs, features)? {
+        return Ok(None);
+    }
 
     // Parameters.
     let mut params = Vec::new();
@@ -133,7 +151,8 @@ pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
         }
     };
 
-    // Attributes: requires / ensures / total / decreases.
+    // Attributes: cfg / cfg_attr / requires / ensures / total / decreases.
+    let expanded_attrs = cfg::expand_cfg_attrs(&header.attrs, features)?;
     let mut requires = Vec::new();
     let mut requires_spans = Vec::new();
     let mut ensures = Vec::new();
@@ -141,7 +160,7 @@ pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
     let mut total = false;
     let mut override_smoke_test = false;
     let mut weakly_specified = false;
-    for attr in &header.attrs {
+    for attr in &expanded_attrs {
         let path = attr.path().segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         match (path.as_str(), &attr.meta) {
             ("requires", syn::Meta::List(ml)) => {
@@ -166,7 +185,7 @@ pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
             _ => {
                 return Err(Error::new(
                     attr.span(),
-                    "unknown attribute: expected #[requires(..)], #[ensures(..)], #[total], #[decreases(..)], #[override_smoke_test] or #[weakly_specified]",
+                    "unknown attribute: expected #[requires(..)], #[ensures(..)], #[total], #[decreases(..)], #[override_smoke_test], #[weakly_specified], #[cfg(..)] or #[cfg_attr(..)]",
                 ))
             }
         }
@@ -188,7 +207,7 @@ pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
     }
 
     let body_tts: Vec<TokenTree> = header.body_tokens.into_iter().collect();
-    let body = parse_stmts(&body_tts, span)?;
+    let body = parse_stmts_with_features(&body_tts, span, features)?;
     if body.is_empty() {
         return Err(Error::new(span, "the body must contain at least one constraint"));
     }
@@ -226,7 +245,7 @@ pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
         return Err(Error::new(name_span, "`#[decreases(..)]` is only meaningful on a recursive declaration"));
     }
     crate::check::check_scope(&decl)?;
-    Ok(decl)
+    Ok(Some(decl))
 }
 
 struct Header {
@@ -335,26 +354,39 @@ fn is_dotdot(tts: &[TokenTree], i: usize) -> bool {
         && is_punct(&tts[i + 1], '.')
 }
 
-fn parse_stmts(tts: &[TokenTree], span: Span) -> Result<Vec<Stmt>> {
+fn parse_stmts_with_features(tts: &[TokenTree], span: Span, features: &Features) -> Result<Vec<Stmt>> {
     let mut out = Vec::new();
     let mut pos = 0;
     while pos < tts.len() {
-        out.push(parse_one(tts, &mut pos, span)?);
+        let (attrs, next_pos) = cfg::parse_leading_attrs_tts(tts, pos)?;
+        if !attrs.is_empty() {
+            pos = next_pos;
+            let enabled = cfg::attrs_enabled(&attrs, features)?;
+            if pos >= tts.len() {
+                return Err(Error::new(span, "expected a statement after `#[cfg(..)]`"));
+            }
+            let stmt = parse_one(tts, &mut pos, span, features)?;
+            if enabled {
+                out.push(stmt);
+            }
+        } else {
+            out.push(parse_one(tts, &mut pos, span, features)?);
+        }
     }
     Ok(out)
 }
 
-fn group_stmts(g: &Group) -> Result<Vec<Stmt>> {
-    parse_stmts(&g.stream().into_iter().collect::<Vec<_>>(), g.span())
+fn group_stmts(g: &Group, features: &Features) -> Result<Vec<Stmt>> {
+    parse_stmts_with_features(&g.stream().into_iter().collect::<Vec<_>>(), g.span(), features)
 }
 
-fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span) -> Result<Stmt> {
+fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features) -> Result<Stmt> {
     let first = &tts[*pos];
     let fspan = first.span();
     let mk = |k: StmtKind| Ok(Stmt::new(fspan, k));
     // for x in SEQ { … } | for i in LO..HI { … }
     if is_ident(first, "for") {
-        let (var, lo_hi_or_seq, body, end) = parse_for_head(tts, *pos + 1, fspan)?;
+        let (var, lo_hi_or_seq, body, end) = parse_for_head(tts, *pos + 1, fspan, features)?;
         *pos = end;
         return mk(match lo_hi_or_seq {
             Ok((lo, hi)) => StmtKind::ForRange { var, lo, hi, body },
@@ -402,7 +434,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span) -> Result<Stmt> {
         if binders.is_empty() {
             return Err(Error::new(fspan, "`some` needs at least one binder"));
         }
-        let body = group_stmts(group)?;
+        let body = group_stmts(group, features)?;
         *pos = end + 1;
         return mk(StmtKind::Some { binders, body });
     }
@@ -412,7 +444,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span) -> Result<Stmt> {
             Some(g) => g,
             None => return Err(Error::new(fspan, "expected `cases { … }`")),
         };
-        let alts = group_stmts(group)?;
+        let alts = group_stmts(group, features)?;
         if alts.is_empty() {
             return Err(Error::new(fspan, "`cases` needs at least one alternative"));
         }
@@ -424,20 +456,20 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span) -> Result<Stmt> {
         let start = *pos + 1;
         let (end, group) = find_brace(tts, start, fspan)?;
         let cond = parse_expr_tts(&tts[start..end], fspan)?;
-        let then = group_stmts(group)?;
+        let then = group_stmts(group, features)?;
         *pos = end + 1;
         let mut els = None;
         if matches!(tts.get(*pos), Some(t) if is_ident(t, "else")) {
             *pos += 1;
             if matches!(tts.get(*pos), Some(t) if is_ident(t, "if")) {
-                let nested = parse_one(tts, pos, span)?;
+                let nested = parse_one(tts, pos, span, features)?;
                 els = Some(vec![nested]);
             } else {
                 let g = match tts.get(*pos).and_then(is_brace) {
                     Some(g) => g,
                     None => return Err(Error::new(fspan, "expected `else { … }`")),
                 };
-                els = Some(group_stmts(g)?);
+                els = Some(group_stmts(g, features)?);
                 *pos += 1;
             }
         }
@@ -448,7 +480,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span) -> Result<Stmt> {
         let start = *pos + 1;
         let (end, group) = find_brace(tts, start, fspan)?;
         let scrutinee = parse_expr_tts(&tts[start..end], fspan)?;
-        let arms = parse_arms(&group.stream().into_iter().collect::<Vec<_>>(), group.span())?;
+        let arms = parse_arms(&group.stream().into_iter().collect::<Vec<_>>(), group.span(), features)?;
         if arms.is_empty() {
             return Err(Error::new(fspan, "`match` needs at least one arm"));
         }
@@ -470,7 +502,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span) -> Result<Stmt> {
             if *pos >= tts.len() {
                 return Err(Error::new(fspan, "expected a statement after `=>`"));
             }
-            let s = parse_one(tts, pos, span)?;
+            let s = parse_one(tts, pos, span, features)?;
             return mk(StmtKind::Implies(c, Box::new(s)));
         }
         i += 1;
@@ -483,7 +515,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span) -> Result<Stmt> {
 /// After `for`: `x in HEAD { BODY }`. Returns the binder, `Ok((lo, hi))` for
 /// a range or `Err(seq)`, the body and the position after the block.
 #[allow(clippy::type_complexity)]
-fn parse_for_head(tts: &[TokenTree], at: usize, fspan: Span) -> Result<(String, std::result::Result<(Expr, Expr), Expr>, Vec<Stmt>, usize)> {
+fn parse_for_head(tts: &[TokenTree], at: usize, fspan: Span, features: &Features) -> Result<(String, std::result::Result<(Expr, Expr), Expr>, Vec<Stmt>, usize)> {
     let var = match tts.get(at) {
         Some(TokenTree::Ident(i)) => i.to_string(),
         _ => return Err(Error::new(fspan, "expected `for <ident> in <expr> { … }`")),
@@ -494,7 +526,7 @@ fn parse_for_head(tts: &[TokenTree], at: usize, fspan: Span) -> Result<(String, 
     let start = at + 2;
     let (end, group) = find_brace(tts, start, fspan)?;
     let head = &tts[start..end];
-    let body = group_stmts(group)?;
+    let body = group_stmts(group, features)?;
     if let Some(dd) = (0..head.len()).find(|&i| is_dotdot(head, i)) {
         let lo = parse_expr_tts(&head[..dd], fspan)?;
         let hi = parse_expr_tts(&head[dd + 2..], fspan)?;
@@ -504,11 +536,17 @@ fn parse_for_head(tts: &[TokenTree], at: usize, fspan: Span) -> Result<(String, 
     Ok((var, Err(seq), body, end + 1))
 }
 
-/// `PAT => { stmts } [,]` or `PAT => constraint [,|;]`, repeated.
-fn parse_arms(tts: &[TokenTree], span: Span) -> Result<Vec<Arm>> {
+/// `[#[cfg(..)]] PAT => { stmts } [,]` or `PAT => constraint [,|;]`, repeated.
+fn parse_arms(tts: &[TokenTree], span: Span, features: &Features) -> Result<Vec<Arm>> {
     let mut arms = Vec::new();
     let mut i = 0;
     while i < tts.len() {
+        let (attrs, next_i) = cfg::parse_leading_attrs_tts(tts, i)?;
+        let enabled = cfg::attrs_enabled(&attrs, features)?;
+        i = next_i;
+        if i >= tts.len() {
+            return Err(Error::new(span, "expected `pattern => …` after `#[cfg(..)]` in `match` arm"));
+        }
         let aspan = tts[i].span();
         let start = i;
         while i < tts.len() && !is_fat_arrow(tts, i) {
@@ -527,7 +565,7 @@ fn parse_arms(tts: &[TokenTree], span: Span) -> Result<Vec<Arm>> {
             if matches!(tts.get(i), Some(t) if is_punct(t, ',')) {
                 i += 1;
             }
-            group_stmts(g)?
+            group_stmts(g, features)?
         } else {
             // a single constraint up to `,` or `;` (or the end)
             let s = i;
@@ -541,10 +579,12 @@ fn parse_arms(tts: &[TokenTree], span: Span) -> Result<Vec<Arm>> {
             }
             vec![Stmt::new(espan, StmtKind::Constraint(e))]
         };
-        if body.is_empty() {
-            return Err(Error::new(aspan, "a `match` arm needs at least one constraint (write `true;` for an arm that constrains nothing)"));
+        if enabled {
+            if body.is_empty() {
+                return Err(Error::new(aspan, "a `match` arm needs at least one constraint (write `true;` for an arm that constrains nothing)"));
+            }
+            arms.push(Arm { span: aspan, pat, body });
         }
-        arms.push(Arm { span: aspan, pat, body });
     }
     let _ = span;
     Ok(arms)
@@ -1356,15 +1396,25 @@ fn derives_structural(attrs: &[syn::Attribute]) -> bool {
 }
 
 pub fn collect_types(file: &syn::File) -> Result<TypeDefs> {
+    collect_types_with_features(file, &Features::new())
+}
+
+pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Result<TypeDefs> {
     let mut t = TypeDefs::default();
     for item in &file.items {
         match item {
             syn::Item::Enum(e) => {
+                if !cfg::attrs_enabled(&e.attrs, features)? {
+                    continue;
+                }
                 if !e.generics.params.is_empty() {
                     return Err(Error::new(e.ident.span(), "generic enums are not supported in specifications"));
                 }
                 let mut variants = Vec::new();
                 for v in &e.variants {
+                    if !cfg::attrs_enabled(&v.attrs, features)? {
+                        continue;
+                    }
                     let fields = match &v.fields {
                         syn::Fields::Unit => vec![],
                         syn::Fields::Unnamed(u) => u.unnamed.iter().map(|f| convert_type(&f.ty).map(|(t, _)| (None, t))).collect::<Result<Vec<_>>>()?,
@@ -1378,15 +1428,31 @@ pub fn collect_types(file: &syn::File) -> Result<TypeDefs> {
                 t.enums.insert(e.ident.to_string(), EnumDef { name: e.ident.to_string(), variants });
             }
             syn::Item::Struct(s) => {
+                if !cfg::attrs_enabled(&s.attrs, features)? {
+                    continue;
+                }
                 if !s.generics.params.is_empty() {
                     return Err(Error::new(s.ident.span(), "generic structs are not supported in specifications"));
                 }
                 let fields = match &s.fields {
-                    syn::Fields::Named(n) => n.named.iter().map(|f| convert_type(&f.ty).map(|(t, _)| (f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), t))).collect::<Result<Vec<_>>>()?,
+                    syn::Fields::Named(n) => {
+                        let mut fs = Vec::new();
+                        for f in &n.named {
+                            if !cfg::attrs_enabled(&f.attrs, features)? {
+                                continue;
+                            }
+                            let (ty, _) = convert_type(&f.ty)?;
+                            fs.push((f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), ty));
+                        }
+                        fs
+                    }
                     _ => return Err(Error::new(s.ident.span(), "only structs with named fields are supported in specifications")),
                 };
                 if let syn::Fields::Named(n) = &s.fields {
                     for f in &n.named {
+                        if !cfg::attrs_enabled(&f.attrs, features)? {
+                            continue;
+                        }
                         if let Some(id) = &f.ident {
                             if crate::types::RESERVED_FIELDS.contains(&id.to_string().as_str()) {
                                 return Err(Error::new(id.span(), format!("a field cannot be named `{id}`: Lean defines `{}.{id}` for every structure itself (its recursor and kin), so the Aeneas translation would not compile; rename the field", s.ident)));
@@ -1400,6 +1466,9 @@ pub fn collect_types(file: &syn::File) -> Result<TypeDefs> {
                 t.structs.insert(s.ident.to_string(), StructDef { name: s.ident.to_string(), fields });
             }
             syn::Item::Fn(f) => {
+                if !cfg::attrs_enabled(&f.attrs, features)? {
+                    continue;
+                }
                 let name = f.sig.ident.to_string();
                 let span = f.sig.ident.span();
                 let source = crate::project::canonical(&f.to_token_stream());
@@ -1455,6 +1524,9 @@ pub fn collect_types(file: &syn::File) -> Result<TypeDefs> {
                 }
             }
             syn::Item::Const(c) => {
+                if !cfg::attrs_enabled(&c.attrs, features)? {
+                    continue;
+                }
                 // an array of integer literals is a table: `Spec.lean` defines it once
                 if let Some(elems) = table_literal(&c.expr) {
                     // a table is `&[T]` or `[T; N]` of an integer type; any other

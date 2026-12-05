@@ -3,6 +3,7 @@
 
 pub mod ambient_verus;
 pub mod ast;
+pub mod cfg;
 pub mod check;
 pub mod emit;
 pub mod emit_verus;
@@ -13,7 +14,8 @@ pub mod project;
 pub mod types;
 
 pub use ast::*;
-pub use parse::{parse_block, parse_decl};
+pub use cfg::Features;
+pub use parse::{parse_block, parse_block_with_features, parse_decl, parse_decl_with_features};
 
 use std::collections::HashMap;
 
@@ -21,16 +23,34 @@ use std::collections::HashMap;
 /// `func!`/`rel!` forms), plus the `struct`, `enum` and literal `const`
 /// items the specifications may mention.
 pub fn parse_program(src: &str) -> Result<Program> {
+    parse_program_with_features(src, &Features::new())
+}
+
+/// Like `parse_program`, filtering `#[cfg(..)]` / `#[cfg_attr(..)]` items,
+/// enum variants, struct fields, declarations, match arms and statements under
+/// the active Cargo feature set `features`.
+pub fn parse_program_with_features(src: &str, features: &Features) -> Result<Program> {
     let file: syn::File = syn::parse_str(src).map_err(|e| Error::new(e.span(), format!("{e}")))?;
-    let types = parse::collect_types(&file)?;
+    let types = parse::collect_types_with_features(&file, features)?;
     let mut decls = Vec::new();
     for item in file.items {
         if let syn::Item::Macro(m) = item {
+            if !cfg::attrs_enabled(&m.attrs, features)? {
+                continue;
+            }
             let name = m.mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
             match name.as_str() {
-                "djinn" => decls.extend(parse_block(m.mac.tokens.clone())?),
-                "func" => decls.push(parse_decl(Kind::Func, m.mac.tokens.clone())?),
-                "rel" => decls.push(parse_decl(Kind::Rel, m.mac.tokens.clone())?),
+                "djinn" => decls.extend(parse_block_with_features(m.mac.tokens.clone(), features)?),
+                "func" => {
+                    if let Some(d) = parse_decl_with_features(Kind::Func, m.mac.tokens.clone(), features)? {
+                        decls.push(d);
+                    }
+                }
+                "rel" => {
+                    if let Some(d) = parse_decl_with_features(Kind::Rel, m.mac.tokens.clone(), features)? {
+                        decls.push(d);
+                    }
+                }
                 _ => continue,
             }
         }
@@ -50,9 +70,14 @@ const SEVERAL: &str = "it is defined in several specification files";
 /// `Decl::file` record which file each comes from, `Error::file` where an
 /// error is.
 pub fn parse_sources(srcs: &[String]) -> Result<Program> {
+    parse_sources_with_features(srcs, &Features::new())
+}
+
+/// Like `parse_sources`, evaluating `#[cfg(..)]` / `#[cfg_attr(..)]` under `features`.
+pub fn parse_sources_with_features(srcs: &[String], features: &Features) -> Result<Program> {
     let mut all = Program { decls: Vec::new(), types: Default::default(), origin: HashMap::new() };
     for (i, src) in srcs.iter().enumerate() {
-        let p = parse_program(src).map_err(|e| e.in_file(i))?;
+        let p = parse_program_with_features(src, features).map_err(|e| e.in_file(i))?;
         let (types, decls) = (p.types, p.decls);
         let mut claim = |n: &str, span: proc_macro2::Span| -> Result<()> {
             match all.origin.insert(n.to_string(), i) {

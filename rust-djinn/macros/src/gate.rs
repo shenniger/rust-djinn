@@ -8,10 +8,11 @@
 //! jail (`in_jail` in the crate metadata), Clippy (`CLIPPY_ARGS`), and
 //! anything run with `DJINN_GATE=off` (the shipped rust-analyzer configs).
 
+use djinn_syntax::cfg::{self, Features};
 use djinn_syntax::project::{index, stale, Backend, Entry};
 use djinn_syntax::{Decl, Kind};
 use quote::{quote, quote_spanned};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 
@@ -19,6 +20,8 @@ pub(crate) struct Project {
     /// The specification files (see `djinn_syntax::project::spec_files`).
     pub(crate) specs: Vec<PathBuf>,
     pub(crate) solution: PathBuf,
+    /// Active Cargo features for the crate currently being compiled.
+    pub(crate) features: Features,
     /// The crate directory, the Lean project and the namespace: where the
     /// proof files the report's fingerprint covers live.
     dir: PathBuf,
@@ -31,13 +34,42 @@ pub(crate) struct Project {
     in_jail: bool,
 }
 
+fn features_table(toml: &toml::Value) -> BTreeMap<String, Vec<String>> {
+    let mut table = BTreeMap::new();
+    if let Some(ft) = toml.get("features").and_then(|v| v.as_table()) {
+        for (k, v) in ft {
+            let deps: Vec<String> = v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+            table.insert(k.clone(), deps);
+        }
+    }
+    table
+}
+
 pub(crate) fn project() -> Option<Project> {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
     let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
     let toml: toml::Value = toml::from_str(&text).ok()?;
+    let ftable = features_table(&toml);
+    let declared: BTreeSet<String> = ftable.keys().cloned().collect();
+    let default_features = cfg::resolve_features(&ftable, false, &[]);
+    let active_features = if std::env::var_os("DJINN_ACTIVE_FEATURES").is_some()
+        || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CARGO_FEATURE_"))
+    {
+        cfg::features_from_cargo_env(&declared)
+    } else {
+        // Before `cargo djinn translate` writes `build.rs` (or if a crate has
+        // its own build script without `DJINN_ACTIVE_FEATURES`), assume default features.
+        default_features.clone()
+    };
+    let profile_sub = cfg::profile_subdir(&active_features, &default_features);
+
     let meta = toml.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")).cloned().unwrap_or(toml::Value::Table(Default::default()));
     let get = |k: &str| meta.get(k).and_then(|v| v.as_str()).map(|s| s.to_string());
-    let work = get("work_dir").unwrap_or_else(|| "djinn".into());
+    let base_work = dir.join(get("work_dir").unwrap_or_else(|| "djinn".into()));
+    let work = match &profile_sub {
+        Some(sub) => base_work.join(sub),
+        None => base_work,
+    };
     let manual: Option<Vec<String>> = match meta.get("spec") {
         Some(toml::Value::String(p)) => Some(vec![p.clone()]),
         Some(toml::Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()),
@@ -46,13 +78,13 @@ pub(crate) fn project() -> Option<Project> {
     // the backend the build is for: `DJINN_BACKEND` (cargo djinn exports it),
     // the metadata's, else the one whose report exists (Backend::resolve);
     // each backend has its own solution and report
-    let verus_dir = dir.join(&work).join(get("verus_dir").unwrap_or_else(|| "verus".into()));
-    let backend = Backend::resolve(std::env::var("DJINN_BACKEND").ok().as_deref(), get("backend").as_deref(), &dir.join(&work), &verus_dir).unwrap_or(Backend::Lean);
-    let report_path = backend.report_path(&dir.join(&work), &verus_dir);
+    let verus_dir = work.join(get("verus_dir").unwrap_or_else(|| "verus".into()));
+    let backend = Backend::resolve(std::env::var("DJINN_BACKEND").ok().as_deref(), get("backend").as_deref(), &work, &verus_dir).unwrap_or(Backend::Lean);
+    let report_path = backend.report_path(&work, &verus_dir);
     let proofs = match backend {
-        Backend::Lean => match get("proofs") {
-            Some(p) => dir.join(p),
-            None => dir.join(&work).join("proofs"),
+        Backend::Lean => match (&profile_sub, get("proofs")) {
+            (None, Some(p)) => dir.join(p),
+            _ => work.join("proofs"),
         },
         Backend::Verus => verus_dir.clone(),
     };
@@ -64,7 +96,8 @@ pub(crate) fn project() -> Option<Project> {
         ns,
         dir: dir.clone(),
         specs: djinn_syntax::project::spec_files(&dir, manual.as_deref()).into_iter().map(|f| f.path).collect(),
-        solution: backend.solution_dir(&dir.join(&work), &verus_dir),
+        solution: backend.solution_dir(&work, &verus_dir),
+        features: active_features,
         report_rel: report_path.strip_prefix(&dir).unwrap_or(&report_path).to_string_lossy().into_owned(),
         report: report_path,
         in_jail: meta.get("in_jail").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -172,7 +205,7 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     // the current declarations: the whole specification when it parses
     // (a used declaration may live in another block), else this block
     let current: HashMap<String, Entry> = {
-        let all = p.texts().map(|t| djinn_syntax::project::index_texts(&t)).unwrap_or_default();
+        let all = p.texts().map(|t| djinn_syntax::project::index_texts_with_features(&t, &p.features)).unwrap_or_default();
         let v = if all.is_empty() { index(decls) } else { all };
         v.into_iter().map(|e| (e.name.clone(), e)).collect()
     };

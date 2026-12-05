@@ -11,18 +11,27 @@
 //!   (and so Charon) builds before the implementation exists;
 //! - `rel`: nothing.
 
-use djinn_syntax::{parse_block, parse_decl, Decl, Kind};
+use djinn_syntax::{parse_block_with_features, parse_decl_with_features, Decl, Features, Kind};
 use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
 
 mod gate;
 
+fn active_features(project: Option<&gate::Project>) -> Features {
+    match project {
+        Some(p) => p.features.clone(),
+        None => djinn_syntax::cfg::features_from_cargo_env(&std::collections::BTreeSet::new()),
+    }
+}
+
 /// `djinn! { … }`: any number of `fn` / `rel` items.
 #[proc_macro]
 pub fn djinn(input: TokenStream) -> TokenStream {
     let tokens: proc_macro2::TokenStream = input.into();
-    match parse_block(tokens) {
-        Ok(decls) => expand_all(&decls).into(),
+    let project = gate::project();
+    let features = active_features(project.as_ref());
+    match parse_block_with_features(tokens, &features) {
+        Ok(decls) => expand_all_with(&decls, project.as_ref()).into(),
         Err(e) => {
             let msg = e.msg;
             quote_spanned! { e.span => compile_error!(#msg); }.into()
@@ -46,7 +55,7 @@ pub fn solution(_input: TokenStream) -> TokenStream {
         #[forbid(unsafe_code)]
         #[path = #path]
         pub mod solution;
-        const _: Option<&str> = option_env!("DJINN_BACKEND");
+        const _: (Option<&str>, Option<&str>) = (option_env!("DJINN_BACKEND"), option_env!("DJINN_ACTIVE_FEATURES"));
     }
     .into()
 }
@@ -63,8 +72,11 @@ pub fn rel(input: TokenStream) -> TokenStream {
 
 fn expand(kind: Kind, input: TokenStream) -> TokenStream {
     let tokens: proc_macro2::TokenStream = input.into();
-    match parse_decl(kind, tokens) {
-        Ok(d) => expand_all(std::slice::from_ref(&d)).into(),
+    let project = gate::project();
+    let features = active_features(project.as_ref());
+    match parse_decl_with_features(kind, tokens, &features) {
+        Ok(Some(d)) => expand_all_with(std::slice::from_ref(&d), project.as_ref()).into(),
+        Ok(None) => TokenStream::new(),
         Err(e) => {
             let msg = e.msg;
             quote_spanned! { e.span => compile_error!(#msg); }.into()
@@ -81,7 +93,7 @@ fn check_calls(decls: &[Decl], project: Option<&gate::Project>) -> Option<djinn_
     // functions; without it
     // (no project metadata) only the block's own declarations are known, and
     // a call to anything else is left to the driver to judge
-    let reasons: std::collections::HashMap<String, String> = match project.and_then(|p| p.texts()).and_then(|t| djinn_syntax::parse_sources(&t).ok()) {
+    let reasons: std::collections::HashMap<String, String> = match project.and_then(|p| p.texts().and_then(|t| djinn_syntax::parse_sources_with_features(&t, &p.features).ok())) {
         Some(prog) => {
             names.extend(prog.decls.iter().map(|d| d.name.clone()));
             names.extend(prog.types.ambient.keys().cloned());
@@ -132,16 +144,15 @@ fn check_calls(decls: &[Decl], project: Option<&gate::Project>) -> Option<djinn_
     None
 }
 
-fn expand_all(decls: &[Decl]) -> proc_macro2::TokenStream {
-    let project = gate::project();
-    if let Some(e) = check_calls(decls, project.as_ref()) {
+fn expand_all_with(decls: &[Decl], project: Option<&gate::Project>) -> proc_macro2::TokenStream {
+    if let Some(e) = check_calls(decls, project) {
         let msg = e.msg;
         return quote_spanned! { e.span => compile_error!(#msg); };
     }
-    let mut out = gate::check(decls, project.as_ref());
+    let mut out = gate::check(decls, project);
     // `None` when the project layout is unknown (no Cargo.toml metadata): then
     // every `fn` delegates, as it always did
-    let implemented: Option<Vec<String>> = project.as_ref().map(|p| djinn_syntax::project::solution_fns_in(&p.solution));
+    let implemented: Option<Vec<String>> = project.map(|p| djinn_syntax::project::solution_fns_in(&p.solution));
     for d in decls {
         out.extend(stub(d, &implemented));
     }

@@ -2600,7 +2600,12 @@ pub fn smoke_run(src: &str, bounds: &Bounds) -> std::result::Result<SmokeReport,
 /// Run every check on a specification of several files (see
 /// `djinn_syntax::parse_sources`); an error comes with its file's index.
 pub fn smoke_run_sources(srcs: &[String], bounds: &Bounds) -> std::result::Result<SmokeReport, (usize, String)> {
-    let prog = djinn_syntax::parse_sources(srcs).map_err(|e| {
+    smoke_run_sources_with_features(srcs, bounds, &djinn_syntax::Features::new())
+}
+
+/// Like `smoke_run_sources`, evaluating `#[cfg(..)]` / `#[cfg_attr(..)]` under `features`.
+pub fn smoke_run_sources_with_features(srcs: &[String], bounds: &Bounds, features: &djinn_syntax::Features) -> std::result::Result<SmokeReport, (usize, String)> {
+    let prog = djinn_syntax::parse_sources_with_features(srcs, features).map_err(|e| {
         let s = e.span.start();
         (e.file, format!("{}:{}: error: {}", s.line, s.column + 1, e.msg))
     })?;
@@ -2870,7 +2875,7 @@ pub fn smoke_test(cfg: &Config, bounds: &Bounds) -> std::result::Result<u8, Stri
     }
     let paths: Vec<String> = texts.iter().map(|(f, _)| cfg.rel(&f.path)).collect();
     let srcs: Vec<String> = texts.into_iter().map(|(_, t)| t).collect();
-    let r = smoke_run_sources(&srcs, bounds).map_err(|(i, e)| format!("{}:{e}", paths.get(i).cloned().unwrap_or_default()))?;
+    let r = smoke_run_sources_with_features(&srcs, bounds, &cfg.features).map_err(|(i, e)| format!("{}:{e}", paths.get(i).cloned().unwrap_or_default()))?;
     print_report(&r, bounds, &paths);
     Ok(match (r.all_ok, r.coverage().0) {
         (false, _) => 1,

@@ -486,7 +486,7 @@ fn kill_run(pid: u32, jail: &Path, why: &str) {
     let _ = fs::write(jail.join("ended"), format!("{}\n", now()));
 }
 
-fn agent_argv(opts: &Opts, jail: &Path, bin: &Path, manifest: &Path) -> Vec<String> {
+fn agent_argv(cfg: &Config, opts: &Opts, jail: &Path, bin: &Path, manifest: &Path) -> Vec<String> {
     let s = |x: &str| x.to_string();
     match opts.agent {
         Agent::Claude => {
@@ -499,8 +499,6 @@ fn agent_argv(opts: &Opts, jail: &Path, bin: &Path, manifest: &Path) -> Vec<Stri
                 s("--mcp-config"),
                 s(".mcp.json"),
                 s("--strict-mcp-config"),
-                s("--permission-prompts"),
-                s("none"),
             ];
             a.extend(claude_permission_args(jail, opts.yolo, no_local_runs()));
             if let Some(m) = &opts.model {
@@ -534,18 +532,24 @@ fn agent_argv(opts: &Opts, jail: &Path, bin: &Path, manifest: &Path) -> Vec<Stri
                 format!("mcp_servers.djinn.command={}", toml_str(&bin.to_string_lossy())),
                 s("-c"),
                 format!(
-                    "mcp_servers.djinn.args=[{},{},{},{},{},{},{}]",
-                    toml_str("mcp"),
-                    // the backend explicitly: Codex starts the server without
-                    // this process's environment (DJINN_BACKEND), and the real
-                    // crate may hold a report of the other backend (`Config`
-                    // loading set DJINN_BACKEND in this process)
-                    toml_str("--backend"),
-                    toml_str(&std::env::var("DJINN_BACKEND").unwrap_or_else(|_| "lean".into())),
-                    toml_str("--jail"),
-                    toml_str(&jail.to_string_lossy()),
-                    toml_str("--manifest-path"),
-                    toml_str(&manifest.to_string_lossy())
+                    "mcp_servers.djinn.args=[{}]",
+                    {
+                        let mut margs = vec![
+                            toml_str("mcp"),
+                            toml_str("--backend"),
+                            toml_str(&std::env::var("DJINN_BACKEND").unwrap_or_else(|_| "lean".into())),
+                        ];
+                        for fa in cfg.cargo_feature_args() {
+                            margs.push(toml_str(&fa));
+                        }
+                        margs.extend([
+                            toml_str("--jail"),
+                            toml_str(&jail.to_string_lossy()),
+                            toml_str("--manifest-path"),
+                            toml_str(&manifest.to_string_lossy()),
+                        ]);
+                        margs.join(",")
+                    }
                 ),
                 s("-c"),
                 s("approval_policy=\"never\""),
@@ -651,7 +655,7 @@ pub fn implement(cfg: &Config, opts: Opts, bin: &Path) -> Result<bool, String> {
     let mut existing_status = None;
     if cfg.solution_dir().exists() {
         eprintln!("== initial verify ({})", if cfg.is_verus() { "the stubs of the implemented functions, if the solution builds" } else { "to populate the Aeneas model, if the solution builds" });
-        let r = verify::verify(cfg, None, &mut Log::new(false));
+        let r = verify::verify(cfg, None, &mut Log::new(true));
         // a PASS of the specification alone is no reason to stop: `fn`s without
         // an implementation have no `impl_correct` obligation yet
         let missing = r.unimplemented();
@@ -692,7 +696,7 @@ Option instead), then continue. The failure:\n{e}", x.map(|x| format!("{x}\n\n")
     };
     let prompt = task_prompt(cfg, extra.as_deref(), existing_status.as_deref());
     fs::write(jail.join("PROMPT.md"), &prompt).map_err(|e| e.to_string())?;
-    let argv = agent_argv(&opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"));
+    let argv = agent_argv(cfg, &opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"));
     let log_path = jail.join("agent.log");
     let script = run_script(&jail, &argv, &log_path);
     fs::write(jail.join("run.sh"), &script).map_err(|e| e.to_string())?;
@@ -711,7 +715,7 @@ Option instead), then continue. The failure:\n{e}", x.map(|x| format!("{x}\n\n")
         if opts.limit_usd.is_some() {
             // a detached supervisor enforces the limit
             let mut sup = Command::new(bin);
-            sup.args(["supervise", "--job", &id, "--manifest-path"]).arg(cfg.crate_dir.join("Cargo.toml"));
+            sup.args(["supervise", "--job", &id, "--manifest-path"]).arg(cfg.crate_dir.join("Cargo.toml")).args(cfg.cargo_feature_args());
             sup.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             sup.process_group(0);
             sup.spawn().map_err(|e| format!("cannot start the supervisor: {e}"))?;
@@ -833,8 +837,9 @@ pub fn supervise(job: &Job, done: Option<std::sync::Arc<std::sync::atomic::Atomi
 /// previous snapshot, and print what changed; also report verifier runs and
 /// the agent's messages.
 fn monitor(cfg: &Config, job: &Job, done: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::Write;
     use std::sync::atomic::Ordering;
-    let period = 20u64;
+    let poll_secs = 5u64;
     let t0 = std::time::Instant::now();
     let stamp = || {
         let e = t0.elapsed().as_secs();
@@ -844,16 +849,36 @@ fn monitor(cfg: &Config, job: &Job, done: std::sync::Arc<std::sync::atomic::Atom
     let mut last_report_time = verify::Report::load(cfg).map(|r| r.time).unwrap_or(0);
     let mut verifies = 0usize;
     let mut last_msg = String::new();
+    let mut last_stage = String::new();
+    let mut last_output = std::time::Instant::now();
+    let mut ticks = 0u64;
     let mut first = true;
+    let stage_file = cfg.state_dir().join("verify-stage");
     loop {
         // sleep in small steps so we notice completion quickly
-        for _ in 0..period {
+        for _ in 0..poll_secs {
             if done.load(Ordering::SeqCst) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
+        ticks += 1;
         let finished = done.load(Ordering::SeqCst);
+        let mut printed = false;
+        // active verify stage (written by verify::run, including MCP-triggered verifies)
+        if let Ok(sf) = fs::read_to_string(&stage_file) {
+            let mut lines = sf.lines();
+            let stage = lines.next().unwrap_or("").trim().to_string();
+            let started_at: u64 = lines.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            let dur = now().saturating_sub(started_at);
+            if !stage.is_empty() && (stage != last_stage || last_output.elapsed().as_secs() >= 15) {
+                eprintln!("{} verify running: {stage} ({dur}s)", stamp());
+                last_stage = stage;
+                printed = true;
+            }
+        } else {
+            last_stage.clear();
+        }
         // the agent's messages
         let u = status::summarize_log(&job.log, job.model.as_deref());
         if !u.last_message.is_empty() && u.last_message != last_msg {
@@ -861,6 +886,7 @@ fn monitor(cfg: &Config, job: &Job, done: std::sync::Arc<std::sync::atomic::Atom
             let short: String = one.chars().take(300).collect();
             eprintln!("{} agent: {short}{}", stamp(), if one.chars().count() > 300 { "…" } else { "" });
             last_msg = u.last_message.clone();
+            printed = true;
         }
         // verifier runs
         if let Some(r) = verify::Report::load(cfg) {
@@ -878,33 +904,43 @@ fn monitor(cfg: &Config, job: &Job, done: std::sync::Arc<std::sync::atomic::Atom
                 for e in r.errors.iter().take(3) {
                     eprintln!("{}   {e}", stamp());
                 }
+                printed = true;
             }
         }
         if finished {
-            // no further snapshot: a type-check of a large Proofs.lean takes up
-            // to a minute, and the final verify (or the fresh PASS) follows anyway
+            let _ = std::io::stderr().flush();
             break;
         }
-        // the work in the jail (the Lean backend type-checks the jail's
-        // Proofs.lean; the Verus backend is not run between the agent's own
-        // verifies — Verus on the whole crate would stall this monitor — so its
-        // snapshot is the report's)
-        let report = verify::Report::load(cfg);
-        let cur = if cfg.is_verus() { status::views(cfg, report.as_ref(), None) } else { status::views(cfg, report.as_ref(), Some((&crate::jail::sol_in(cfg, &job.jail), &crate::jail::proofs_in(cfg, &job.jail)))) };
-        if first {
-            first = false;
-            if cfg.is_verus() {
-                eprintln!("{} (proof states are not assessed between verifies with the Verus backend; each verify is reported)", stamp());
+        // heavier jail snapshot every 4 ticks (20s)
+        if ticks.is_multiple_of(4) {
+            let report = verify::Report::load(cfg);
+            let cur = if cfg.is_verus() { status::views(cfg, report.as_ref(), None) } else { status::views(cfg, report.as_ref(), Some((&crate::jail::sol_in(cfg, &job.jail), &crate::jail::proofs_in(cfg, &job.jail)))) };
+            if first {
+                first = false;
+                if cfg.is_verus() {
+                    eprintln!("{} (proof states are not assessed between verifies with the Verus backend; each verify is reported)", stamp());
+                    printed = true;
+                }
+            } else {
+                for line in status::diff_views(&prev, &cur) {
+                    eprintln!("{} {line}", stamp());
+                    printed = true;
+                }
             }
-        } else {
-            for line in status::diff_views(&prev, &cur) {
-                eprintln!("{} {line}", stamp());
+            prev = cur;
+            if !printed && last_output.elapsed().as_secs() >= 15 {
+                eprintln!("{} agent working… ({})", stamp(), u.line());
+                printed = true;
             }
         }
-        prev = cur;
+        if printed {
+            last_output = std::time::Instant::now();
+            let _ = std::io::stderr().flush();
+        }
     }
     let u = status::summarize_log(&job.log, job.model.as_deref());
     eprintln!("{} agent exited{}; {}", stamp(), if u.ended_turn { "" } else { " WITHOUT finishing its turn (signal, crash or CLI error)" }, u.line());
+    let _ = std::io::stderr().flush();
 }
 
 /// Outcome of one foreground agent run.
@@ -926,7 +962,7 @@ pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop:
     let id = format!("{}-{}-{}", id_time(started), label, opts.agent.name());
     let jail = crate::jail::create(cfg, &id, bin)?;
     fs::write(jail.join("PROMPT.md"), prompt).map_err(|e| e.to_string())?;
-    let argv = agent_argv(opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"));
+    let argv = agent_argv(cfg, opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"));
     let log_path = jail.join("agent.log");
     let script = run_script(&jail, &argv, &log_path);
     fs::write(jail.join("run.sh"), &script).map_err(|e| e.to_string())?;

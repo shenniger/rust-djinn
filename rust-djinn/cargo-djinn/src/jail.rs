@@ -168,12 +168,19 @@ pub fn create(cfg: &Config, id: &str, bin: &Path) -> Result<PathBuf, String> {
     // tools for the agent
     let bin = bin.canonicalize().map_err(|e| e.to_string())?;
     let manifest = cfg.crate_dir.join("Cargo.toml");
+    let feat_cli = cfg.cargo_feature_args();
+    let feat_sh = if feat_cli.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", feat_cli.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" "))
+    };
     let script = |cmd: &str| {
         format!(
-            "#!/bin/sh\n# {cmd} the real crate from this jail (only the solution directory and {} are taken back).\nexec '{}' {cmd} --backend {} --jail '{}' --manifest-path '{}' \"$@\"\n",
+            "#!/bin/sh\n# {cmd} the real crate from this jail (only the solution directory and {} are taken back).\nexec '{}' {cmd} --backend {}{} --jail '{}' --manifest-path '{}' \"$@\"\n",
             cfg.proof_main_rel(),
             bin.display(),
             cfg.backend.name(),
+            feat_sh,
             dir.display(),
             manifest.display()
         )
@@ -190,7 +197,7 @@ pub fn create(cfg: &Config, id: &str, bin: &Path) -> Result<PathBuf, String> {
     // `./bench` times the jail's own copy (its Cargo.toml has absolute paths)
     // the optimizer's DJINN_BENCH_TIMEOUT holds for the agent's runs too
     let limit = crate::bench::timeout().map(|l| format!("DJINN_BENCH_TIMEOUT={l} ")).unwrap_or_default();
-    let bench = format!("#!/bin/sh\n# time the performance workload of this jail's copy of the crate\n{limit}exec '{}' bench --backend {} --manifest-path '{}/Cargo.toml' \"$@\"\n", bin.display(), cfg.backend.name(), dir.display());
+    let bench = format!("#!/bin/sh\n# time the performance workload of this jail's copy of the crate\n{limit}exec '{}' bench --backend {}{} --manifest-path '{}/Cargo.toml' \"$@\"\n", bin.display(), cfg.backend.name(), feat_sh, dir.display());
     fs::write(dir.join("bench"), bench).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -212,11 +219,14 @@ pub fn create(cfg: &Config, id: &str, bin: &Path) -> Result<PathBuf, String> {
             let _ = fs::set_permissions(dir.join("verus-check"), fs::Permissions::from_mode(0o755));
         }
     }
+    let mut mcp_args: Vec<String> = vec!["mcp".into(), "--backend".into(), cfg.backend.name().into()];
+    mcp_args.extend(feat_cli.iter().cloned());
+    mcp_args.extend(["--jail".into(), dir.to_string_lossy().into_owned(), "--manifest-path".into(), manifest.to_string_lossy().into_owned()]);
     let mcp = serde_json::json!({
         "mcpServers": {
             "djinn": {
                 "command": bin.to_string_lossy(),
-                "args": ["mcp", "--backend", cfg.backend.name(), "--jail", dir.to_string_lossy(), "--manifest-path", manifest.to_string_lossy()]
+                "args": mcp_args
             }
         }
     });
