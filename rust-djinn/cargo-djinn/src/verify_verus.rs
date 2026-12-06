@@ -668,7 +668,7 @@ fn archive_stale(cfg: &Config, lowered: &[Lowered], log: &mut Log, archive_rust:
     let mut stale_rs = String::new();
     let mut notes = Vec::new();
     if !removed.is_empty() && !text.is_empty() {
-        let (kept, stale, n) = split_stale(&text, &removed, &prefixes);
+        let (kept, stale, n) = split_stale(&text, &removed, &current, &prefixes);
         stale_rs = stale;
         if n > 0 {
             fs::write(&proofs, kept).map_err(|e| e.to_string())?;
@@ -740,12 +740,12 @@ fn path_prefixes(cfg: &Config) -> Vec<String> {
 
 /// The segments of the proof file about removed declarations, taken out:
 /// (what stays, what was removed with a note each, how many).
-fn split_stale(text: &str, removed: &[String], prefixes: &[String]) -> (String, String, usize) {
+fn split_stale(text: &str, removed: &[String], live: &std::collections::HashSet<&str>, prefixes: &[String]) -> (String, String, usize) {
     let mut kept = String::new();
     let mut stale = String::new();
     let mut n = 0usize;
     for seg in verus_segments(text) {
-        match mentions(&seg, removed, prefixes) {
+        match mentions(&seg, removed, live, prefixes) {
             Some(name) if removable(&seg) => {
                 n += 1;
                 stale.push_str(&format!("// stale: mentions removed declaration `{name}`\n{seg}\n"));
@@ -760,11 +760,17 @@ fn split_stale(text: &str, removed: &[String], prefixes: &[String]) -> (String, 
 /// mention `name_spec`, `name_pre`, `name_body`, an obligation of it, or its
 /// stub or implementation by path (`crate::solution::name`,
 /// `crate::spec::name`: one of `prefixes`; `vstd::math::min` is not a
-/// mention of a removed `min`)?
-fn mentions(seg: &str, removed: &[String], prefixes: &[String]) -> Option<String> {
+/// mention of a removed `min`)? The names are matched exactly: `foo_bar_wf`,
+/// an obligation of another declaration `foo_bar`, is no mention of a removed
+/// `foo`, and nothing named like a declaration in `live` (a remaining
+/// `foo_spec`) is.
+fn mentions(seg: &str, removed: &[String], live: &std::collections::HashSet<&str>, prefixes: &[String]) -> Option<String> {
     for word in seg.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')) {
         let full = word.trim_matches(':');
         let w = full.rsplit("::").next().unwrap_or(full);
+        if live.contains(w) {
+            continue;
+        }
         for n in removed {
             let own = ["_spec", "_pre", "_body", "_unambiguous", "_wf", "_exists"].iter().any(|s| w == format!("{n}{s}"));
             let ens = w.strip_prefix(&format!("{n}_ens_")).is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()));
@@ -1418,27 +1424,47 @@ mod tests {
     fn stale_segments_mention_removed_names() {
         let removed = vec!["min".to_string()];
         let prefixes = vec!["crate::solution::".to_string(), "crate::spec::".to_string()];
-        assert_eq!(mentions("pub proof fn min_unambiguous(a: i32) {}\n", &removed, &prefixes), Some("min".into()));
-        assert_eq!(mentions("proof fn helper(a: i32) requires min_spec(a, 1, 2) {}\n", &removed, &prefixes), Some("min".into()));
-        assert_eq!(mentions("fn x() { crate::solution::min(1, 2); }\n", &removed, &prefixes), Some("min".into()));
-        assert_eq!(mentions("fn x() { crate::spec::min(1, 2); }\n", &removed, &prefixes), Some("min".into()));
-        assert_eq!(mentions("proof fn minimal_lemma(a: i32) {}\n", &removed, &prefixes), None);
+        let none = std::collections::HashSet::new();
+        assert_eq!(mentions("pub proof fn min_unambiguous(a: i32) {}\n", &removed, &none, &prefixes), Some("min".into()));
+        assert_eq!(mentions("proof fn helper(a: i32) requires min_spec(a, 1, 2) {}\n", &removed, &none, &prefixes), Some("min".into()));
+        assert_eq!(mentions("fn x() { crate::solution::min(1, 2); }\n", &removed, &none, &prefixes), Some("min".into()));
+        assert_eq!(mentions("fn x() { crate::spec::min(1, 2); }\n", &removed, &none, &prefixes), Some("min".into()));
+        assert_eq!(mentions("proof fn minimal_lemma(a: i32) {}\n", &removed, &none, &prefixes), None);
         // a library function of the same name is not the removed declaration
-        assert_eq!(mentions("proof fn l() { vstd::math::min(1, 2); }\n", &removed, &prefixes), None);
-        assert_eq!(mentions("proof fn l() { crate::vocab::min(1, 2); }\n", &removed, &prefixes), None);
+        assert_eq!(mentions("proof fn l() { vstd::math::min(1, 2); }\n", &removed, &none, &prefixes), None);
+        assert_eq!(mentions("proof fn l() { crate::vocab::min(1, 2); }\n", &removed, &none, &prefixes), None);
         // the implementer's helpers whose names end like obligation functions stay
         let text = "use vstd::prelude::*;\nverus! {\n\nproof fn lemma_wf(a: int) {}\n\nproof fn witness_exists(a: int) {}\n\nproof fn index_unambiguous(a: int) {}\n\nproof fn bits_ens_0(a: int) {}\n\npub proof fn min_unambiguous(a: i32) {}\n\n} // verus!\n";
-        let (kept, stale, n) = split_stale(text, &removed, &prefixes);
+        let (kept, stale, n) = split_stale(text, &removed, &none, &prefixes);
         assert_eq!(n, 1, "{stale}");
         assert!(stale.contains("min_unambiguous") && !kept.contains("min_unambiguous"));
         for h in ["lemma_wf", "witness_exists", "index_unambiguous", "bits_ens_0"] {
             assert!(kept.contains(h), "{h} was archived:\n{stale}");
         }
         // nothing removed: nothing archived, whatever the names
-        assert_eq!(split_stale(text, &[], &prefixes).2, 0);
+        assert_eq!(split_stale(text, &[], &none, &prefixes).2, 0);
         let segs = verus_segments("use vstd::prelude::*;\nverus! {\n\n/// doc\npub proof fn a()\n    ensures true,\n{\n}\n\nproof fn b() {}\n} // verus!\n");
         assert_eq!(segs.len(), 5, "{segs:?}");
         assert!(segs[2].starts_with("/// doc\npub proof fn a()"));
+    }
+
+    #[test]
+    fn obligations_of_other_declarations_sharing_a_prefix_stay() {
+        let removed = vec!["foo".to_string()];
+        let prefixes = vec!["crate::solution::".to_string(), "crate::spec::".to_string()];
+        let live: std::collections::HashSet<&str> = ["foo_bar", "foo_x", "foo_spec"].into_iter().collect();
+        let m = |s: &str| mentions(s, &removed, &live, &prefixes);
+        assert_eq!(m("pub proof fn foo_wf(a: i32) {}\n"), Some("foo".into()));
+        assert_eq!(m("pub proof fn foo_exists(a: i32) {}\n"), Some("foo".into()));
+        assert_eq!(m("pub proof fn foo_bar_wf(a: i32) {}\n"), None);
+        assert_eq!(m("pub proof fn foo_x_unambiguous(a: i32) requires foo_x_pre(a) {}\n"), None);
+        assert_eq!(m("pub proof fn foo_x_ens_0(a: i32) {}\n"), None);
+        // the remaining `foo_spec`, by name and by path, is not the removed `foo`'s spec
+        assert_eq!(m("fn y() { crate::solution::foo_spec(1); foo_spec(2); }\n"), None);
+        let text = "verus! {\n\npub proof fn foo_wf(a: int) {}\n\npub proof fn foo_bar_wf(a: int) {}\n\npub proof fn foo_x_unambiguous(a: int) {}\n\n} // verus!\n";
+        let (kept, stale, n) = split_stale(text, &removed, &live, &prefixes);
+        assert_eq!(n, 1, "{stale}");
+        assert!(stale.contains("foo_wf") && kept.contains("foo_bar_wf") && kept.contains("foo_x_unambiguous"), "{kept}");
     }
 
     #[test]

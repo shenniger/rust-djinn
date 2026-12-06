@@ -560,14 +560,17 @@ pub fn decl_statuses(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, 
 
 /// Does a Lean segment (a top-level command with its attributes and doc
 /// comment) concern one of the removed declarations: is it named after it
-/// (`name`, `name.…`, `name_…`), or does it mention its definitions
-/// (`name_spec`, `name_pre`, `name_body` and their lemmas `name_spec.…`), one of
-/// its obligations (`name.unambiguous`, …, exactly), or its Aeneas model
+/// (`name` or `name.…`: the obligation theorems are `name.wf`,
+/// `name.impl_correct`, …), or does it mention its definitions (`name_spec`,
+/// `name_pre`, `name_body` and their lemmas `name_spec.…`), one of its
+/// obligations (`name.unambiguous`, …, exactly), or its Aeneas model
 /// (`<module>.name`, `<module>.name_loop…`, for a module of the solution's
-/// translation in `modules`, with or without the namespace `ns`)? Other words
-/// that merely start with the name (`min_le_left` for a removed `min`) do not
-/// count.
-fn mentions(segment: &str, removed: &[String], ns: &str, modules: &[String]) -> Option<String> {
+/// translation in `modules`, with or without the namespace `ns`)? Names that
+/// merely start with the name (`min_le_left` for a removed `min`, and above
+/// all `name_x.wf`, an obligation of another declaration `name_x`) do not
+/// count, nor does anything whose head is a declaration in `live` (a
+/// remaining `name_spec` owns `name_spec.wf`).
+fn mentions(segment: &str, removed: &[String], live: &std::collections::HashSet<&str>, ns: &str, modules: &[String]) -> Option<String> {
     let declared = declared_name(segment);
     let strip = |w: &str| -> String {
         let w = w.strip_prefix(&format!("{ns}.")).unwrap_or(w);
@@ -576,17 +579,18 @@ fn mentions(segment: &str, removed: &[String], ns: &str, modules: &[String]) -> 
     for n in removed {
         if let Some(d) = &declared {
             let d = strip(d);
-            if d == *n || d.starts_with(&format!("{n}.")) || d.starts_with(&format!("{n}_")) {
+            if d == *n || d.starts_with(&format!("{n}.")) {
                 return Some(n.clone());
             }
         }
     }
     for word in segment.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '\'' || c == '«' || c == '»')) {
         let w = strip(word.trim_matches('.'));
+        let head_live = live.contains(w.split('.').next().unwrap_or(&w));
         for n in removed {
-            let own = ["_spec", "_pre", "_body"].iter().any(|s| w == format!("{n}{s}") || w.starts_with(&format!("{n}{s}.")));
+            let own = !head_live && ["_spec", "_pre", "_body"].iter().any(|s| w == format!("{n}{s}") || w.starts_with(&format!("{n}{s}.")));
             let obligation = w.strip_prefix(&format!("{n}.")).is_some_and(emit::is_obligation_kind);
-            let model = model_of(&w, n, modules).is_some();
+            let model = model_of(&w, n, modules).is_some_and(|m| !live.contains(m.rsplit('.').next().unwrap_or(&m)));
             if own || obligation || model {
                 return Some(n.clone());
             }
@@ -764,7 +768,7 @@ fn archive_stale(cfg: &Config, lowered: &[Lowered], cx: &EmitCx, log: &mut Log, 
         for seg in lean_segments(&text) {
             let mut drop = false;
             if removable(&seg) {
-                if let Some(n) = mentions(&seg, &removed, &cfg.ns, &modules) {
+                if let Some(n) = mentions(&seg, &removed, &current, &cfg.ns, &modules) {
                     drop = true;
                     n_removed += 1;
                     stale_lean.push_str(&format!("-- stale: mentions removed declaration `{n}`\n"));
@@ -2336,23 +2340,52 @@ mod tests {
     fn stale_segments_are_matched_by_exact_names() {
         let removed = vec!["min".to_string()];
         let modules = vec!["solution".to_string(), "spec".to_string()];
-        let m = |s: &str| super::mentions(s, &removed, "NS", &modules);
+        let none = std::collections::HashSet::new();
+        let m = |s: &str| super::mentions(s, &removed, &none, "NS", &modules);
         // a lemma that merely uses a Mathlib name starting with `min_` stays
         assert_eq!(m("theorem clamp.helper : a ≤ b := by\n  exact min_le_left a b\n"), None);
         assert_eq!(m("theorem foo : Nat.min 1 2 = 1 := rfl\n"), None);
         assert_eq!(m("theorem foo : min.ens_bound := x\n"), None);
-        // its definitions, obligations, model, and helpers named after it go
+        // a theorem merely named with the prefix `min_` is not about `min`
+        assert_eq!(m("private theorem min_aux : True := trivial\n"), None);
+        // its definitions, obligations, model, and theorems in its namespace go
         for s in [
             "theorem x : min_spec a b r := h\n",
             "theorem x : True := by simp [NS.Spec.min_pre]\n",
             "theorem x := min.unambiguous\n",
             "theorem x : solution.min a b = ok r := h\n",
             "theorem x : NS.solution.min_loop0 a = ok r := h\n",
-            "private theorem min_aux : True := trivial\n",
             "@[simp]\ntheorem min.ens_0 : True := trivial\n",
+            "private theorem min.aux : True := trivial\n",
         ] {
             assert_eq!(m(s), Some("min".to_string()), "{s}");
         }
+    }
+
+    #[test]
+    fn obligations_of_other_declarations_sharing_a_prefix_stay() {
+        // removing `foo` archives `foo.wf` and `foo.impl_correct`, never the
+        // obligations of the remaining `foo_bar` and `foo_x`
+        let removed = vec!["foo".to_string()];
+        let modules = vec!["solution".to_string(), "spec".to_string()];
+        let live: std::collections::HashSet<&str> = ["foo_bar", "foo_x", "foo_spec"].into_iter().collect();
+        let m = |s: &str| super::mentions(s, &removed, &live, "NS", &modules);
+        assert_eq!(m("theorem foo.wf : foo_wf_stmt := by\n  sorry\n"), Some("foo".into()));
+        assert_eq!(m("theorem foo.impl_correct (x : U32) : True := by\n  sorry\n"), Some("foo".into()));
+        assert_eq!(m("theorem NS.Proofs.foo.wf : True := trivial\n"), Some("foo".into()));
+        assert_eq!(m("theorem foo_bar.wf : foo_bar_spec x := by\n  exact h\n"), None);
+        assert_eq!(m("theorem foo_x.impl_correct (x : U32) : solution.foo_x x = ok y := by\n  exact h\n"), None);
+        assert_eq!(m("theorem foo_bar.unambiguous : True := by\n  simp [foo_bar_spec, foo_bar_pre]\n"), None);
+        // a remaining `foo_spec` owns `foo_spec.wf`: not a lemma of the removed `foo_spec`
+        assert_eq!(m("theorem foo_spec.wf : True := by\n  exact foo_spec.wf_aux\n"), None);
+        // whereas a live declaration's lemma that uses the removed one's definitions goes
+        assert_eq!(m("theorem foo_bar.wf : True := by\n  simp [foo_spec_spec, foo_pre]\n"), Some("foo".into()));
+
+        // the whole pass over a Proofs.lean
+        let text = "import NS.Obligations\nnamespace NS\n\ntheorem foo.wf : True := by\n  sorry\n\ntheorem foo.impl_correct : True := by\n  sorry\n\ntheorem foo_bar.wf : True := by\n  trivial\n\ntheorem foo_x.impl_correct : True := by\n  trivial\n\nend NS\n";
+        let dropped: Vec<String> = super::lean_segments(text).into_iter().filter(|s| super::removable(s) && m(s).is_some()).collect();
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        assert!(dropped[0].starts_with("theorem foo.wf") && dropped[1].starts_with("theorem foo.impl_correct"), "{dropped:?}");
     }
 
     #[test]
