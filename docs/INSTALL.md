@@ -103,11 +103,12 @@ opam install dune calendar core_unix domainslib easy_logging logs menhir \
 ```
 
 ### Aeneas and Charon
+Due to a bug in Aeneas, it is currently recommended to use a fork:
 
 ```sh
 # in the checkout:
 mkdir -p tools && cd tools
-git clone https://github.com/AeneasVerif/aeneas
+git clone https://github.com/shenniger/aeneas/
 cd aeneas && git checkout 16f463e6
 make setup-charon        # clones Charon at the commit in ./charon-pin and builds it (Rust + OCaml)
 make                     # builds ./bin/aeneas
