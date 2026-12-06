@@ -202,6 +202,8 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
         Some(prog) => {
             names.extend(prog.decls.iter().map(|d| d.name.clone()));
             names.extend(prog.types.ambient.keys().cloned());
+            // `use dep::name;`: the local names of the imports
+            names.extend(prog.imports.keys().cloned());
             prog.types.ambient_errors.clone()
         }
         None => return None,
@@ -252,7 +254,7 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
 fn expand_all_with(decls: &[Decl], project: Option<&gate::Project>) -> proc_macro2::TokenStream {
     // the whole specification (every block and file, under the active features), parsed once per block
     let texts = project.and_then(|p| p.texts());
-    let whole: Option<Program> = project.zip(texts.as_ref()).and_then(|(p, t)| djinn_syntax::parse_sources_with_features(t, &p.features).ok());
+    let whole: Option<Program> = project.zip(texts.as_ref()).and_then(|(p, t)| djinn_syntax::parse_crate_with_features(t, &p.features, &p.deps).ok());
     if let Some(e) = check_calls(decls, whole.as_ref()) {
         let msg = e.msg;
         return quote_spanned! { e.span => compile_error!(#msg); };

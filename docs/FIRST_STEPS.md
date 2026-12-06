@@ -351,6 +351,7 @@ The bodies constrain the output. The forms you will use first:
 | `#[cfg(feature = "…")]` `#[cfg_attr(…, ensures(…))]` | conditional compilation on items, enum variants, struct fields, declarations, `match` arms, statements, and `requires`/`ensures` (use `djinn::solution!();` in `src/lib.rs` to pick the active profile's solution) |
 | `any x: T where c;` | a value the implementer chooses, within `c` — in a `fn` marked `#[weakly_specified]` (see [ANY.md](ANY.md)) |
 | `#[weakly_specified]` | required on every `fn` that has an `any` or calls one that does: the implementer's choices are reviewed by a human |
+| `use dep::{a, b};`  `dep::name(…)` | a Djinn dependency's declarations, by name: a Cargo dependency whose manifest has `[package.metadata.djinn]` (see [MODULES.md](MODULES.md)) |
 
 Arguments of a `fn` are Rust types; a `rel` may additionally take `int`, the
 mathematical integers, for indices and counts. Structs with `Vec` fields and

@@ -509,7 +509,8 @@ fn lint(ctx: &Ctx, cfg: &Config, uri: &str, text: &str) -> Vec<Diagnostic> {
         Ok(u) => u,
         Err(_) => return diags,
     }), text);
-    let mut report = match smoke::smoke_run_sources_with_features(&texts, &bounds, &cfg.features) {
+    let deps = cfg.dep_sources().unwrap_or_default();
+    let mut report = match smoke::smoke_run_crate_with_features(&texts, &bounds, &cfg.features, &deps) {
         Ok(r) => r,
         Err((_, e)) => {
             ctx.log(format!("smoke-test failed: {e}"));

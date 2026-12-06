@@ -150,6 +150,12 @@ pub struct Decl {
     /// Index of the specification file the declaration comes from (see
     /// `parse_sources`; 0 for a single file).
     pub file: usize,
+    /// A declaration of a Djinn dependency (`parse_crate`): the crate's name.
+    /// Its `name` is then qualified, `dep::name`.
+    pub krate: Option<String>,
+    /// The Rust module of the dependency's file defining it (`spec` for
+    /// `src/spec.rs`), for the Rust path of its implementation.
+    pub module: Option<String>,
     // Raw tokens the macro needs to emit the delegation stub.
     pub vis_tokens: TokenStream,
     pub params_tokens: TokenStream,
@@ -244,6 +250,16 @@ impl Decl {
         let mut out = Vec::new();
         walk(&self.body, &mut Vec::new(), &mut out);
         out
+    }
+    /// Rename every call (and `range(f)` / `domain(f)` mention) through `f`:
+    /// `parse_crate` qualifies a dependency's names with it.
+    pub fn rename_calls(&mut self, f: &dyn Fn(&str) -> Option<String>) {
+        for e in self.requires.iter_mut().chain(self.ensures.iter_mut()).chain(self.decreases.iter_mut()) {
+            e.rename_calls(f);
+        }
+        for s in &mut self.body {
+            s.rename_calls(f);
+        }
     }
     /// The declarations the body and attributes call, each once.
     pub fn callees(&self) -> Vec<String> {
@@ -466,6 +482,37 @@ impl Stmt {
             StmtKind::If { cond, then, els } => cond.calls(f) || then.iter().any(|s| s.calls(f)) || els.iter().flatten().any(|s| s.calls(f)),
             StmtKind::Implies(c, s) => c.calls(f) || s.calls(f),
             StmtKind::Match { scrutinee, arms } => scrutinee.calls(f) || arms.iter().any(|a| a.body.iter().any(|s| s.calls(f))),
+        }
+    }
+    /// See `Decl::rename_calls`.
+    pub fn rename_calls(&mut self, f: &dyn Fn(&str) -> Option<String>) {
+        match &mut self.kind {
+            StmtKind::Constraint(e) => e.rename_calls(f),
+            StmtKind::ForIn { seq, body, .. } => {
+                seq.rename_calls(f);
+                body.iter_mut().for_each(|s| s.rename_calls(f));
+            }
+            StmtKind::ForRange { lo, hi, body, .. } => {
+                lo.rename_calls(f);
+                hi.rename_calls(f);
+                body.iter_mut().for_each(|s| s.rename_calls(f));
+            }
+            StmtKind::Some { body, .. } => body.iter_mut().for_each(|s| s.rename_calls(f)),
+            StmtKind::Any { wherec, .. } => wherec.rename_calls(f),
+            StmtKind::Cases(v) => v.iter_mut().for_each(|s| s.rename_calls(f)),
+            StmtKind::If { cond, then, els } => {
+                cond.rename_calls(f);
+                then.iter_mut().for_each(|s| s.rename_calls(f));
+                els.iter_mut().flatten().for_each(|s| s.rename_calls(f));
+            }
+            StmtKind::Implies(c, b) => {
+                c.rename_calls(f);
+                b.rename_calls(f);
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                scrutinee.rename_calls(f);
+                arms.iter_mut().for_each(|a| a.body.iter_mut().for_each(|s| s.rename_calls(f)));
+            }
         }
     }
     /// The names of every function the statement calls.
@@ -739,6 +786,37 @@ impl Expr {
             ExprKind::Method(m) => m.children().iter().any(|x| x.calls(f)),
         }
     }
+    /// See `Decl::rename_calls`.
+    pub fn rename_calls(&mut self, f: &dyn Fn(&str) -> Option<String>) {
+        match &mut self.kind {
+            ExprKind::Call(g, args) => {
+                if let Some(n) = f(g) {
+                    *g = n;
+                }
+                args.iter_mut().for_each(|a| a.rename_calls(f));
+            }
+            ExprKind::InRange(x, g) | ExprKind::InDomain(x, g) => {
+                if let Some(n) = f(g) {
+                    *g = n;
+                }
+                x.rename_calls(f);
+            }
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Char(_) | ExprKind::Str(_) | ExprKind::Var(_) | ExprKind::Old(_) => {}
+            ExprKind::Bin(_, l, r) | ExprKind::In(l, r) | ExprKind::Index(l, r) => {
+                l.rename_calls(f);
+                r.rename_calls(f);
+            }
+            ExprKind::Not(x) | ExprKind::Neg(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => x.rename_calls(f),
+            ExprKind::Ctor(_, a) => a.iter_mut().for_each(|x| x.rename_calls(f)),
+            ExprKind::Variant { fields, .. } => fields.iter_mut().for_each(|(_, e)| e.rename_calls(f)),
+            ExprKind::Slice(a, b, c) | ExprKind::IfVal(a, b, c) => {
+                a.rename_calls(f);
+                b.rename_calls(f);
+                c.rename_calls(f);
+            }
+            ExprKind::Method(m) => m.children_mut().into_iter().for_each(|x| x.rename_calls(f)),
+        }
+    }
     /// The names of every function the expression calls (`range(f)` and
     /// `domain(f)` mention `f` without calling it).
     pub fn callees(&self, out: &mut Vec<String>) {
@@ -890,6 +968,24 @@ impl Method {
             }
         }
     }
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Method::Len(x) | Method::IsEmpty(x) | Method::Sum(x) | Method::First(x) | Method::Last(x) | Method::Abs(x) | Method::IsSome(x) | Method::IsNone(x) | Method::Unwrap(x) | Method::AsBytes(x) => vec![x],
+            Method::Contains(a, b) | Method::Min(a, b) | Method::Max(a, b) | Method::Pow(a, b) | Method::MapGet(a, b) | Method::ContainsKey(a, b) | Method::Rotate(_, a, b) | Method::Wrapping(_, a, b) => vec![a, b],
+            Method::BitCount(_, x) => vec![x],
+            Method::SizeBound { .. } | Method::SizeBits => vec![],
+            Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } | Method::FilterSum { seq, pred, .. } => vec![seq, pred],
+            Method::MapSum { seq, body, .. } => vec![seq, body],
+            Method::RangeSum { lo, hi, filter, body, .. } => {
+                let mut v = vec![lo, hi];
+                if let Some((_, pred)) = filter {
+                    v.push(pred);
+                }
+                v.push(body);
+                v
+            }
+        }
+    }
     /// Is the result a proposition (rather than a value)?
     pub fn is_prop(&self) -> bool {
         matches!(self, Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..))
@@ -981,6 +1077,12 @@ pub struct Program {
     /// emitted over one of them. The macro fills it; `parse_sources` leaves it
     /// empty.
     pub items: std::collections::HashSet<String>,
+    /// `use dep::name;` inside the blocks: local name → qualified name
+    /// (`appendo` → `ukanren::appendo`). Calls are resolved through it by
+    /// `parse_crate`; the macro resolves its block's calls the same way.
+    pub imports: std::collections::HashMap<String, String>,
+    /// The Djinn dependencies this crate may name (`dep::name`), direct ones only.
+    pub deps: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

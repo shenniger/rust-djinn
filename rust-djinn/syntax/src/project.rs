@@ -59,24 +59,52 @@ pub struct Entry {
 
 /// Entries for the declarations of a block (no ambient functions known).
 pub fn index(decls: &[Decl]) -> Vec<Entry> {
-    index_with(decls, &[])
+    index_with(decls, &[], &HashMap::new())
 }
 
-fn index_with(decls: &[Decl], ambient: &[(String, String)]) -> Vec<Entry> {
+/// The words of a canonical source, with `a : : b` (the two puncts of `::`)
+/// joined to `a::b` when `a` is a crate name (lower-case: `Enum : : Variant`
+/// stays apart).
+fn words(source: &str) -> Vec<String> {
+    let ws: Vec<&str> = source.split(' ').collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ws.len() {
+        if i + 3 < ws.len() && ws[i + 1] == ":" && ws[i + 2] == ":" && !ws[i].is_empty() && ws[i].chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_') {
+            out.push(format!("{}::{}", ws[i], ws[i + 3]));
+            i += 4;
+        } else {
+            out.push(ws[i].to_string());
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `aliases`: the program's imports (`appendo` → `ukanren::appendo`). A
+/// dependency's declaration mentions its own crate's names unqualified.
+fn index_with(decls: &[Decl], ambient: &[(String, String)], aliases: &HashMap<String, String>) -> Vec<Entry> {
     let names: HashSet<&str> = decls.iter().map(|d| d.name.as_str()).chain(ambient.iter().map(|(n, _)| n.as_str())).collect();
-    let uses_of = |me: &str, source: &str| {
+    let uses_of = |me: &str, krate: Option<&str>, source: &str| {
         let mut uses = Vec::new();
-        for w in source.split(' ') {
-            if w != me && names.contains(w) && !uses.iter().any(|u| u == w) {
-                uses.push(w.to_string());
+        for w in words(source) {
+            let w = match krate {
+                Some(k) if !w.contains("::") => {
+                    let q = format!("{k}::{w}");
+                    if names.contains(q.as_str()) { q } else { w }
+                }
+                _ => aliases.get(&w).cloned().unwrap_or(w),
+            };
+            if w != me && names.contains(w.as_str()) && !uses.iter().any(|u| u == &w) {
+                uses.push(w);
             }
         }
         uses
     };
     decls
         .iter()
-        .map(|d| Entry { name: d.name.clone(), kind: d.kind.word().into(), tokens: d.source.clone(), uses: uses_of(&d.name, &d.source) })
-        .chain(ambient.iter().map(|(n, src)| Entry { name: n.clone(), kind: "ambient".into(), tokens: src.clone(), uses: uses_of(n, src) }))
+        .map(|d| Entry { name: d.name.clone(), kind: d.kind.word().into(), tokens: d.source.clone(), uses: uses_of(&d.name, d.krate.as_deref(), &d.source) })
+        .chain(ambient.iter().map(|(n, src)| Entry { name: n.clone(), kind: "ambient".into(), tokens: src.clone(), uses: uses_of(n, None, src) }))
         .collect()
 }
 
@@ -84,7 +112,13 @@ fn index_with(decls: &[Decl], ambient: &[(String, String)]) -> Vec<Entry> {
 pub fn index_program(prog: &Program) -> Vec<Entry> {
     let mut ambient: Vec<(String, String)> = prog.types.ambient.values().map(|a| (a.name.clone(), a.source.clone())).collect();
     ambient.sort();
-    index_with(&prog.decls, &ambient)
+    index_with(&prog.decls, &ambient, &prog.imports)
+}
+
+/// Like `index_texts_with_features`, with the crate's Djinn dependencies
+/// (see `crate::parse_crate_with_features`).
+pub fn index_crate_with_features(srcs: &[String], features: &crate::Features, deps: &[DepSources]) -> Vec<Entry> {
+    crate::parse_crate_with_features(srcs, features, deps).map(|p| index_program(&p)).unwrap_or_default()
 }
 
 /// Entries for a specification source text (empty if it does not parse).
@@ -470,7 +504,7 @@ impl Backend {
         match self {
             Backend::Lean => {
                 let lean = proofs.join(ns);
-                p == proofs.join(".lake") || p == lean.join("Code") || (p.parent() == Some(lean.as_path()) && GENERATED_LEAN.iter().any(|g| p.file_name().is_some_and(|n| n == *g)))
+                p == proofs.join(".lake") || p == lean.join("Code") || p == lean.join("Deps") || (p.parent() == Some(lean.as_path()) && GENERATED_LEAN.iter().any(|g| p.file_name().is_some_and(|n| n == *g)))
             }
             Backend::Verus => {
                 let src = proofs.join("src");
@@ -857,4 +891,177 @@ mod evidence_tests {
         assert_eq!(namespace(None, "my-crate"), "My_crate");
         assert_eq!(namespace(Some("X"), "my-crate"), "X");
     }
+}
+
+// ------------------------------------------------------------ dependencies
+
+/// A Djinn dependency of a crate (MODULES.md §1): a direct Cargo dependency
+/// whose manifest has `[package.metadata.djinn]`, as `cargo metadata`
+/// resolves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dep {
+    /// The name the crate uses it under (`-` → `_`): the prefix of its
+    /// declarations, `ukanren::appendo`.
+    pub name: String,
+    pub version: String,
+    /// The package directory (the registry copy, or the path dependency).
+    pub dir: PathBuf,
+    pub specs: Vec<SpecFile>,
+    pub ns: String,
+    /// Its `djinn/` work directory: `solution/`, `proofs/`, `report.toml`.
+    pub work_dir: PathBuf,
+    /// The features Cargo resolved for it.
+    pub features: Vec<String>,
+    pub deps: Vec<Dep>,
+}
+
+/// A dependency's specification texts, as `parse_crate_with_features` reads them.
+#[derive(Clone, Debug)]
+pub struct DepSources {
+    pub name: String,
+    pub texts: Vec<String>,
+    /// Per text, the Rust module of its file (`SpecFile::module`).
+    pub modules: Vec<Option<String>>,
+    pub features: crate::Features,
+    pub deps: Vec<DepSources>,
+}
+
+impl Dep {
+    /// Read the specification files (and the dependencies').
+    pub fn sources(&self) -> Result<DepSources, String> {
+        let mut texts = Vec::new();
+        let mut modules = Vec::new();
+        for f in &self.specs {
+            texts.push(fs::read_to_string(&f.path).map_err(|e| format!("{}: {e}", f.path.display()))?);
+            modules.push(f.module.clone());
+        }
+        Ok(DepSources { name: self.name.clone(), texts, modules, features: self.features.iter().cloned().collect(), deps: self.deps.iter().map(|d| d.sources()).collect::<Result<_, _>>()? })
+    }
+    /// The module (`spec`) of the file declaring `name` (unqualified).
+    pub fn module_of(&self, texts: &DepSources, name: &str) -> Option<String> {
+        let prog = crate::parse_crate_with_features(&texts.texts, &texts.features, &texts.deps).ok()?;
+        prog.origin.get(name).and_then(|&i| self.specs.get(i)).and_then(|f| f.module.clone())
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name, "version": self.version, "dir": self.dir.to_string_lossy(),
+            "specs": self.specs.iter().map(|f| serde_json::json!({"path": f.path.to_string_lossy(), "module": f.module})).collect::<Vec<_>>(),
+            "ns": self.ns, "work_dir": self.work_dir.to_string_lossy(), "features": self.features,
+            "deps": self.deps.iter().map(|d| d.to_json()).collect::<Vec<_>>(),
+        })
+    }
+    fn from_json(v: &serde_json::Value) -> Option<Dep> {
+        let s = |k: &str| v.get(k)?.as_str().map(|x| x.to_string());
+        Some(Dep {
+            name: s("name")?,
+            version: s("version")?,
+            dir: PathBuf::from(s("dir")?),
+            specs: v.get("specs")?.as_array()?.iter().filter_map(|f| Some(SpecFile { path: PathBuf::from(f.get("path")?.as_str()?), module: f.get("module").and_then(|m| m.as_str()).map(|m| m.to_string()) })).collect(),
+            ns: s("ns")?,
+            work_dir: PathBuf::from(s("work_dir")?),
+            features: v.get("features")?.as_array()?.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect(),
+            deps: v.get("deps")?.as_array()?.iter().filter_map(Dep::from_json).collect(),
+        })
+    }
+}
+
+/// The crate's Djinn dependencies, from `cargo metadata`. With `cache`, a
+/// directory (the scratch space) holding `deps.json`, keyed by the manifest
+/// and lock file: the macro reads it on every expansion, and runs `cargo
+/// metadata` only when it is missing or stale.
+pub fn deps(crate_dir: &Path, cache: Option<&Path>) -> Result<Vec<Dep>, String> {
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        fs::read(crate_dir.join("Cargo.toml")).unwrap_or_default().hash(&mut h);
+        fs::read(crate_dir.join("Cargo.lock")).unwrap_or_default().hash(&mut h);
+        format!("{:016x}", h.finish())
+    };
+    let cache_file = cache.map(|c| c.join("deps.json"));
+    if let Some(f) = &cache_file {
+        if let Ok(text) = fs::read_to_string(f) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if v.get("key").and_then(|k| k.as_str()) == Some(&key) {
+                    if let Some(ds) = v.get("deps").and_then(|d| d.as_array()) {
+                        return Ok(ds.iter().filter_map(Dep::from_json).collect());
+                    }
+                }
+            }
+        }
+    }
+    // a crate without dependencies has none: no need to ask cargo
+    let manifest: toml::Value = toml::from_str(&fs::read_to_string(crate_dir.join("Cargo.toml")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let has_deps = ["dependencies", "build-dependencies"].iter().any(|k| manifest.get(k).and_then(|d| d.as_table()).is_some_and(|t| t.keys().any(|k| k != "djinn")));
+    let found = if has_deps { deps_from_cargo(crate_dir)? } else { Vec::new() };
+    if let Some(f) = &cache_file {
+        let _ = fs::create_dir_all(f.parent().unwrap_or(Path::new(".")));
+        let _ = fs::write(f, serde_json::json!({ "key": key, "deps": found.iter().map(|d| d.to_json()).collect::<Vec<_>>() }).to_string());
+    }
+    Ok(found)
+}
+
+fn deps_from_cargo(crate_dir: &Path) -> Result<Vec<Dep>, String> {
+    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["metadata", "--format-version", "1", "--offline"])
+        .current_dir(crate_dir)
+        .output()
+        .map_err(|e| format!("cargo metadata: {e}"))?;
+    let out = if out.status.success() {
+        out
+    } else {
+        // the lock file may need the network once
+        std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())).args(["metadata", "--format-version", "1"]).current_dir(crate_dir).output().map_err(|e| format!("cargo metadata: {e}"))?
+    };
+    if !out.status.success() {
+        return Err(format!("cargo metadata: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
+    let packages: HashMap<&str, &serde_json::Value> = v["packages"].as_array().into_iter().flatten().filter_map(|p| Some((p["id"].as_str()?, p))).collect();
+    let nodes: HashMap<&str, &serde_json::Value> = v["resolve"]["nodes"].as_array().into_iter().flatten().filter_map(|n| Some((n["id"].as_str()?, n))).collect();
+    let root = v["resolve"]["root"].as_str().ok_or("cargo metadata: no root package (a workspace root is not a crate)")?;
+    fn collect(id: &str, packages: &HashMap<&str, &serde_json::Value>, nodes: &HashMap<&str, &serde_json::Value>, seen: &mut Vec<String>) -> Vec<Dep> {
+        let mut out = Vec::new();
+        let Some(node) = nodes.get(id) else { return out };
+        for d in node["deps"].as_array().into_iter().flatten() {
+            let (Some(pkg), Some(name)) = (d["pkg"].as_str(), d["name"].as_str()) else { continue };
+            // a normal dependency (`kind: null`), not a dev- or build-only one
+            if d["dep_kinds"].as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|k| !k["kind"].is_null())) {
+                continue;
+            }
+            let Some(p) = packages.get(pkg) else { continue };
+            let Some(meta) = p["metadata"].get("djinn").filter(|m| m.is_object()) else { continue };
+            if seen.iter().any(|s| s == pkg) {
+                continue;
+            }
+            seen.push(pkg.to_string());
+            let dir = PathBuf::from(p["manifest_path"].as_str().unwrap_or_default()).parent().map(|d| d.to_path_buf()).unwrap_or_default();
+            let manual: Option<Vec<String>> = match meta.get("spec") {
+                Some(serde_json::Value::String(s)) => Some(vec![s.clone()]),
+                Some(serde_json::Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()),
+                _ => None,
+            };
+            let features: Vec<String> = nodes.get(pkg).and_then(|n| n["features"].as_array()).into_iter().flatten().filter_map(|f| f.as_str().map(|s| s.to_string())).collect();
+            let sub = collect(pkg, packages, nodes, seen);
+            seen.retain(|s| s != pkg);
+            out.push(Dep {
+                name: name.replace('-', "_"),
+                version: p["version"].as_str().unwrap_or_default().to_string(),
+                specs: spec_files(&dir, manual.as_deref()),
+                ns: namespace(meta.get("namespace").and_then(|n| n.as_str()), p["name"].as_str().unwrap_or_default()),
+                work_dir: dir.join(meta.get("work_dir").and_then(|w| w.as_str()).unwrap_or("djinn")),
+                dir,
+                features,
+                deps: sub,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+    Ok(collect(root, &packages, &nodes, &mut vec![root.to_string()]))
+}
+
+/// The dependencies' sources, for parsing (`Dep::sources`); a dependency
+/// whose files cannot be read is skipped with its error returned.
+pub fn dep_sources(deps: &[Dep]) -> Result<Vec<DepSources>, String> {
+    deps.iter().map(|d| d.sources()).collect()
 }

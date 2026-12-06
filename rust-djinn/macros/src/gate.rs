@@ -38,6 +38,9 @@ pub(crate) struct Project {
     /// The crate reaches the macros as `djinn = { package = "djinn-macros" }`:
     /// `::djinn` is then the proc-macro crate, without `PreconditionFailed`.
     pub(crate) djinn_is_macros: bool,
+    /// The Djinn dependencies' specifications (MODULES.md), for resolving
+    /// `dep::name` and `use dep::name;` and for the staleness closure.
+    pub(crate) deps: Vec<djinn_syntax::DepSources>,
 }
 
 pub(crate) fn project() -> Option<Project> {
@@ -81,7 +84,11 @@ pub(crate) fn project() -> Option<Project> {
     };
     let name = toml.get("package").and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or_default();
     let ns = djinn_syntax::project::namespace(get("namespace").as_deref(), name);
+    // the Djinn dependencies: from `cargo djinn`'s cache when it is current,
+    // else from `cargo metadata` (a crate without dependencies asks nothing)
+    let deps = djinn_syntax::project::deps(&dir, Some(&dir.join(".djinnscratch"))).ok().and_then(|d| djinn_syntax::project::dep_sources(&d).ok()).unwrap_or_default();
     Some(Project {
+        deps,
         proofs,
         backend,
         ns,
@@ -198,7 +205,7 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     // the current declarations: the whole specification when it parses
     // (a used declaration may live in another block), else this block
     let current: HashMap<String, Entry> = {
-        let all = p.texts().map(|t| djinn_syntax::project::index_texts_with_features(&t, &p.features)).unwrap_or_default();
+        let all = p.texts().map(|t| djinn_syntax::project::index_crate_with_features(&t, &p.features, &p.deps)).unwrap_or_default();
         let v = if all.is_empty() { index(decls) } else { all };
         v.into_iter().map(|e| (e.name.clone(), e)).collect()
     };

@@ -18,11 +18,30 @@ pub fn parse_block(tokens: TokenStream) -> Result<Vec<Decl>> {
 
 /// Like `parse_block`, evaluating `#[cfg(..)]` and `#[cfg_attr(..)]` under `features`.
 pub fn parse_block_with_features(tokens: TokenStream, features: &Features) -> Result<Vec<Decl>> {
+    parse_block_items_with_features(tokens, features).map(|(d, _)| d)
+}
+
+/// The block's declarations and its `use dep::{a, b};` / `use dep::*;` items
+/// (local name → `dep::name`; `*` is recorded as `(dep, "dep::*")`).
+pub fn parse_block_items_with_features(tokens: TokenStream, features: &Features) -> Result<(Vec<Decl>, Vec<(String, String)>)> {
     let tts: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = Vec::new();
+    let mut imports = Vec::new();
     let mut i = 0;
     while i < tts.len() {
         let start = i;
+        // `use dep::name;`, `use dep::{a, b};`, `use dep::*;`
+        if is_ident(&tts[i], "use") {
+            let end = match (i..tts.len()).find(|&k| is_punct(&tts[k], ';')) {
+                Some(e) => e,
+                None => return Err(Error::new(tts[i].span(), "expected `use dep::name;`")),
+            };
+            let item: TokenStream = tts[i..=end].iter().cloned().collect();
+            let u: syn::ItemUse = syn::parse2(item).map_err(|e| Error::new(e.span(), format!("{e}")))?;
+            use_imports(&u.tree, None, &mut imports).map_err(|m| Error::new(tts[i].span(), m))?;
+            i = end + 1;
+            continue;
+        }
         // attributes
         while i < tts.len() && is_punct(&tts[i], '#') {
             i += 2; // `#` and the `[…]` group
@@ -61,7 +80,42 @@ pub fn parse_block_with_features(tokens: TokenStream, features: &Features) -> Re
         }
         i = j + 1;
     }
-    Ok(out)
+    Ok((out, imports))
+}
+
+/// `use dep::name;`, `use dep::{a, b as c};`, `use dep::*;` → (local name,
+/// `dep::name`); a glob is `(dep, "dep::*")`, expanded by `parse_crate`.
+fn use_imports(t: &syn::UseTree, krate: Option<&str>, out: &mut Vec<(String, String)>) -> std::result::Result<(), String> {
+    match t {
+        syn::UseTree::Path(p) => {
+            if krate.is_some() {
+                return Err("a specification imports `dep::name`: one crate, one name (there are no modules inside a specification)".into());
+            }
+            use_imports(&p.tree, Some(&p.ident.to_string()), out)
+        }
+        syn::UseTree::Name(n) => match krate {
+            Some(k) => {
+                out.push((n.ident.to_string(), format!("{k}::{}", n.ident)));
+                Ok(())
+            }
+            None => Err("expected `use dep::name;`".into()),
+        },
+        syn::UseTree::Rename(r) => match krate {
+            Some(k) => {
+                out.push((r.rename.to_string(), format!("{k}::{}", r.ident)));
+                Ok(())
+            }
+            None => Err("expected `use dep::name as other;`".into()),
+        },
+        syn::UseTree::Glob(_) => match krate {
+            Some(k) => {
+                out.push((k.to_string(), format!("{k}::*")));
+                Ok(())
+            }
+            None => Err("expected `use dep::*;`".into()),
+        },
+        syn::UseTree::Group(g) => g.items.iter().try_for_each(|i| use_imports(i, krate, out)),
+    }
 }
 
 pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
@@ -230,6 +284,8 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         requires_spans,
         requires_text,
         file: 0,
+        krate: None,
+        module: None,
         vis_tokens: header.vis.to_token_stream(),
         params_tokens: header.params_tokens,
         ret_tokens,
@@ -1063,7 +1119,11 @@ fn convert_expr(e: &syn::Expr) -> Result<Expr> {
             }
             let name = match &*c.func {
                 S::Path(p) if p.path.segments.len() == 1 => p.path.segments[0].ident.to_string(),
-                _ => return err("calls must be to a plain name"),
+                // `dep::name(..)`: a declaration of a Djinn dependency
+                S::Path(p) if p.path.segments.len() == 2 && p.path.segments.iter().all(|s| s.arguments.is_empty()) => {
+                    format!("{}::{}", p.path.segments[0].ident, p.path.segments[1].ident)
+                }
+                _ => return err("calls must be to a plain name, or `dep::name` for a Djinn dependency's declaration"),
             };
             // `x in range(f)` / `x in domain(f)`: the right operand names a function
             if (name == "__djinn_in" || name == "__djinn_notin") && c.args.len() == 2 {

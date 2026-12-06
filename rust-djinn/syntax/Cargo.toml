@@ -8,3 +8,4 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
 syn = { version = "2", features = ["full", "extra-traits", "printing"] }
 toml = "0.8"
+serde_json = "1"

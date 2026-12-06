@@ -57,6 +57,12 @@ pub struct Config {
     pub bench_points: Option<Vec<u64>>,
     /// The crate's `[profile.release]`, as TOML text, for the bench runner to inherit.
     pub release_profile: Option<String>,
+    /// The crate's Djinn dependencies (MODULES.md): the direct Cargo
+    /// dependencies whose manifest has `[package.metadata.djinn]`, as `cargo
+    /// metadata` resolves them (cached in the scratch space).
+    pub deps: Vec<djinn_syntax::project::Dep>,
+    /// Why they could not be resolved, if they could not.
+    pub deps_error: Option<String>,
 }
 
 impl Config {
@@ -192,6 +198,14 @@ impl Config {
             v.join(", ")
         }
     }
+    /// The Djinn dependencies' specification texts, for parsing with the
+    /// crate's (`djinn_syntax::parse_crate_with_features`).
+    pub fn dep_sources(&self) -> Result<Vec<djinn_syntax::DepSources>, String> {
+        if let Some(e) = &self.deps_error {
+            return Err(format!("the crate's Djinn dependencies could not be resolved: {e}"));
+        }
+        djinn_syntax::project::dep_sources(&self.deps)
+    }
     /// The specification files' texts, in the order of `specs`.
     pub fn spec_texts(&self) -> Result<Vec<(SpecFile, String)>, String> {
         self.specs().into_iter().map(|f| fs::read_to_string(&f.path).map(|t| (f.clone(), t)).map_err(|e| format!("{}: {e}", f.path.display()))).collect()
@@ -308,7 +322,17 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
             p
         }
     });
+    let scratch = match &profile_subdir {
+        Some(sub) => crate_dir.join(".djinnscratch").join(sub),
+        None => crate_dir.join(".djinnscratch"),
+    };
+    let (deps, deps_error) = match djinn_syntax::project::deps(&crate_dir, Some(&scratch)) {
+        Ok(d) => (d, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
     Ok(Config {
+        deps,
+        deps_error,
         release_profile: toml.get("profile").and_then(|p| p.get("release")).and_then(|v| v.as_table()).map(|tab| {
             tab.iter().map(|(k, v)| format!("{k} = {v}\n")).collect::<String>()
         }),

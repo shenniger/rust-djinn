@@ -271,7 +271,9 @@ pub fn impl_names(cfg: &Config) -> HashMap<String, String> {
     // too; its `impl_correct` would be unprovable noise, so only implemented
     // funcs get the implementation-dependent obligations
     let implemented = solution_fns(cfg);
-    m.retain(|name, _| implemented.contains(name));
+    // a dependency's `fn` (`ukanren.append`) is implemented in the dependency:
+    // Aeneas translated it because the solution calls it
+    m.retain(|name, _| implemented.contains(name) || name.contains('.'));
     let specs = cfg.specs();
     if let Ok(prog) = parse_spec(cfg) {
         for d in prog.decls.iter().filter(|d| d.kind == Kind::Func && implemented.contains(&d.name)) {
@@ -397,7 +399,8 @@ fn impl_names_from_json(cfg: &Config) -> HashMap<String, String> {
         }
         let (Some(rust), Some(lean)) = (f["rust_name"].as_str(), f["lean_name"].as_str()) else { continue };
         if let Some(short) = paths.get(rust) {
-            m.insert(short.clone(), lean.to_string());
+            // keyed as `Lowered::name`: a dependency's `ukanren::append` is `ukanren.append`
+            m.insert(djinn_syntax::lower::lean_decl(short), lean.to_string());
         }
     }
     m
@@ -407,14 +410,22 @@ fn impl_names_from_json(cfg: &Config) -> HashMap<String, String> {
 /// the specification → the name.
 fn rust_paths(cfg: &Config, specs: &[SpecFile], prog: &Program) -> HashMap<String, String> {
     let krate = cfg.crate_name.replace('-', "_");
-    prog.origin.keys().map(|n| (format!("{}::{n}", cfg.rust_module(&krate, module_of(specs, prog, n).as_deref())), n.clone())).collect()
+    let mut m: HashMap<String, String> = prog.origin.iter().filter(|(_, &i)| i != usize::MAX).map(|(n, _)| (format!("{}::{n}", cfg.rust_module(&krate, module_of(specs, prog, n).as_deref())), n.clone())).collect();
+    // a dependency's declarations: `ukanren::spec::append` → `ukanren::append`
+    for d in prog.decls.iter().filter(|d| d.krate.is_some()) {
+        let k = d.krate.clone().unwrap_or_default();
+        let short = d.name.rsplit("::").next().unwrap_or(&d.name);
+        m.insert(format!("{}::{short}", cfg.rust_module(&k, d.module.as_deref())), d.name.clone());
+    }
+    m
 }
 
 /// Parse the specification files into one program.
 pub fn parse_spec(cfg: &Config) -> Result<Program, String> {
     let texts = cfg.spec_texts()?;
     let srcs: Vec<String> = texts.into_iter().map(|(_, t)| t).collect();
-    let prog = djinn_syntax::parse_sources_with_features(&srcs, &cfg.features).map_err(|e| fail_at(cfg, e))?;
+    let deps = cfg.dep_sources()?;
+    let prog = djinn_syntax::parse_crate_with_features(&srcs, &cfg.features, &deps).map_err(|e| fail_at(cfg, e))?;
     if prog.decls.is_empty() {
         return Err(format!("{}: no `djinn! {{ … }}` declarations found", cfg.specs_display()));
     }
@@ -423,8 +434,9 @@ pub fn parse_spec(cfg: &Config) -> Result<Program, String> {
 
 /// The report's entries of the specification (empty if it does not parse).
 pub fn spec_entries(cfg: &Config) -> Vec<djinn_syntax::project::Entry> {
+    let deps = cfg.dep_sources().unwrap_or_default();
     cfg.spec_texts()
-        .map(|t| djinn_syntax::project::index_texts_with_features(&t.into_iter().map(|(_, s)| s).collect::<Vec<_>>(), &cfg.features))
+        .map(|t| djinn_syntax::project::index_crate_with_features(&t.into_iter().map(|(_, s)| s).collect::<Vec<_>>(), &cfg.features, &deps))
         .unwrap_or_default()
 }
 
@@ -557,15 +569,22 @@ pub fn decl_statuses(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, 
         .collect();
     let mut v: Vec<DeclStatus> = lowered
         .iter()
-        .map(|d| DeclStatus {
-            name: d.name.clone(),
-            kind: d.kind.word().into(),
-            implemented: d.kind == Kind::Rel || fns.contains(&d.name),
-            obligations: emit::obligations(&cx, d).into_iter().map(|o| o.name).collect(),
-            tokens: entries.get(&d.name).map(|e| e.tokens.clone()).unwrap_or_default(),
-            uses: entries.get(&d.name).map(|e| e.uses.clone()).unwrap_or_default(),
-            ok: false,
-            weak: d.weakly_specified,
+        .map(|d| {
+            // the report names declarations as the specification does: a
+            // dependency's `ukanren.append` (Lean) is `ukanren::append`
+            let name = d.name.replace('.', "::");
+            DeclStatus {
+                kind: d.kind.word().into(),
+                // a dependency's `fn` is a relation here; its implementation,
+                // when the solution calls it, is the dependency's
+                implemented: d.kind == Kind::Rel || d.dep.is_some() || fns.contains(&name),
+                obligations: emit::obligations(&cx, d).into_iter().map(|o| o.name).collect(),
+                tokens: entries.get(&name).map(|e| e.tokens.clone()).unwrap_or_default(),
+                uses: entries.get(&name).map(|e| e.uses.clone()).unwrap_or_default(),
+                ok: false,
+                weak: d.weakly_specified,
+                name,
+            }
         })
         .collect();
     // the ambient functions the constraints call: trusted, no obligations,
@@ -1110,6 +1129,157 @@ pub(crate) fn gate_build_script(cfg: &Config, log: &mut Log) -> Result<(), Strin
     }
 }
 
+/// Is a dependency verified as it ships: its report says PASS and its
+/// evidence fingerprint matches its solution and proof files?
+pub fn dep_verified(dep: &djinn_syntax::project::Dep) -> Result<(), String> {
+    let text = fs::read_to_string(dep.work_dir.join("report.toml")).map_err(|_| "never verified (no report.toml)".to_string())?;
+    let v: toml::Value = toml::from_str(&text).map_err(|e| format!("report.toml: {e}"))?;
+    let run = v.get("run").ok_or("report.toml: no [run]")?;
+    if run.get("pass").and_then(|p| p.as_bool()) != Some(true) {
+        return Err("its last verify did not pass".into());
+    }
+    let recorded = run.get("evidence").and_then(|e| e.as_str()).unwrap_or("");
+    let ev = djinn_syntax::project::evidence(&dep.dir, &dep.work_dir.join("solution"), &dep.work_dir.join("proofs"), &dep.ns, djinn_syntax::project::Backend::Lean);
+    match djinn_syntax::project::check_evidence(recorded, &ev) {
+        djinn_syntax::project::EvidenceCheck::Same => Ok(()),
+        djinn_syntax::project::EvidenceCheck::Unrecorded => Err("no evidence fingerprint in its report".into()),
+        djinn_syntax::project::EvidenceCheck::Outdated => Err("its report is of an older `cargo djinn`".into()),
+        djinn_syntax::project::EvidenceCheck::Changed(d) => Err(format!("its solution or proofs changed after its last verify ({})", d.join(", "))),
+        djinn_syntax::project::EvidenceCheck::Invalid(e) => Err(e),
+    }
+}
+
+/// A dependency's shipped `Proofs.lean`, renamed into this package's names:
+/// its namespace's `Spec`/`Proofs`/`Obligations` to ours with the crate
+/// prefix, its declarations' `_spec`/`_pre`/`_body` and obligation theorems to
+/// `dep.name…`, its Aeneas code names to their predicted names here.
+fn rename_dep_proofs(text: &str, dep: &djinn_syntax::project::Dep, cfg: &Config, prog: &Program, names: &HashMap<String, String>) -> String {
+    let (ns, dns, k) = (&cfg.ns, &dep.ns, &dep.name);
+    let mut t = text.to_string();
+    for (from, to) in [
+        (format!("namespace {dns}.Proofs"), format!("namespace {ns}.Proofs")),
+        (format!("end {dns}.Proofs"), format!("end {ns}.Proofs")),
+        (format!("import {dns}.Spec"), format!("import {ns}.Spec")),
+        (format!("import {dns}.Vocab"), format!("import {ns}.Vocab")),
+        (format!("import {dns}.Tables"), format!("import {ns}.Tables")),
+        (format!("import {dns}.Code."), format!("import {ns}.Code.")),
+        (format!("open {dns}.Spec"), format!("open {ns}.Spec")),
+        (format!("{dns}.Spec."), format!("{ns}.Spec.{k}.")),
+        (format!("{dns}.Proofs."), format!("{ns}.Proofs.{k}.")),
+        (format!("{dns}.Obligations."), format!("{ns}.Obligations.{k}.")),
+    ] {
+        t = t.replace(&from, &to);
+    }
+    // the declarations: `append_spec` → `ukanren.append_spec`, `theorem append.wf` → `theorem ukanren.append.wf`
+    // — all of the dependency's, not only the ones reached here, so that every
+    // theorem of the seed reads in this package's names
+    let all_names: Vec<String> = match dep.sources().ok().and_then(|s| djinn_syntax::parse_crate_with_features(&s.texts, &s.features, &s.deps).ok()) {
+        Some(p) => p.decls.iter().filter(|d| d.krate.is_none()).map(|d| d.name.clone()).collect(),
+        None => prog.decls.iter().filter(|d| d.krate.as_deref() == Some(k.as_str())).map(|d| d.name.rsplit("::").next().unwrap_or(&d.name).to_string()).collect(),
+    };
+    let mut shorts: Vec<(String, String)> = all_names.iter().map(|n| (n.clone(), format!("{k}.{n}"))).collect();
+    shorts.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    for (short, full) in &shorts {
+        for suffix in ["_spec", "_pre", "_body"] {
+            t = replace_word(&t, &format!("{short}{suffix}"), &format!("{full}{suffix}"));
+        }
+        for ob in emit::OBLIGATION_KINDS.iter().map(|s| s.to_string()).chain((0..8).map(|i| format!("ens_{i}"))) {
+            t = replace_word(&t, &format!("{short}.{ob}"), &format!("{full}.{ob}"));
+        }
+        // the Aeneas name of its implementation: known once Aeneas ran here
+        if let Some(lean) = names.get(full) {
+            for m in prog.decls.iter().filter(|d| d.name.replace("::", ".") == *full).filter_map(|d| d.module.clone()) {
+                t = replace_word(&t, &format!("{dns}.{}.{short}", m.replace("::", ".")), lean);
+            }
+        }
+    }
+    // whatever else of the dependency's namespace remains (its solution's helpers): the predicted names
+    t = t.replace(&format!("{dns}."), &format!("{ns}.{k}."));
+    format!("/-  Seed: `{k}`'s own Proofs.lean, renamed into this package's names (mechanically;
+    check Code/Funs.lean for the exact names Aeneas gave `{k}`'s functions here).
+    Copy what helps into Proofs.lean. Not a module: nothing imports this file. -/
+{t}")
+}
+
+fn replace_word(t: &str, from: &str, to: &str) -> String {
+    let is_id = |c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == '\'' || c == '«' || c == '»';
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    let b = t.as_bytes();
+    while let Some(j) = t[i..].find(from) {
+        let s = i + j;
+        let e = s + from.len();
+        let before = t[..s].chars().next_back().is_some_and(is_id);
+        let after = t[e..].chars().next().is_some_and(is_id);
+        out.push_str(&t[i..s]);
+        if before || after {
+            out.push_str(from);
+        } else {
+            out.push_str(to);
+        }
+        i = e;
+        let _ = b;
+    }
+    out.push_str(&t[i..]);
+    out
+}
+
+/// `<ns>/Deps/<dep>/`: what the implementer may read of each Djinn dependency
+/// the specification uses — its specification, its verified implementation,
+/// its proofs renamed into this package, and whether it is verified as
+/// shipped. Regenerated on every translate; copied into jails with the
+/// proof project; not evidence.
+fn write_dep_materials(cfg: &Config, prog: &Program, names: &HashMap<String, String>, log: &mut Log) -> Result<(), String> {
+    let used: std::collections::BTreeSet<&str> = prog.decls.iter().filter_map(|d| d.krate.as_deref()).collect();
+    let deps_dir = cfg.lean_dir().join("Deps");
+    let _ = fs::remove_dir_all(&deps_dir);
+    for dep in cfg.deps.iter().filter(|d| used.contains(d.name.as_str())) {
+        let dir = deps_dir.join(&dep.name);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut spec = String::new();
+        for f in &dep.specs {
+            spec.push_str(&format!("// ---- {}
+{}
+", f.path.display(), fs::read_to_string(&f.path).unwrap_or_default()));
+        }
+        fs::write(dir.join("spec.rs"), spec).map_err(|e| e.to_string())?;
+        if let Ok(t) = fs::read_to_string(dep.work_dir.join("solution").join("mod.rs")) {
+            fs::write(dir.join("solution.rs"), t).map_err(|e| e.to_string())?;
+        }
+        if let Ok(t) = fs::read_to_string(dep.work_dir.join("proofs").join(&dep.ns).join("Proofs.lean")) {
+            fs::write(dir.join("Proofs.lean.seed"), rename_dep_proofs(&t, dep, cfg, prog, names)).map_err(|e| e.to_string())?;
+        }
+        let status = match dep_verified(dep) {
+            Ok(()) => "verified as shipped: its report says PASS and matches its solution and proofs".to_string(),
+            Err(e) => format!("NOT verified as shipped: {e}"),
+        };
+        let decls: Vec<String> = prog
+            .decls
+            .iter()
+            .filter(|d| d.krate.as_deref() == Some(dep.name.as_str()))
+            .map(|d| {
+                let rust = match (d.kind, &d.module) {
+                    (Kind::Func, Some(m)) => format!(", Rust `{}::{}::{}` (its verified implementation, callable)", dep.name, m, d.name.rsplit("::").next().unwrap_or("")),
+                    (Kind::Func, None) => format!(", Rust `{}::{}`", dep.name, d.name.rsplit("::").next().unwrap_or("")),
+                    (Kind::Rel, _) => String::new(),
+                };
+                format!("- `{}` ({}){rust}", d.name, d.kind.word())
+            })
+            .collect();
+        fs::write(dir.join("STATUS.md"), format!("# {} {}
+
+{status}
+
+Source: {}
+
+Declarations this crate uses:
+{}
+", dep.name, dep.version, dep.dir.display(), decls.join("\n"))).map_err(|e| e.to_string())?;
+        log.line(&format!("dependency {} {}: materials in {}/Deps/{}/ ({status})", dep.name, dep.version, cfg.rel(&cfg.lean_dir()), dep.name));
+    }
+    Ok(())
+}
+
 pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result<Vec<Lowered>, String> {
     if cfg.is_verus() {
         return crate::verify_verus::translate_opts(cfg, log, archive_rust);
@@ -1222,6 +1392,7 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result
             log.line(&format!("added {} stub(s) to Proofs.lean for new obligations: {}", missing.len(), missing.iter().map(|o| o.name.clone()).collect::<Vec<_>>().join(", ")));
         }
     }
+    write_dep_materials(cfg, &prog, &names, log)?;
     let root = cfg.proofs.join(format!("{}.lean", cfg.ns));
     if !root.exists() {
         fs::write(&root, format!("import {0}.Spec\nimport {0}.Obligations\n", cfg.ns)).map_err(|e| e.to_string())?;
@@ -1981,19 +2152,26 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     let prog = parse_spec(cfg).map_err(|e| stage("specification", e))?;
     let specs = cfg.specs();
     let path = |n: &str| format!("--start-from={}::{n}", cfg.rust_module("crate", module_of(&specs, &prog, n).as_deref()));
-    for d in prog.decls.iter().filter(|d| d.kind == Kind::Func) {
+    let own = |n: &str| prog.origin.get(n) != Some(&usize::MAX);
+    for d in prog.decls.iter().filter(|d| d.kind == Kind::Func && d.krate.is_none()) {
         charon.arg(path(&d.name));
     }
     // and the ambient functions the constraints call: their Aeneas model is
     // their meaning in `Spec.lean`
-    for f in ambient_used(&prog) {
+    for f in ambient_used(&prog).into_iter().filter(|f| own(f)) {
         charon.arg(path(&f));
     }
     // and the specification's own types: a `struct` or `enum` that only the
     // relations mention is reached by no `fn`, yet `Spec.lean` names its
     // Aeneas inductive
-    for t in prog.types.enums.keys().chain(prog.types.structs.keys()) {
+    for t in prog.types.enums.keys().chain(prog.types.structs.keys()).filter(|t| own(t)) {
         charon.arg(path(t));
+    }
+    // a Djinn dependency is translated like the crate's own code, bodies
+    // included, wherever the solution reaches it (MODULES.md §4): nothing of
+    // it is opaque
+    for dep in &cfg.deps {
+        charon.arg(format!("--include={}", dep.name));
     }
     // the specification's tables stay opaque: Aeneas would spell each as a
     // list of scalar literals, which Lean cannot elaborate at the sizes codecs
@@ -2049,6 +2227,13 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     for f in json["functions"].as_array().into_iter().flatten() {
         if f["is_local"].as_bool() == Some(true) && f["is_opaque"].as_bool() == Some(true) {
             return Err(stage("escape hatch", format!("FAIL: local function {} is opaque (no escape hatches)", f["rust_name"])));
+        }
+        // a Djinn dependency's function is translated like the crate's own
+        // (`--include=<dep>`, MODULES.md §4): opaque would hide verified code
+        if f["is_opaque"].as_bool() == Some(true) {
+            if let Some(dep) = cfg.deps.iter().find(|d| f["rust_name"].as_str().is_some_and(|r| r.starts_with(&format!("{}::", d.name)))) {
+                return Err(stage("escape hatch", format!("FAIL: {} of the Djinn dependency `{}` is opaque; its body must be translated (no escape hatches)", f["rust_name"], dep.name)));
+            }
         }
     }
     // Rust string literals: Aeneas proves `toStr`'s length bound with

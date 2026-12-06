@@ -617,6 +617,16 @@ impl DeclView {
         if self.kind == "ambient" {
             return "trusted Rust of the specification file (not verified)".into();
         }
+        if self.kind == "dep" {
+            let ic = self.get("impl_correct");
+            return if !self.obs.iter().any(|(n, _)| n == "impl_correct") {
+                "a dependency's fn, used as a relation (its implementation is not called)".into()
+            } else if ok(ic) && self.obs.iter().all(|(_, s)| ok(*s)) {
+                if self.all_verified() { "the dependency's implementation, called by the solution: ok".into() } else { "the dependency's implementation, called by the solution: proved locally".into() }
+            } else {
+                "the dependency's implementation, called by the solution: proving (seed in Deps/)".into()
+            };
+        }
         if self.kind == "rel" {
             // a rel is never implemented, so there is nothing to verify: it
             // only owes proofs (wf, ensures, exists of a total rel), if any
@@ -654,6 +664,10 @@ impl DeclView {
             .collect();
         if self.kind == "rel" || self.kind == "ambient" {
             return format!("  {:4} {:16} [{}]   → {}\n", self.kind, self.name, others.join(", "), self.phase());
+        }
+        if self.kind == "dep" {
+            let all: Vec<String> = self.obs.iter().map(|(n, s)| format!("{n} {}", sym(*s))).collect();
+            return format!("  {:4} {:16} [{}]   → {}\n", self.kind, self.name, all.join(", "), self.phase());
         }
         format!(
             "  {:4} {:16} unambiguous {:3} impl {:9} impl_correct {:3} [{}]   → {}{}\n",
@@ -703,8 +717,11 @@ pub fn views_text(cfg: &Config, report: Option<&Report>, local: Option<(&Path, &
     decls
         .into_iter()
         .map(|d| {
+            // a Djinn dependency's `fn` (`ukanren::append`): a relation here,
+            // whose implementation is the dependency's (MODULES.md)
+            let kind = if d.kind == "func" && d.name.contains("::") { "dep".to_string() } else { d.kind.clone() };
             let implemented = match &local_fns {
-                Some(f) => d.kind == "rel" || f.contains(&d.name),
+                Some(f) => kind != "func" || f.contains(&d.name),
                 None => d.implemented,
             };
             let obs: Vec<(String, ObState)> = d
@@ -746,7 +763,7 @@ pub fn views_text(cfg: &Config, report: Option<&Report>, local: Option<(&Path, &
             let changed = report.is_some()
                 && current.contains_key(&d.name)
                 && (!recorded.contains_key(&d.name) || djinn_syntax::project::stale(&d.name, &recorded, &current).is_some());
-            DeclView { name: d.name, kind: d.kind, implemented, obs, changed, weak: d.weak }
+            DeclView { name: d.name, kind, implemented, obs, changed, weak: d.weak }
         })
         .collect()
 }

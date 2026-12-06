@@ -244,6 +244,7 @@ checks each `Proofs.X` in the kernel against the type `Statements.lean` gives
         g.push('\n');
     }
 
+    g.push_str(&deps_section(cfg, lowered, names));
     g.push_str(&format!(r#"## 4. Rust that Aeneas can model
 
 - Safe Rust only (`unsafe` is forbidden by the crate). No `panic!`/`unwrap`
@@ -571,6 +572,72 @@ which theorem, what the remaining goal is, and what you tried. Never weaken
 a statement, never add an axiom, never touch the specification.
 "#));
     g.push_str(no_std_note(cfg));
+    g
+}
+
+/// §3b: the Djinn dependencies the specification uses (MODULES.md), and the
+/// implementer's two roads for each dependency `fn`: call the dependency's
+/// verified implementation and replay its proof, or implement its
+/// specification afresh. Empty without dependencies.
+fn deps_section(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, String>) -> String {
+    let used: Vec<&Lowered> = lowered.iter().filter(|d| d.dep.is_some()).collect();
+    if used.is_empty() {
+        return String::new();
+    }
+    let ns = &cfg.ns;
+    let lean = cfg.rel(&cfg.lean_dir());
+    let mut g = format!(
+        r#"## 3b. Djinn dependencies: `dep::name` in the specification
+
+The specification uses declarations of other Djinn crates. They are lowered
+into `Spec.lean` like local relations, as `{ns}.Spec.<dep>.<name>_spec`, and
+their `wf` / `exists` obligations (if any) are yours, with stubs in
+`Proofs.lean`. Nothing of a dependency is opaque or trusted: whatever this
+crate reaches of it is translated and proved again in this package.
+
+For each dependency, `{lean}/Deps/<dep>/` holds what you may read of it:
+`spec.rs` (its specification), `solution.rs` (its verified implementation),
+`Proofs.lean.seed` (its proofs, renamed into this package's names: copy what
+helps into `Proofs.lean`), and `STATUS.md` (whether it is verified as it
+ships, which predicts whether the seed replays unchanged).
+
+A dependency's `fn` leaves you a choice, yours alone:
+
+1. **Call its implementation** from your Rust, at the Rust path below. Charon
+   translates it into this package (`Code/Funs.lean`), its
+   `<dep>.<f>.impl_correct` obligation appears after the first `verify`, and
+   the seed holds the dependency's proof of exactly that theorem (names
+   adjusted). Usually it replays unchanged.
+2. **Implement `<dep>.<f>_spec` yourself**: a helper in `solution/mod.rs` and
+   a lemma in `Proofs.lean` that it meets `{ns}.Spec.<dep>.<f>_spec`, which
+   your `impl_correct` then uses. Nothing else is needed. Take this road when
+   a bespoke, inlined or specialised version makes your proof (or the
+   benchmark) better.
+
+Either way every line your `fn`s execute is proved here, so the choice is
+free. Used from the dependencies:
+
+"#
+    );
+    for d in &used {
+        let dep = d.dep.clone().unwrap_or_default();
+        let short = d.name.rsplit('.').next().unwrap_or(&d.name);
+        let info = cfg.deps.iter().find(|x| x.name == dep);
+        let rust = match d.kind {
+            Kind::Func => {
+                let module = info.and_then(|dp| crate::verify::parse_spec(cfg).ok().and_then(|p| p.decls.iter().find(|x| x.name.replace("::", ".") == d.name).and_then(|x| x.module.clone())).map(|m| format!("{}::{m}::{short}", dp.name)));
+                match (module, names.contains_key(&d.name)) {
+                    (Some(p), true) => format!(" — Rust `{p}` (translated here: its `impl_correct` is among your obligations)"),
+                    (Some(p), false) => format!(" — Rust `{p}` (callable; translated and obligated once your solution calls it)"),
+                    (None, _) => String::new(),
+                }
+            }
+            Kind::Rel => String::new(),
+        };
+        g.push_str(&format!("- `{}` ({}): `{ns}.Spec.{}_spec`{rust}
+", d.name.replace('.', "::"), d.kind.word(), d.name));
+    }
+    g.push('\n');
     g
 }
 

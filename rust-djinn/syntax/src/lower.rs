@@ -21,7 +21,11 @@ pub struct DeclInfo {
 
 #[derive(Clone, Debug)]
 pub struct Lowered {
+    /// The Lean form of the declaration's name: a dependency's
+    /// `ukanren::appendo` is `ukanren.appendo` (see `lean_decl`).
     pub name: String,
+    /// A declaration of a Djinn dependency: the crate (`Decl::krate`).
+    pub dep: Option<String>,
     pub kind: Kind,
     pub total: bool,
     /// Spec-level inputs: `(v_old, List I32)`.
@@ -202,6 +206,12 @@ fn prime(n: &str) -> String {
 /// is lowered.
 const SELF_CHOICES: &str = "⟪SELF_CHOICES⟫";
 
+/// The Lean name of a declaration: `dep::name` (a Djinn dependency's) is
+/// `dep.name`, a dotted name inside the crate's namespace.
+pub fn lean_decl(name: &str) -> String {
+    name.replace("::", ".")
+}
+
 pub fn decl_info(d: &Decl) -> DeclInfo {
     DeclInfo {
         kind: d.kind,
@@ -332,7 +342,8 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     }
     let wf: Vec<String> = wf_items.iter().map(|w| w.render()).collect();
     Ok(Lowered {
-        name: d.name.clone(),
+        name: lean_decl(&d.name),
+        dep: d.krate.clone(),
         kind: d.kind,
         total: d.total,
         inputs: d.inputs(),
@@ -627,6 +638,7 @@ impl<'a> L<'a> {
     /// The text a self-call contains: a declaration with choices calls
     /// itself through `_body`.
     fn self_marker(&self, me: &str) -> String {
+        let me = lean_decl(me);
         if self.has_choices {
             format!("{me}_body ")
         } else {
@@ -1128,16 +1140,17 @@ impl<'a> L<'a> {
         for (a, t) in args.iter().zip(&inputs) {
             as_.push(self.term_as(a, t)?);
         }
+        let fl = lean_decl(f);
         match info {
             Callee::Decl(info) => {
                 if info.has_pre || info.inputs.iter().any(|t| has_implicit_facts(t, self.types)) {
-                    self.guards.push(format!("{f}_pre {}", as_.join(" ")));
+                    self.guards.push(format!("{fl}_pre {}", as_.join(" ")));
                 }
                 // a recursive call of a declaration with choices passes its
                 // choice functions on (`_spec`, their closure, is defined
                 // only after `_body`)
                 if self.recursive.as_deref() == Some(f) && self.has_choices {
-                    return Ok(format!("{f}_body {} {SELF_CHOICES} {}", as_.join(" "), out));
+                    return Ok(format!("{fl}_body {} {SELF_CHOICES} {}", as_.join(" "), out));
                 }
                 // a call of a weakly specified callee: its choices are lifted
                 // into this declaration, one fresh choice per choice of the
@@ -1149,12 +1162,12 @@ impl<'a> L<'a> {
                     }
                     let mut lifted = Vec::new();
                     for (cn, ct) in info.choices.clone() {
-                        let (_, term) = self.new_choice(&format!("{f}_{}", cn.trim_start_matches('«').trim_end_matches('»')), &ct);
+                        let (_, term) = self.new_choice(&format!("{fl}_{}", cn.trim_start_matches('«').trim_end_matches('»')), &ct);
                         lifted.push(term);
                     }
-                    return Ok(format!("{f}_body {} {} {}", as_.join(" "), lifted.join(" "), out));
+                    return Ok(format!("{fl}_body {} {} {}", as_.join(" "), lifted.join(" "), out));
                 }
-                Ok(format!("{f}_spec {} {}", as_.join(" "), out))
+                Ok(format!("{fl}_spec {} {}", as_.join(" "), out))
             }
             Callee::Ambient(_) => {
                 if !self.ambient_calls.iter().any(|x| x == f) {
@@ -1371,7 +1384,7 @@ impl<'a> L<'a> {
                 let (xt, _) = self.term(x)?;
                 let as_: Vec<String> = (0..info.inputs.len()).map(|i| self.avoid(format!("a{i}"))).collect();
                 let bs: Vec<String> = info.inputs.iter().zip(&as_).map(|(t, a)| format!("({a} : {})", view_type(t, self.names))).collect();
-                format!("(∃ {}, {f}_spec {} {xt})", bs.join(" "), as_.join(" "))
+                format!("(∃ {}, {}_spec {} {xt})", bs.join(" "), lean_decl(f), as_.join(" "))
             }
             ExprKind::InDomain(x, f) => {
                 let info = match self.decls.get(f) {
@@ -1382,13 +1395,14 @@ impl<'a> L<'a> {
                     return err(format!("`domain({f})`: only unary functions are supported"));
                 }
                 let xt = self.term_as(x, &info.inputs[0])?;
-                let pre = if info.has_pre || info.inputs.iter().any(|t| has_implicit_facts(t, self.types)) { format!("{f}_pre {xt}") } else { "True".into() };
+                let fl = lean_decl(f);
+                let pre = if info.has_pre || info.inputs.iter().any(|t| has_implicit_facts(t, self.types)) { format!("{fl}_pre {xt}") } else { "True".into() };
                 if info.total {
                     pre
                 } else {
                     let on: Vec<String> = (0..info.outputs.len()).map(|i| self.avoid(format!("o{i}"))).collect();
                     let os: Vec<String> = info.outputs.iter().zip(&on).map(|(t, o)| format!("({o} : {})", view_type(t, self.names))).collect();
-                    format!("({pre} ∧ ∃ {}, {f}_spec {xt} {})", os.join(" "), on.join(" "))
+                    format!("({pre} ∧ ∃ {}, {fl}_spec {xt} {})", os.join(" "), on.join(" "))
                 }
             }
             ExprKind::Method(m) => match &**m {
@@ -1429,7 +1443,7 @@ impl<'a> L<'a> {
                     let tl = stype_lean(&et, self.names);
                     let binds = [(a.clone(), lean_ident(&a), et.clone()), (b.clone(), lean_ident(&b), et)];
                     let p = self.under_binders(&binds, &tl, &format!("({}, {}) ∈ List.zip {st} (List.tail {st})", lean_ident(&a), lean_ident(&b)), &pred2)?;
-                    format!("List.Chain' (fun {} {} => {p}) {st}", lean_ident(&a), lean_ident(&b))
+                    format!("List.IsChain (fun {} {} => {p}) {st}", lean_ident(&a), lean_ident(&b))
                 }
                 Method::IsSome(o) => format!("{}.isSome = true", self.term(o)?.0),
                 Method::IsNone(o) => format!("{}.isNone = true", self.term(o)?.0),
@@ -2606,7 +2620,7 @@ mod bit_tests {
         // index guards are owed for every adjacent pair, under its binders
         let l = lowered("djinn! { pub rel g(x: u8) -> k: int { k == x; }\npub rel f(s: &[u8], t: &[u8], i: int) -> b: bool { b == s.windows(2).all(|w| t[w[0]] <= t[w[1]] && g(w[0]) == i); } }");
         let f = &l[1];
-        assert!(f.spec[0].contains("List.Chain' (fun w0 w1 => (((t[w0.val]!).val : ℤ) ≤ ((t[w1.val]!).val : ℤ) ∧ g_spec w0 i)) s"), "{}", f.spec[0]);
+        assert!(f.spec[0].contains("List.IsChain (fun w0 w1 => (((t[w0.val]!).val : ℤ) ≤ ((t[w1.val]!).val : ℤ) ∧ g_spec w0 i)) s"), "{}", f.spec[0]);
         assert_eq!(f.wf, vec!["∀ w0 : U8, ∀ w1 : U8, (w0, w1) ∈ List.zip s (List.tail s) → ((w0.val : ℤ) < (t.length : ℤ)) ∧ ((w1.val : ℤ) < (t.length : ℤ))".to_string()]);
     }
 

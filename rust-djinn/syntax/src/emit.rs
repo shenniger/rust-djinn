@@ -379,7 +379,9 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
     // `_body ins choices outs`, or `_spec ins outs` without choices
     let app = |outs: &str| format!("{body} {in_names}{}{}", sp(&ch_names), sp(outs));
 
-    if d.kind == Kind::Func {
+    // a dependency's `fn`: unambiguity and `ensures` are the dependency's
+    // obligations, proved where it is declared; here it is used as a relation
+    if d.kind == Kind::Func && d.dep.is_none() {
         // unambiguity — modulo the choices, own and lifted alike
         let o1: Vec<(String, RType)> = d.outputs.iter().enumerate().map(|(i, (_, t))| (format!("o{}₁", i), t.clone())).collect();
         let o2: Vec<(String, RType)> = d.outputs.iter().enumerate().map(|(i, (_, t))| (format!("o{}₂", i), t.clone())).collect();
@@ -413,7 +415,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
         });
     }
     // ensures
-    for (i, e) in d.ensures.iter().enumerate() {
+    for (i, e) in d.ensures.iter().enumerate().filter(|_| d.dep.is_none()) {
         v.push(Obligation {
             name: format!("{}.ens_{i}", d.name),
             doc: format!("GUARANTEE: `ensures` clause {i} follows from the relation itself."),

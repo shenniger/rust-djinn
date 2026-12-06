@@ -867,6 +867,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     }
     Ok(Lowered {
         name: d.name.clone(),
+        dep: d.krate.clone(),
         kind: d.kind,
         total: d.total,
         inputs: d.inputs(),
