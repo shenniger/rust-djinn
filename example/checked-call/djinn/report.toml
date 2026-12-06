@@ -1,0 +1,50 @@
+# Written by `cargo djinn` after every verify. Per declaration: its tokens as
+# verified, what it uses, and the status of each obligation. The `djinn!`
+# macro refuses to compile a `fn` that is not `ok` here or whose tokens (or a
+# used declaration's) differ from this file, and the whole crate when the
+# solution or proof files differ from `run.evidence` (edit them, verify again).
+# Commit it with solution/ and proofs/.
+
+[run]
+time = "2026-12-06 00:03:56 UTC"
+unix_time = 1796515436
+duration_secs = 178
+pass = true
+stage = "done"
+errors = []
+evidence = """
+fnv1a64v2:6312b05a58195828:6
+476930879aad69ab djinn/proofs/CheckedCall.lean
+460ed4228ee780b4 djinn/proofs/CheckedCall/Proofs.lean
+6c92b7f3827d1f08 djinn/proofs/lake-manifest.json
+4efca2d3c27fd2dd djinn/proofs/lakefile.lean
+9e815189fac6df14 djinn/proofs/lean-toolchain
+e171846b7d2855be djinn/solution/mod.rs"""
+backend = "lean"
+
+[[decl]]
+name = "clamp"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ requires ( lo < = hi ) ] pub fn clamp ( x : i32 , lo : i32 , hi : i32 ) - > r : i32 { lo < = r < = hi ; x < lo = > r = = lo ; x > hi = > r = = hi ; lo < = x < = hi = > r = = x ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+
+[[decl]]
+name = "scale_down"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ requires ( d > 0 ) ] # [ requires ( d < = 1024 ) ] pub fn scale_down ( x : u32 , d : u32 ) - > r : u32 { r = = x / d ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+wf = "proved"

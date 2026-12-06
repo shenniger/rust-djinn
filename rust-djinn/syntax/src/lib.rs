@@ -10,6 +10,7 @@ pub mod emit_verus;
 pub mod lower;
 pub mod lower_verus;
 pub mod parse;
+pub mod pre;
 pub mod project;
 pub mod types;
 

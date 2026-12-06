@@ -32,6 +32,12 @@ pub(crate) struct Project {
     report: PathBuf,
     report_rel: String,
     in_jail: bool,
+    /// `checked_calls = false` in the metadata: no `<f>_pre` / `<f>_checked`
+    /// companions (the default is to emit them; see `lib.rs::companions`).
+    pub(crate) checked_calls: bool,
+    /// The crate reaches the macros as `djinn = { package = "djinn-macros" }`:
+    /// `::djinn` is then the proc-macro crate, without `PreconditionFailed`.
+    pub(crate) djinn_is_macros: bool,
 }
 
 pub(crate) fn project() -> Option<Project> {
@@ -86,6 +92,8 @@ pub(crate) fn project() -> Option<Project> {
         report_rel: report_path.strip_prefix(&dir).unwrap_or(&report_path).to_string_lossy().into_owned(),
         report: report_path,
         in_jail: meta.get("in_jail").and_then(|v| v.as_bool()).unwrap_or(false),
+        checked_calls: meta.get("checked_calls").and_then(|v| v.as_bool()).unwrap_or(true),
+        djinn_is_macros: toml.get("dependencies").and_then(|d| d.get("djinn")).and_then(|d| d.get("package")).and_then(|p| p.as_str()) == Some("djinn-macros"),
     })
 }
 

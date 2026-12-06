@@ -1,0 +1,1459 @@
+//! Executable preconditions: the `#[requires]` of a `fn` lowered to Rust, for
+//! the boundary companions the `djinn!` macro emits beside every `fn`
+//! (`<f>_pre`, `<f>_checked`; see `macros/src/lib.rs::companions` and
+//! docs/CHECKED_CALLS.md), so that unverified glue can check a precondition
+//! before it calls the verified function instead of running it outside its
+//! contract.
+//!
+//! The lowering is sound, not complete: `<f>_pre(args) == true` implies every
+//! `requires` of `f` holds for `args`. Mathematical integers are `i128` with
+//! checked operations; an overflow, a division by zero, an index out of
+//! bounds or a callee's own precondition failing makes the whole `_pre`
+//! `false` (fail-closed, whatever the polarity of the sub-term). What it
+//! covers: literals, parameters and their fields, `.len()`, `s[i]`, `s[a..b]`,
+//! `+ - * / %` (Euclidean, as in the specification), `.pow`, `.min`, `.max`,
+//! `.abs`, comparisons (chains), `&& || !`, `if`-values, `&`/`|`/`^`/`<<`/`>>`
+//! on non-negative values, `.iter().all/any/sum`, `.iter().filter(..).count()`,
+//! `.iter().filter(..).sum()`, `.iter().map(..).sum()`, `(a..b)[.filter(..)].map(..).sum()`,
+//! `.windows(2).all`, `x in s` / `.contains` over integer sequences, unit enum
+//! variants and `None` in `==`/`!=`, the file's literal constants and tables,
+//! its ambient functions (on scalars), calls to non-weak `fn`s of the
+//! specification (after their own `_pre`), and relations whose body is
+//! `v == e` (possibly under `if`) or a list of executable constraints
+//! (`for` over ranges and sequences, `if`, `=>`). Not lowered (the function
+//! then gets no `_pre`): `some`/`any`/`cases`/`match` bodies, recursive
+//! relations, `x in range(f)`/`domain(f)`, maps, wrapping/rotate operations,
+//! constants that exceed `i128`, calls into other specification files and
+//! calls that would move a value.
+
+use crate::ast::*;
+use proc_macro2::{Ident, Literal, Span, TokenStream};
+use quote::{format_ident, quote};
+use std::collections::HashMap;
+
+/// A lowered term.
+#[derive(Clone)]
+enum V {
+    /// An `i128` expression (may use `?` / `return None`).
+    Int(TokenStream),
+    /// A `bool` expression.
+    Bool(TokenStream),
+    /// A Rust place (or temporary) of the given type, behind `depth` references.
+    Place { tok: TokenStream, ty: RType, depth: usize },
+    /// `None`, or a unit variant `E::V`: only compared against.
+    Pattern(TokenStream),
+}
+
+type R<T> = std::result::Result<T, String>;
+
+/// Why a `fn` gets no `_pre`, or its body.
+pub struct Pre {
+    pub name: String,
+    pub result: R<TokenStream>,
+}
+
+/// The `requires` of `decl`, each lowered on its own (for coverage reports):
+/// `Ok(())` or the reason it is not executable.
+pub fn requires_coverage(decl: &Decl, prog: &Program) -> Vec<R<()>> {
+    let file = prog.decls.iter().find(|d| d.name == decl.name).map(|d| d.file).unwrap_or(decl.file);
+    decl.requires
+        .iter()
+        .map(|e| {
+            let mut lw = Lw::new(prog, file, decl);
+            lw.boolean(e).map(|_| ())
+        })
+        .collect()
+}
+
+/// The `_pre` function of a `fn` declaration with its visibility: `Ok(None)`
+/// for a relation, `Err(reason)` when a `requires` is not executable or the
+/// name is taken.
+pub fn pre_fn(decl: &Decl, prog: &Program) -> R<Option<TokenStream>> {
+    if decl.kind != Kind::Func {
+        return Ok(None);
+    }
+    let pname = format!("{}_pre", decl.name);
+    taken(&pname, prog)?;
+    let checks = lowered_checks(decl, prog)?;
+    Ok(Some(pre_tokens(decl, &checks)?))
+}
+
+/// `Err` when `name` is already a name of the specification.
+fn taken(name: &str, prog: &Program) -> R<()> {
+    if prog.decls.iter().any(|d| d.name == name) || prog.types.ambient.contains_key(name) || prog.types.consts.contains_key(name) {
+        return Err(format!("`{name}` is already a name of the specification"));
+    }
+    Ok(())
+}
+
+/// Every `requires` of `decl` lowered to a `bool` expression (in a closure
+/// returning `Option<bool>`, over the `_pre` parameters).
+fn lowered_checks(decl: &Decl, prog: &Program) -> R<Vec<TokenStream>> {
+    let file = prog.decls.iter().find(|d| d.name == decl.name).map(|d| d.file).unwrap_or(decl.file);
+    let mut lw = Lw::new(prog, file, decl);
+    let mut checks = Vec::new();
+    for (i, e) in decl.requires.iter().enumerate() {
+        let b = lw.boolean(e).map_err(|m| format!("requires #{}: {m}", i + 1))?;
+        checks.push(b);
+    }
+    Ok(checks)
+}
+
+fn pre_tokens(decl: &Decl, checks: &[TokenStream]) -> R<TokenStream> {
+    let params = pre_params(decl)?;
+    let vis = &decl.vis_tokens;
+    let name = Ident::new(&format!("{}_pre", decl.name), decl.name_span);
+    let doc = if decl.requires.is_empty() {
+        format!("Executable precondition of `{}`: it has no `requires`, so always `true`.", decl.name)
+    } else {
+        format!("Executable precondition of `{}` (generated by `djinn!`, not verified and not translated): `true` only if every `requires` holds ({} clause(s)); overflow, division by zero or an index out of bounds give `false`.", decl.name, decl.requires.len())
+    };
+    Ok(quote! {
+        #[doc = #doc]
+        #[allow(unused_variables, unused_parens, unused_mut, unused_braces, non_snake_case, dead_code, clippy::all)]
+        #[must_use]
+        #[inline]
+        #vis fn #name(#(#params),*) -> bool {
+            (|| -> ::core::option::Option<bool> {
+                #( if !(#checks) { return ::core::option::Option::Some(false); } )*
+                ::core::option::Option::Some(true)
+            })()
+            .unwrap_or(false)
+        }
+    })
+}
+
+/// The boundary companions of a `fn` (what the `djinn!` macro emits beside
+/// its stub; never translated, as nothing the verifier starts from reaches it): `<f>_pre(..) -> bool` (see
+/// `pre_fn`) and the checked call
+///
+/// ```text
+/// fn <f>_checked(<f's parameters>) -> Result<<f's return type>, ERR>
+/// ```
+///
+/// which evaluates `<f>_pre` on its arguments (shared reborrows: a check never
+/// moves or changes them) and calls `f` only when it holds; otherwise it
+/// returns `Err(ERR { function, clause, requires })` naming the first
+/// `requires` that fails (1-based) without calling `f`. `err` is the path of
+/// the error type (`::djinn::PreconditionFailed`). `Ok(None)` for a relation,
+/// `Err(reason)` when a `requires` is not executable or a name is taken: then
+/// neither companion exists (fail-closed: a caller does not build).
+pub fn companions(decl: &Decl, prog: &Program, err: &TokenStream) -> R<Option<TokenStream>> {
+    if decl.kind != Kind::Func {
+        return Ok(None);
+    }
+    taken(&format!("{}_pre", decl.name), prog)?;
+    taken(&format!("{}_checked", decl.name), prog)?;
+    let checks = lowered_checks(decl, prog)?;
+    let pre = pre_tokens(decl, &checks)?;
+    let pre_name = Ident::new(&format!("{}_pre", decl.name), decl.name_span);
+    let cname = Ident::new(&format!("{}_checked", decl.name), decl.name_span);
+    let fname = Ident::new(&decl.name, decl.name_span);
+    let vis = &decl.vis_tokens;
+    let params = &decl.params_tokens;
+    let ret = match &decl.ret_tokens {
+        Some(t) => quote! { #t },
+        None => quote! { () },
+    };
+    let args: Vec<Ident> = decl.params.iter().map(|p| Ident::new(&p.name, p.span)).collect();
+    // the `_pre` arguments: `&mut T` reborrowed shared, a non-scalar taken by value lent
+    let pre_args = pre_args(decl)?;
+    // the shell's view of the parameters while the failing clause is found:
+    // the same shared reborrows, under the parameters' own names
+    let rebind: Vec<TokenStream> = args.iter().zip(&pre_args).map(|(a, pa)| quote! { let #a = #pa; }).collect();
+    let n = decl.requires.len();
+    let texts: Vec<&str> = decl.requires_text.iter().map(|s| s.as_str()).collect();
+    let idx: Vec<u32> = (1..=n as u32).collect();
+    let fstr = decl.name.as_str();
+    let doc = format!(
+        "Checked call of `{f}` for unverified callers (C ABI shells, Rust-API glue): evaluates `{f}_pre` (its {n} `requires`, executable) on the arguments and calls `{f}` only when it holds; otherwise `Err` naming the first `requires` that fails, and `{f}` is not called. Generated by `djinn!`; not verified and not translated (the verified `{f}` is unchanged).",
+        f = decl.name
+    );
+    let body = if n == 0 {
+        quote! { ::core::result::Result::Ok(#fname(#(#args),*)) }
+    } else {
+        quote! {
+            if #pre_name(#(#pre_args),*) {
+                ::core::result::Result::Ok(#fname(#(#args),*))
+            } else {
+                // the slow path only: which clause failed
+                let (clause, requires): (u32, &'static str) = {
+                    #(#rebind)*
+                    'found: {
+                        #(
+                            if !(|| -> ::core::option::Option<bool> { ::core::option::Option::Some(#checks) })().unwrap_or(false) {
+                                break 'found (#idx, #texts);
+                            }
+                        )*
+                        (0, "")
+                    }
+                };
+                ::core::result::Result::Err(#err { function: #fstr, clause, requires })
+            }
+        }
+    };
+    Ok(Some(quote! {
+        #pre
+        #[doc = #doc]
+        #[allow(unused_variables, unused_parens, unused_mut, unused_braces, non_snake_case, dead_code, unreachable_code, clippy::all)]
+        #[inline]
+        #vis fn #cname(#params) -> ::core::result::Result<#ret, #err> {
+            #body
+        }
+    }))
+}
+
+/// The arguments a `_checked` passes to `_pre` (see `pre_params`): `&*x` for
+/// `x: &mut T`, `&x` for a non-scalar by value, `x` otherwise.
+fn pre_args(decl: &Decl) -> R<Vec<TokenStream>> {
+    use syn::parse::Parser;
+    let args = syn::punctuated::Punctuated::<syn::FnArg, syn::Token![,]>::parse_terminated.parse2(decl.params_tokens.clone()).map_err(|e| format!("parameters: {e}"))?;
+    let mut out = Vec::new();
+    for (a, p) in args.iter().zip(&decl.params) {
+        let syn::FnArg::Typed(pt) = a else { return Err("a `self` parameter".into()) };
+        let name = Ident::new(&p.name, p.span);
+        out.push(match &*pt.ty {
+            syn::Type::Reference(r) if r.mutability.is_some() => quote! { &*#name },
+            syn::Type::Reference(_) => quote! { #name },
+            _ if by_value(&p.ty) => quote! { #name },
+            _ => quote! { &#name },
+        });
+    }
+    Ok(out)
+}
+
+/// The `_pre` parameters: as the `fn`'s, except that `&mut T` becomes `&T`
+/// and a non-scalar taken by value is taken by `&T` (a check must not
+/// consume or change its arguments). Scalars, `bool` and `char` stay by value.
+pub fn pre_params(decl: &Decl) -> R<Vec<TokenStream>> {
+    use syn::parse::Parser;
+    let args = syn::punctuated::Punctuated::<syn::FnArg, syn::Token![,]>::parse_terminated.parse2(decl.params_tokens.clone()).map_err(|e| format!("parameters: {e}"))?;
+    let mut out = Vec::new();
+    for (a, p) in args.iter().zip(&decl.params) {
+        let syn::FnArg::Typed(pt) = a else { return Err("a `self` parameter".into()) };
+        let name = Ident::new(&p.name, p.span);
+        let ty = &*pt.ty;
+        let t = match ty {
+            syn::Type::Reference(r) => {
+                let elem = &r.elem;
+                let lt = &r.lifetime;
+                quote! { & #lt #elem }
+            }
+            _ if by_value(&p.ty) => quote! { #ty },
+            _ => quote! { &#ty },
+        };
+        out.push(quote! { #name: #t });
+    }
+    Ok(out)
+}
+
+fn by_value(t: &RType) -> bool {
+    matches!(t, RType::Int { .. } | RType::Bool | RType::Char)
+}
+
+/// The depth of references a `_pre` parameter is behind.
+fn param_depth(p: &Param) -> usize {
+    if p.mut_ref || p.shared_ref {
+        return 1;
+    }
+    match &p.ty {
+        RType::Int { .. } | RType::Bool | RType::Char => 0,
+        _ => 1,
+    }
+}
+
+struct Lw<'a> {
+    prog: &'a Program,
+    file: usize,
+    scopes: Vec<HashMap<String, V>>,
+    fresh: usize,
+    /// relations and functions being inlined (recursion guard)
+    stack: Vec<String>,
+}
+
+fn lit(v: i128) -> TokenStream {
+    let l = Literal::i128_suffixed(v);
+    quote! { #l }
+}
+
+fn int_rust_ty(signed: bool, bits: u32) -> TokenStream {
+    let n = format!("{}{}", if signed { "i" } else { "u" }, if bits == 0 { "size".to_string() } else { bits.to_string() });
+    let i = Ident::new(&n, Span::call_site());
+    quote! { #i }
+}
+
+fn derefs(tok: &TokenStream, depth: usize) -> TokenStream {
+    let stars = (0..depth).map(|_| quote! { * });
+    quote! { (#(#stars)* (#tok)) }
+}
+
+/// A place of machine-integer type as an `i128`.
+fn place_int(tok: &TokenStream, ty: &RType, depth: usize) -> Option<TokenStream> {
+    let v = derefs(tok, depth);
+    match ty {
+        RType::Int { signed: false, bits: 128 } => Some(quote! { (<i128 as ::core::convert::TryFrom<u128>>::try_from(#v).ok()?) }),
+        RType::Int { .. } => Some(quote! { (#v as i128) }),
+        _ => None,
+    }
+}
+
+/// A sequence place's tokens as something with `.len()`, `.get(..)`,
+/// `.iter()` and `.windows(..)` (strings as their bytes).
+fn seq_tok(tok: &TokenStream, ty: &RType) -> TokenStream {
+    match ty {
+        RType::Seq(_, SeqKind::Str | SeqKind::String) => quote! { (#tok).as_bytes() },
+        _ => quote! { (#tok) },
+    }
+}
+
+fn elem_of(ty: &RType) -> Option<RType> {
+    match ty {
+        RType::Seq(_, SeqKind::Str | SeqKind::String) => Some(RType::Int { signed: false, bits: 8 }),
+        RType::Seq(e, _) => Some((**e).clone()),
+        _ => None,
+    }
+}
+
+fn describe(e: &Expr) -> &'static str {
+    match &e.kind {
+        ExprKind::Str(_) => "a string literal",
+        ExprKind::Ctor(..) => "a constructor",
+        ExprKind::Variant { .. } => "an enum value",
+        _ => "this expression",
+    }
+}
+
+impl<'a> Lw<'a> {
+    fn new(prog: &'a Program, file: usize, decl: &Decl) -> Self {
+        let mut base = HashMap::new();
+        for p in &decl.params {
+            let id = Ident::new(&p.name, Span::call_site());
+            base.insert(p.name.clone(), Self::place_v(quote! { #id }, p.ty.clone(), param_depth(p)));
+            if p.mut_ref {
+                base.insert(format!("{}_old", p.name), Self::place_v(quote! { #id }, p.ty.clone(), 1));
+            }
+        }
+        Lw { prog, file, scopes: vec![base], fresh: 0, stack: vec![decl.name.clone()] }
+    }
+
+    fn place_v(tok: TokenStream, ty: RType, depth: usize) -> V {
+        match ty {
+            RType::Bool => V::Bool(derefs(&tok, depth)),
+            _ => V::Place { tok, ty, depth },
+        }
+    }
+
+    fn fresh(&mut self, base: &str) -> Ident {
+        self.fresh += 1;
+        format_ident!("__djinn_{}{}", base, self.fresh)
+    }
+
+    fn lookup(&self, n: &str) -> Option<V> {
+        self.scopes.iter().rev().find_map(|s| s.get(n).cloned())
+    }
+
+    fn same_file(&self, n: &str) -> R<()> {
+        match self.prog.origin.get(n) {
+            Some(&f) if f != self.file => Err(format!("`{n}` is defined in another specification file")),
+            _ => Ok(()),
+        }
+    }
+
+    fn int(&mut self, e: &Expr) -> R<TokenStream> {
+        match const_int(e, self.prog, 0) {
+            Some(Some(v)) => return Ok(lit(v)),
+            Some(None) => return Err("a constant does not fit in i128".into()),
+            None => {}
+        }
+        match self.lower(e)? {
+            V::Int(t) => Ok(t),
+            V::Place { tok, ty, depth } => place_int(&tok, &ty, depth).ok_or_else(|| format!("expected an integer, got a `{}`", crate::types::rust_type(&ty))),
+            V::Bool(_) => Err("expected an integer, got a `bool`".into()),
+            V::Pattern(_) => Err(format!("expected an integer, got {}", describe(e))),
+        }
+    }
+
+    fn boolean(&mut self, e: &Expr) -> R<TokenStream> {
+        match self.lower(e)? {
+            V::Bool(t) => Ok(t),
+            _ => Err("expected a `bool`".into()),
+        }
+    }
+
+    /// A sequence: its tokens (as `seq_tok`) and element type.
+    fn seq(&mut self, e: &Expr) -> R<(TokenStream, RType)> {
+        match self.lower(e)? {
+            V::Place { tok, ty, .. } => match elem_of(&ty) {
+                Some(el) => Ok((seq_tok(&tok, &ty), el)),
+                None => Err(format!("`{}` is not a sequence", crate::types::rust_type(&ty))),
+            },
+            _ => Err("expected a sequence".into()),
+        }
+    }
+
+    fn usize_of(&mut self, e: &Expr) -> R<TokenStream> {
+        let i = self.int(e)?;
+        Ok(quote! { (<usize as ::core::convert::TryFrom<i128>>::try_from(#i).ok()?) })
+    }
+
+    /// An element binder of a loop: `name` bound to `tok` (a `&E`).
+    fn with_binder<T>(&mut self, var: &str, v: V, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let mut m = HashMap::new();
+        m.insert(var.to_string(), v);
+        self.scopes.push(m);
+        let r = f(self);
+        self.scopes.pop();
+        r
+    }
+
+    fn lower(&mut self, e: &Expr) -> R<V> {
+        use ExprKind as K;
+        if let Some(c) = const_int(e, self.prog, 0) {
+            return match c {
+                Some(v) => Ok(V::Int(lit(v))),
+                None => Err("a constant does not fit in i128".into()),
+            };
+        }
+        Ok(match &e.kind {
+            K::Int(_) => unreachable!("folded"),
+            K::Bool(b) => V::Bool(quote! { #b }),
+            K::Char(c) => V::Place { tok: quote! { #c }, ty: RType::Char, depth: 0 },
+            K::Str(bytes) => {
+                let bs = bytes.iter().map(|b| Literal::u8_suffixed(*b));
+                V::Place { tok: quote! { (&[#(#bs),*] as &[u8]) }, ty: RType::Seq(Box::new(RType::Int { signed: false, bits: 8 }), SeqKind::Slice), depth: 1 }
+            }
+            K::Var(v) | K::Old(v) => match self.lookup(v) {
+                Some(x) => x,
+                None => {
+                    let c = self.prog.types.consts.get(v).ok_or_else(|| format!("unknown name `{v}`"))?;
+                    self.same_file(v)?;
+                    match &c.ty {
+                        RType::Seq(..) => {
+                            let id = Ident::new(v, Span::call_site());
+                            V::Place { tok: quote! { #id }, ty: c.ty.clone(), depth: 1 }
+                        }
+                        RType::Bool | RType::Char | RType::Int { .. } => {
+                            let value = c.value.clone();
+                            if self.stack.iter().any(|s| s == v) {
+                                return Err(format!("constant `{v}` refers to itself"));
+                            }
+                            self.stack.push(v.clone());
+                            let r = self.lower(&value);
+                            self.stack.pop();
+                            r?
+                        }
+                        t => return Err(format!("constant `{v}` of type `{}`", crate::types::rust_type(t))),
+                    }
+                }
+            },
+            K::Bin(op, l, r) if *op == BinOp::And || *op == BinOp::Or => {
+                let a = self.boolean(l)?;
+                let b = self.boolean(r)?;
+                if *op == BinOp::And {
+                    V::Bool(quote! { (#a && #b) })
+                } else {
+                    V::Bool(quote! { (#a || #b) })
+                }
+            }
+            K::Bin(op, l, r) if op.is_cmp() => self.compare(*op, l, r)?,
+            K::Bin(op, l, r) => {
+                let a = self.int(l)?;
+                let b = self.int(r)?;
+                V::Int(match op {
+                    BinOp::Add => quote! { (#a).checked_add(#b)? },
+                    BinOp::Sub => quote! { (#a).checked_sub(#b)? },
+                    BinOp::Mul => quote! { (#a).checked_mul(#b)? },
+                    BinOp::Div => quote! { (#a).checked_div_euclid(#b)? },
+                    BinOp::Rem => quote! { (#a).checked_rem_euclid(#b)? },
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                        let o = match op {
+                            BinOp::BitAnd => quote! { & },
+                            BinOp::BitOr => quote! { | },
+                            _ => quote! { ^ },
+                        };
+                        quote! { { let (__a, __b): (i128, i128) = (#a, #b); if __a < 0 || __b < 0 { return ::core::option::Option::None; } __a #o __b } }
+                    }
+                    BinOp::Shl => quote! { { let (__a, __b): (i128, i128) = (#a, #b); if __a < 0 { return ::core::option::Option::None; } __a.checked_mul(2i128.checked_pow(<u32 as ::core::convert::TryFrom<i128>>::try_from(__b).ok()?)?)? } },
+                    BinOp::Shr => quote! { { let (__a, __b): (i128, i128) = (#a, #b); if __a < 0 || __b < 0 { return ::core::option::Option::None; } if __b >= 127 { 0i128 } else { __a >> __b } } },
+                    _ => unreachable!(),
+                })
+            }
+            K::Not(x) => {
+                let b = self.boolean(x)?;
+                V::Bool(quote! { (!#b) })
+            }
+            K::Neg(x) => {
+                let a = self.int(x)?;
+                V::Int(quote! { (#a).checked_neg()? })
+            }
+            K::Cast(x, to) => match to {
+                RType::Int { .. } | RType::MathInt => match self.lower(x)? {
+                    V::Place { tok, ty: RType::Char, depth } => {
+                        let v = derefs(&tok, depth);
+                        V::Int(quote! { ((#v) as u32 as i128) })
+                    }
+                    _ => V::Int(self.int(x)?),
+                },
+                _ => return Err("a cast to a non-integer type".into()),
+            },
+            K::Call(f, args) => self.call(f, args)?,
+            K::Ctor(c, args) if c == "None" && args.is_empty() => V::Pattern(quote! { ::core::option::Option::None }),
+            K::Ctor(c, _) => return Err(format!("a `{c}(..)` value")),
+            K::Variant { enum_name, variant, fields } => {
+                if !fields.is_empty() {
+                    return Err(format!("the enum value `{enum_name}::{variant}(..)` with fields"));
+                }
+                self.same_file(enum_name)?;
+                if !self.prog.types.enums.contains_key(enum_name) && !self.prog.types.enums.is_empty() {
+                    return Err(format!("`{enum_name}` is not an enum of the specification"));
+                }
+                let (en, vn) = (Ident::new(enum_name, Span::call_site()), Ident::new(variant, Span::call_site()));
+                V::Pattern(quote! { #en::#vn })
+            }
+            K::Field(x, f) => match self.lower(x)? {
+                V::Place { tok, ty: RType::Named(s), .. } => {
+                    let sdef = self.prog.types.structs.get(&s).ok_or_else(|| format!("`{s}` is not a struct of the specification (or the specification is unknown)"))?;
+                    let (_, fty) = sdef.fields.iter().find(|(n, _)| n == f).ok_or_else(|| format!("`{s}` has no field `{f}`"))?;
+                    let fi = Ident::new(f, Span::call_site());
+                    Self::place_v(quote! { (#tok).#fi }, fty.clone(), 0)
+                }
+                _ => return Err(format!("`.{f}` on a value that is not a struct")),
+            },
+            K::In(x, s) => self.contains(s, x)?,
+            K::InRange(_, g) => return Err(format!("`in range({g})` (an existential over `{g}`'s outputs)")),
+            K::InDomain(_, g) => return Err(format!("`in domain({g})` (an existential over `{g}`'s inputs)")),
+            K::Index(s, i) => {
+                let idx = self.usize_of(i)?;
+                let (st, el) = self.seq(s)?;
+                Self::place_v(quote! { (#st).get(#idx)? }, el, 1)
+            }
+            K::Slice(s, a, b) => {
+                let lo = self.usize_of(a)?;
+                let hi = self.usize_of(b)?;
+                let (st, el) = self.seq(s)?;
+                V::Place { tok: quote! { (#st).get(#lo..#hi)? }, ty: RType::Seq(Box::new(el), SeqKind::Slice), depth: 1 }
+            }
+            K::IfVal(c, a, b) => {
+                let c = self.boolean(c)?;
+                match (self.lower(a)?, self.lower(b)?) {
+                    (V::Bool(x), V::Bool(y)) => V::Bool(quote! { (if #c { #x } else { #y }) }),
+                    (x, y) => {
+                        let x = self.as_int(x)?;
+                        let y = self.as_int(y)?;
+                        V::Int(quote! { (if #c { #x } else { #y }) })
+                    }
+                }
+            }
+            K::Method(m) => self.method(m)?,
+        })
+    }
+
+    fn as_int(&self, v: V) -> R<TokenStream> {
+        match v {
+            V::Int(t) => Ok(t),
+            V::Place { tok, ty, depth } => place_int(&tok, &ty, depth).ok_or_else(|| "a value-level `if` over non-integers".to_string()),
+            _ => Err("a value-level `if` over non-integers".into()),
+        }
+    }
+
+    fn compare(&mut self, op: BinOp, l: &Expr, r: &Expr) -> R<V> {
+        let cmp = |a: TokenStream, b: TokenStream| -> TokenStream {
+            match op {
+                BinOp::Eq => quote! { (#a == #b) },
+                BinOp::Ne => quote! { (#a != #b) },
+                BinOp::Lt => quote! { (#a < #b) },
+                BinOp::Le => quote! { (#a <= #b) },
+                BinOp::Gt => quote! { (#a > #b) },
+                BinOp::Ge => quote! { (#a >= #b) },
+                _ => unreachable!(),
+            }
+        };
+        let a = self.lower(l)?;
+        let b = self.lower(r)?;
+        let eq = matches!(op, BinOp::Eq | BinOp::Ne);
+        let neg = |t: TokenStream| if op == BinOp::Ne { quote! { (!#t) } } else { t };
+        Ok(V::Bool(match (a, b) {
+            (V::Bool(x), V::Bool(y)) if eq => cmp(x, y),
+            (V::Pattern(p), V::Place { tok, depth, .. }) | (V::Place { tok, depth, .. }, V::Pattern(p)) if eq => {
+                let v = derefs(&tok, depth);
+                neg(quote! { ::core::matches!(#v, #p) })
+            }
+            (V::Place { tok: x, ty: RType::Char, depth: dx }, V::Place { tok: y, ty: RType::Char, depth: dy }) => cmp(derefs(&x, dx), derefs(&y, dy)),
+            (V::Place { tok: x, ty: tx, .. }, V::Place { tok: y, ty: ty_, .. }) if eq && elem_of(&tx).is_some() && elem_of(&ty_).is_some() => {
+                let (ex, ey) = (elem_of(&tx).unwrap(), elem_of(&ty_).unwrap());
+                let (sx, sy) = (seq_tok(&x, &tx), seq_tok(&y, &ty_));
+                let (ix, iy) = (format_ident!("__x"), format_ident!("__y"));
+                let cx = place_int(&quote! { #ix }, &ex, 1).ok_or("`==` on sequences of non-integers")?;
+                let cy = place_int(&quote! { #iy }, &ey, 1).ok_or("`==` on sequences of non-integers")?;
+                neg(quote! { {
+                    let (__s, __t) = (#sx, #sy);
+                    let mut __ok = __s.len() == __t.len();
+                    if __ok { for (#ix, #iy) in __s.iter().zip(__t.iter()) { if #cx != #cy { __ok = false; break; } } }
+                    __ok
+                } })
+            }
+            (x, y) => {
+                let x = self.as_cmp_int(x, op)?;
+                let y = self.as_cmp_int(y, op)?;
+                cmp(x, y)
+            }
+        }))
+    }
+
+    fn as_cmp_int(&self, v: V, op: BinOp) -> R<TokenStream> {
+        match v {
+            V::Int(t) => Ok(t),
+            V::Place { tok, ty, depth } => place_int(&tok, &ty, depth).ok_or_else(|| format!("`{op:?}` on a `{}`", crate::types::rust_type(&ty))),
+            V::Bool(_) => Err(format!("`{op:?}` on a `bool` and a non-`bool`")),
+            V::Pattern(_) => Err("a comparison with `None` or an enum value of something that is not a place".into()),
+        }
+    }
+
+    /// `x in s` / `s.contains(&x)` over a sequence of integers.
+    fn contains(&mut self, s: &Expr, x: &Expr) -> R<V> {
+        let (st, el) = self.seq(s)?;
+        let xi = self.int(x)?;
+        let e = format_ident!("__e");
+        let ce = place_int(&quote! { #e }, &el, 1).ok_or("`in`/`contains` over a sequence of non-integers")?;
+        Ok(V::Bool(quote! { {
+            let __x: i128 = #xi;
+            let mut __f = false;
+            for #e in (#st).iter() { if #ce == __x { __f = true; break; } }
+            __f
+        } }))
+    }
+
+    fn method(&mut self, m: &Method) -> R<V> {
+        use Method as M;
+        Ok(match m {
+            M::Len(x) => match self.lower(x)? {
+                V::Place { tok, ty: ty @ (RType::Seq(..) | RType::Map(..)), .. } => {
+                    let t = seq_tok(&tok, &ty);
+                    V::Int(quote! { ((#t).len() as i128) })
+                }
+                _ => return Err("`.len()` of something that is not a sequence".into()),
+            },
+            M::IsEmpty(x) => match self.lower(x)? {
+                V::Place { tok, ty: RType::Seq(..) | RType::Map(..), .. } => V::Bool(quote! { (#tok).is_empty() }),
+                _ => return Err("`.is_empty()` of something that is not a sequence".into()),
+            },
+            M::Contains(s, x) => self.contains(s, x)?,
+            M::All { seq, var, pred } | M::Any { seq, var, pred } => {
+                let all = matches!(m, M::All { .. });
+                let (st, el) = self.seq(seq)?;
+                let e = self.fresh("e");
+                let p = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.boolean(pred))?;
+                if all {
+                    V::Bool(quote! { { let mut __ok = true; for #e in (#st).iter() { if !(#p) { __ok = false; break; } } __ok } })
+                } else {
+                    V::Bool(quote! { { let mut __ok = false; for #e in (#st).iter() { if #p { __ok = true; break; } } __ok } })
+                }
+            }
+            M::Windows2All { seq, var, pred } => {
+                let (st, el) = self.seq(seq)?;
+                let w = self.fresh("w");
+                let p = self.with_binder(var, V::Place { tok: quote! { #w }, ty: RType::Seq(Box::new(el), SeqKind::Slice), depth: 1 }, |s| s.boolean(pred))?;
+                V::Bool(quote! { { let mut __ok = true; for #w in (#st).windows(2) { if !(#p) { __ok = false; break; } } __ok } })
+            }
+            M::Count { seq, var, pred } => {
+                let (st, el) = self.seq(seq)?;
+                let e = self.fresh("e");
+                let p = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.boolean(pred))?;
+                V::Int(quote! { { let mut __n: i128 = 0; for #e in (#st).iter() { if #p { __n += 1; } } __n } })
+            }
+            M::Sum(s) => {
+                let (st, el) = self.seq(s)?;
+                let e = format_ident!("__e");
+                let ce = place_int(&quote! { #e }, &el, 1).ok_or("`.sum()` of a sequence of non-integers")?;
+                V::Int(quote! { { let mut __n: i128 = 0; for #e in (#st).iter() { __n = __n.checked_add(#ce)?; } __n } })
+            }
+            M::FilterSum { seq, var, pred } => {
+                let (st, el) = self.seq(seq)?;
+                let e = self.fresh("e");
+                let ce = place_int(&quote! { #e }, &el, 1).ok_or("`.filter(..).sum()` of a sequence of non-integers")?;
+                let p = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.boolean(pred))?;
+                V::Int(quote! { { let mut __n: i128 = 0; for #e in (#st).iter() { if #p { __n = __n.checked_add(#ce)?; } } __n } })
+            }
+            M::MapSum { seq, var, body } => {
+                let (st, el) = self.seq(seq)?;
+                let e = self.fresh("e");
+                let b = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.int(body))?;
+                V::Int(quote! { { let mut __n: i128 = 0; for #e in (#st).iter() { __n = __n.checked_add(#b)?; } __n } })
+            }
+            M::RangeSum { lo, hi, filter, var, body } => {
+                // over the integers `lo..hi` (none when `hi <= lo`), as the Lean model's `List.range`
+                let lo = self.int(lo)?;
+                let hi = self.int(hi)?;
+                let k = self.fresh("k");
+                let keep = match filter {
+                    Some((fv, pred)) => self.with_binder(fv, V::Int(quote! { #k }), |s| s.boolean(pred))?,
+                    None => quote! { true },
+                };
+                let b = self.with_binder(var, V::Int(quote! { #k }), |s| s.int(body))?;
+                V::Int(quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __n: i128 = 0; let mut #k = __lo; while #k < __hi { if #keep { __n = __n.checked_add(#b)?; } #k += 1; } __n } })
+            }
+            M::Abs(x) => {
+                let a = self.int(x)?;
+                V::Int(quote! { (#a).checked_abs()? })
+            }
+            M::Min(a, b) | M::Max(a, b) => {
+                let x = self.int(a)?;
+                let y = self.int(b)?;
+                if matches!(m, M::Min(..)) {
+                    V::Int(quote! { ::core::cmp::min::<i128>(#x, #y) })
+                } else {
+                    V::Int(quote! { ::core::cmp::max::<i128>(#x, #y) })
+                }
+            }
+            M::Pow(a, n) => {
+                let x = self.int(a)?;
+                let k = self.int(n)?;
+                V::Int(quote! { (#x).checked_pow(<u32 as ::core::convert::TryFrom<i128>>::try_from(#k).ok()?)? })
+            }
+            M::IsSome(x) | M::IsNone(x) => {
+                let some = matches!(m, M::IsSome(_));
+                let t = match &x.kind {
+                    ExprKind::Method(inner) if matches!(&**inner, M::First(_) | M::Last(_)) => {
+                        let (M::First(s) | M::Last(s)) = &**inner else { unreachable!() };
+                        let (st, _) = self.seq(s)?;
+                        quote! { (!(#st).is_empty()) }
+                    }
+                    _ => match self.lower(x)? {
+                        V::Place { tok, ty: RType::Option(_), .. } => quote! { (#tok).is_some() },
+                        _ => return Err("`.is_some()`/`.is_none()` of something that is not an `Option`".into()),
+                    },
+                };
+                V::Bool(if some { t } else { quote! { (!#t) } })
+            }
+            M::Unwrap(x) => match &x.kind {
+                ExprKind::Method(inner) if matches!(&**inner, M::First(_) | M::Last(_)) => {
+                    let first = matches!(&**inner, M::First(_));
+                    let (M::First(s) | M::Last(s)) = &**inner else { unreachable!() };
+                    let (st, el) = self.seq(s)?;
+                    let t = if first { quote! { (#st).first()? } } else { quote! { (#st).last()? } };
+                    Self::place_v(t, el, 1)
+                }
+                _ => match self.lower(x)? {
+                    V::Place { tok, ty: RType::Option(inner), .. } => Self::place_v(quote! { (#tok).as_ref()? }, *inner, 1),
+                    _ => return Err("`.unwrap()` of something that is not an `Option`".into()),
+                },
+            },
+            M::First(_) | M::Last(_) => return Err("`.first()`/`.last()` other than `.unwrap()`ed or tested with `.is_some()`/`.is_none()`".into()),
+            M::AsBytes(x) => match self.lower(x)? {
+                V::Place { tok, ty: RType::Seq(_, SeqKind::Str | SeqKind::String), .. } => V::Place { tok: quote! { (#tok).as_bytes() }, ty: RType::Seq(Box::new(RType::Int { signed: false, bits: 8 }), SeqKind::Slice), depth: 1 },
+                _ => return Err("`.as_bytes()` of something that is not a string".into()),
+            },
+            M::MapGet(..) | M::ContainsKey(..) => return Err("map operations".into()),
+            M::BitCount(k, x) => match self.lower(x)? {
+                V::Place { tok, ty: RType::Int { .. }, depth } => {
+                    let v = derefs(&tok, depth);
+                    let f = format_ident!("{}", format!("{k:?}").chars().fold(String::new(), |mut s, c| {
+                        if c.is_uppercase() && !s.is_empty() {
+                            s.push('_');
+                        }
+                        s.push(c.to_ascii_lowercase());
+                        s
+                    }));
+                    V::Int(quote! { ((#v).#f() as i128) })
+                }
+                _ => return Err("a bit count of a computed value (its width is not known)".into()),
+            },
+            M::Rotate(..) => return Err("`rotate_left`/`rotate_right`".into()),
+            M::Wrapping(..) => return Err("`wrapping_*` arithmetic".into()),
+            M::SizeBound { signed, max } => V::Int(match (signed, max) {
+                (false, true) => quote! { (usize::MAX as i128) },
+                (true, true) => quote! { (isize::MAX as i128) },
+                (true, false) => quote! { (isize::MIN as i128) },
+                (false, false) => quote! { 0i128 },
+            }),
+            M::SizeBits => V::Int(quote! { (usize::BITS as i128) }),
+        })
+    }
+
+    /// A call: a relation (inlined), a `fn` of the specification (called,
+    /// after its own `_pre`), or an ambient function (called).
+    fn call(&mut self, f: &str, args: &[Expr]) -> R<V> {
+        if self.stack.iter().any(|s| s == f) {
+            return Err(format!("`{f}` is recursive"));
+        }
+        if let Some(d) = self.prog.decls.iter().find(|d| d.name == f) {
+            if d.params.len() != args.len() {
+                return Err(format!("`{f}` takes {} argument(s)", d.params.len()));
+            }
+            self.stack.push(f.to_string());
+            let r = match d.kind {
+                Kind::Rel => self.inline_rel(d, args),
+                Kind::Func => self.call_fn(d, args),
+            };
+            self.stack.pop();
+            return r.map_err(|m| if m.starts_with("in `") { m } else { format!("in `{f}`: {m}") });
+        }
+        if let Some(a) = self.prog.types.ambient.get(f) {
+            self.same_file(f)?;
+            if a.params.len() != args.len() {
+                return Err(format!("`{f}` takes {} argument(s)", a.params.len()));
+            }
+            let mut toks = Vec::new();
+            for ((pn, pt), e) in a.params.iter().zip(args) {
+                toks.push(match pt {
+                    RType::Int { signed, bits } => {
+                        let t = int_rust_ty(*signed, *bits);
+                        let i = self.int(e)?;
+                        quote! { <#t as ::core::convert::TryFrom<i128>>::try_from(#i).ok()? }
+                    }
+                    RType::Bool => self.boolean(e)?,
+                    _ => return Err(format!("ambient `{f}`'s parameter `{pn}` is not a scalar")),
+                });
+            }
+            let id = Ident::new(f, Span::call_site());
+            let call = quote! { #id(#(#toks),*) };
+            return Ok(Self::place_v(call, a.ret.clone(), 0));
+        }
+        if self.prog.decls.is_empty() {
+            return Err(format!("`{f}`: the specification is not known"));
+        }
+        Err(format!("`{f}` is not a function of the specification"))
+    }
+
+    /// Bind the arguments to fresh locals, as the callee's parameters.
+    fn bind_args(&mut self, d: &Decl, args: &[Expr]) -> R<(Vec<TokenStream>, HashMap<String, V>)> {
+        let mut lets = Vec::new();
+        let mut env = HashMap::new();
+        for (p, e) in d.params.iter().zip(args) {
+            let x = self.fresh(&p.name);
+            match &p.ty {
+                RType::Int { .. } | RType::MathInt => {
+                    let i = self.int(e)?;
+                    lets.push(quote! { let #x: i128 = #i; });
+                    env.insert(p.name.clone(), V::Int(quote! { #x }));
+                }
+                RType::Bool => {
+                    let b = self.boolean(e)?;
+                    lets.push(quote! { let #x: bool = #b; });
+                    env.insert(p.name.clone(), V::Bool(quote! { #x }));
+                }
+                t => match self.lower(e)? {
+                    V::Place { tok, ty, depth } => {
+                        if !compatible(t, &ty) {
+                            return Err(format!("argument for `{}`: a `{}` where a `{}` is expected", p.name, crate::types::rust_type(&ty), crate::types::rust_type(t)));
+                        }
+                        lets.push(quote! { let #x = &(#tok); });
+                        env.insert(p.name.clone(), V::Place { tok: quote! { #x }, ty, depth: depth + 1 });
+                    }
+                    _ => return Err(format!("argument for `{}` is not a place", p.name)),
+                },
+            }
+        }
+        Ok((lets, env))
+    }
+
+    fn inline_rel(&mut self, d: &Decl, args: &[Expr]) -> R<V> {
+        if d.weakly_specified {
+            return Err(format!("`{}` is weakly specified", d.name));
+        }
+        let (lets, env) = self.bind_args(d, args)?;
+        // the relation's own context, not the caller's
+        let saved = std::mem::replace(&mut self.scopes, vec![env]);
+        let saved_file = self.file;
+        self.file = d.file;
+        let r = (|| -> R<V> {
+            let mut guards = Vec::new();
+            for q in &d.requires {
+                guards.push(self.boolean(q)?);
+            }
+            let body = match &d.ret {
+                Some((rn, _)) => self.value_body(&d.body, rn)?,
+                None => V::Bool(self.stmts(&d.body)?),
+            };
+            Ok(match body {
+                V::Int(t) => V::Int(quote! { { #(#lets)* #( if !(#guards) { return ::core::option::Option::None; } )* #t } }),
+                V::Bool(t) => V::Bool(quote! { { #(#lets)* #( if !(#guards) { return ::core::option::Option::None; } )* #t } }),
+                V::Place { ty, .. } => return Err(format!("its value is a `{}`", crate::types::rust_type(&ty))),
+                V::Pattern(_) => return Err("its value is an enum value".into()),
+            })
+        })();
+        self.scopes = saved;
+        self.file = saved_file;
+        r
+    }
+
+    /// The body of a value relation `-> v: T`, as its value: one statement
+    /// determines `v` (`v == e`, or an `if`/`match` whose branches do), the
+    /// others are guards (a failing one makes the whole `_pre` `false`).
+    fn value_body(&mut self, body: &[Stmt], rn: &str) -> R<V> {
+        self.body(body, Some(rn))
+    }
+
+    /// A list of constraint statements, as one `bool`.
+    fn stmts(&mut self, ss: &[Stmt]) -> R<TokenStream> {
+        match self.body(ss, None)? {
+            V::Bool(t) => Ok(t),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A statement list: `Some(rn)` for a value relation's body (its value),
+    /// `None` for a conjunction. `some x { x == e; .. }` binds `x` to `e`
+    /// (a binder every statement defines before it is used); other `some`s
+    /// are not executable.
+    fn body(&mut self, ss: &[Stmt], rn: Option<&str>) -> R<V> {
+        let label = syn::Lifetime::new(&format!("'__djinn_b{}", { self.fresh += 1; self.fresh }), Span::call_site());
+        let mut out: Vec<TokenStream> = Vec::new();
+        let mut value: Option<V> = None;
+        self.scopes.push(HashMap::new());
+        let r = self.body_into(ss, rn, &label, &mut out, &mut value, &mut Vec::new());
+        self.scopes.pop();
+        r?;
+        match rn {
+            None => Ok(V::Bool(quote! { (#label: { #(#out)* true }) })),
+            Some(_) => match value.ok_or("it does not determine its value")? {
+                V::Int(t) => Ok(V::Int(quote! { { #(#out)* #t } })),
+                V::Bool(t) => Ok(V::Bool(quote! { { #(#out)* #t } })),
+                V::Place { tok, ty: ty @ RType::Int { .. }, depth } => {
+                    let t = place_int(&tok, &ty, depth).unwrap();
+                    Ok(V::Int(quote! { { #(#out)* #t } }))
+                }
+                V::Place { ty, .. } => Err(format!("its value is a `{}`", crate::types::rust_type(&ty))),
+                V::Pattern(_) => Err("its value is an enum value".into()),
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn body_into(&mut self, ss: &[Stmt], rn: Option<&str>, label: &syn::Lifetime, out: &mut Vec<TokenStream>, value: &mut Option<V>, pending: &mut Vec<(String, RType)>) -> R<()> {
+        let mentions = |s: &Stmt, n: &str| s.any_expr(&|e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v == n));
+        let expr_mentions = |e: &Expr, n: &str| e.calls_var(n);
+        for s in ss {
+            if let StmtKind::Some { binders, body } = &s.kind {
+                let base = pending.len();
+                pending.extend(binders.iter().cloned());
+                self.scopes.push(HashMap::new());
+                let r = self.body_into(body, rn, label, out, value, pending);
+                self.scopes.pop();
+                r?;
+                if pending.len() > base {
+                    return Err(format!("`some {}` (an existential not given by an equation)", pending[base..].iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+                }
+                continue;
+            }
+            // `x == e` defines a pending `some` binder
+            if let StmtKind::Constraint(Expr { kind: ExprKind::Bin(BinOp::Eq, l, r), .. }) = &s.kind {
+                let def = |a: &Expr, b: &Expr| -> Option<usize> {
+                    let ExprKind::Var(v) = &a.kind else { return None };
+                    let i = pending.iter().position(|(n, _)| n == v)?;
+                    (!pending.iter().any(|(n, _)| expr_mentions(b, n))).then_some(i)
+                };
+                let found = def(l, r).map(|i| (i, r)).or_else(|| def(r, l).map(|i| (i, l)));
+                if let Some((i, e)) = found {
+                    let (n, ty) = pending.remove(i);
+                    let x = self.fresh(&n);
+                    let v = match ty {
+                        RType::Int { .. } | RType::MathInt => {
+                            let t = self.int(e)?;
+                            out.push(quote! { let #x: i128 = #t; });
+                            V::Int(quote! { #x })
+                        }
+                        RType::Bool => {
+                            let t = self.boolean(e)?;
+                            out.push(quote! { let #x: bool = #t; });
+                            V::Bool(quote! { #x })
+                        }
+                        t => return Err(format!("`some {n}: {}` (only integer and `bool` binders are computed)", crate::types::rust_type(&t))),
+                    };
+                    self.scopes.last_mut().unwrap().insert(n, v);
+                    continue;
+                }
+            }
+            if let Some((n, _)) = pending.iter().find(|(n, _)| mentions(s, n)) {
+                return Err(format!("`some {n}` is used before an equation gives it"));
+            }
+            match rn {
+                Some(rn) if mentions(s, rn) => {
+                    if value.is_some() {
+                        return Err(format!("`{rn}` is constrained more than once"));
+                    }
+                    *value = Some(self.defining(s, rn)?);
+                }
+                Some(_) => {
+                    let b = self.stmt(s)?;
+                    out.push(quote! { if !(#b) { return ::core::option::Option::None; } });
+                }
+                None => {
+                    let b = self.stmt(s)?;
+                    out.push(quote! { if !(#b) { break #label false; } });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The statement that determines a value relation's `rn`.
+    fn defining(&mut self, s: &Stmt, rn: &str) -> R<V> {
+        match &s.kind {
+            StmtKind::Constraint(Expr { kind: ExprKind::Bin(BinOp::Eq, l, r), .. }) => {
+                let is_ret = |x: &Expr| matches!(&x.kind, ExprKind::Var(v) if v == rn);
+                let e = if is_ret(l) && !r.calls_var(rn) {
+                    r
+                } else if is_ret(r) && !l.calls_var(rn) {
+                    l
+                } else {
+                    return Err(format!("its body constrains `{rn}` other than by `{rn} == e`"));
+                };
+                self.lower(e)
+            }
+            StmtKind::If { cond, then, els: Some(els) } => {
+                let c = self.boolean(cond)?;
+                let a = self.value_body(then, rn)?;
+                let b = self.value_body(els, rn)?;
+                match (a, b) {
+                    (V::Bool(x), V::Bool(y)) => Ok(V::Bool(quote! { (if #c { #x } else { #y }) })),
+                    (V::Int(x), V::Int(y)) => Ok(V::Int(quote! { (if #c { #x } else { #y }) })),
+                    _ => Err("the branches of its `if` are not both integers or both `bool`s".into()),
+                }
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                let (scrut, arms) = self.match_arms(scrutinee, arms, &mut |lw, body| lw.value_body(body, rn))?;
+                let ints = arms.iter().all(|(_, v)| matches!(v, V::Int(_)));
+                let bools = arms.iter().all(|(_, v)| matches!(v, V::Bool(_)));
+                if !(ints || bools) {
+                    return Err("the arms of its `match` are not all integers or all `bool`s".into());
+                }
+                let arms = arms.into_iter().map(|(p, v)| match v {
+                    V::Int(t) | V::Bool(t) => quote! { #p => #t, },
+                    _ => unreachable!(),
+                });
+                let m = quote! { (match #scrut { #(#arms)* #[allow(unreachable_patterns)] _ => return ::core::option::Option::None, }) };
+                Ok(if ints { V::Int(m) } else { V::Bool(m) })
+            }
+            _ => Err(format!("`{rn}` is given other than by `{rn} == e`, `if` or `match`")),
+        }
+    }
+
+    /// The arms of a `match` over an enum place: each pattern (binding
+    /// references to the fields) with its lowered body.
+    fn match_arms<T>(&mut self, scrutinee: &Expr, arms: &[Arm], f: &mut dyn FnMut(&mut Self, &[Stmt]) -> R<T>) -> R<(TokenStream, Vec<(TokenStream, T)>)> {
+        let (tok, ename) = match self.lower(scrutinee)? {
+            V::Place { tok, ty: RType::Named(n), .. } => (tok, n),
+            _ => return Err("`match` on something that is not an enum of the specification".into()),
+        };
+        let edef = self.prog.types.enums.get(&ename).cloned().ok_or_else(|| format!("`match` on `{ename}`, which is not an enum of the specification"))?;
+        self.same_file(&ename)?;
+        let mut out = Vec::new();
+        for a in arms {
+            let mut env = HashMap::new();
+            let pat = match &a.pat {
+                Pattern::Wild => quote! { _ },
+                Pattern::Variant { enum_name, variant, fields } => {
+                    if enum_name != &ename {
+                        return Err(format!("a `{enum_name}` pattern in a `match` on a `{ename}`"));
+                    }
+                    let vdef = edef.variants.iter().find(|v| &v.name == variant).ok_or_else(|| format!("`{ename}` has no variant `{variant}`"))?;
+                    let (en, vn) = (Ident::new(enum_name, Span::call_site()), Ident::new(variant, Span::call_site()));
+                    match fields {
+                        PatFields::Unit => quote! { #en::#vn { .. } },
+                        PatFields::Tuple(bs) => {
+                            let mut ps = Vec::new();
+                            for (k, b) in bs.iter().enumerate() {
+                                match b {
+                                    Some(b) => {
+                                        let ty = vdef.fields.get(k).map(|(_, t)| t.clone()).ok_or_else(|| format!("`{ename}::{variant}` has fewer fields"))?;
+                                        let x = self.fresh(b);
+                                        env.insert(b.clone(), Self::place_v(quote! { #x }, ty, 1));
+                                        ps.push(quote! { #x });
+                                    }
+                                    None => ps.push(quote! { _ }),
+                                }
+                            }
+                            quote! { #en::#vn(#(#ps),*) }
+                        }
+                        PatFields::Struct(fs, _) => {
+                            let mut ps = Vec::new();
+                            for (fname, b) in fs {
+                                let Some(b) = b else { continue };
+                                let ty = vdef.fields.iter().find(|(n, _)| n.as_deref() == Some(fname.as_str())).map(|(_, t)| t.clone()).ok_or_else(|| format!("`{ename}::{variant}` has no field `{fname}`"))?;
+                                let x = self.fresh(b);
+                                let fi = Ident::new(fname, Span::call_site());
+                                env.insert(b.clone(), Self::place_v(quote! { #x }, ty, 1));
+                                ps.push(quote! { #fi: #x });
+                            }
+                            quote! { #en::#vn { #(#ps,)* .. } }
+                        }
+                    }
+                }
+            };
+            self.scopes.push(env);
+            let r = f(self, &a.body);
+            self.scopes.pop();
+            out.push((pat, r?));
+        }
+        Ok((quote! { &(#tok) }, out))
+    }
+
+    /// One constraint statement, as a `bool`.
+    fn stmt(&mut self, s: &Stmt) -> R<TokenStream> {
+        Ok(match &s.kind {
+            StmtKind::Constraint(e) => self.boolean(e)?,
+            StmtKind::Implies(c, b) => {
+                let c = self.boolean(c)?;
+                let b = self.stmt(b)?;
+                quote! { (!(#c) || #b) }
+            }
+            StmtKind::If { cond, then, els } => {
+                let c = self.boolean(cond)?;
+                let t = self.stmts(then)?;
+                let e = match els {
+                    Some(e) => self.stmts(e)?,
+                    None => quote! { true },
+                };
+                quote! { (if #c { #t } else { #e }) }
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                let (scrut, arms) = self.match_arms(scrutinee, arms, &mut |lw, body| lw.stmts(body))?;
+                let arms = arms.into_iter().map(|(p, t)| quote! { #p => #t, });
+                quote! { (match #scrut { #(#arms)* #[allow(unreachable_patterns)] _ => return ::core::option::Option::None, }) }
+            }
+            StmtKind::ForRange { var, lo, hi, body } => {
+                let lo = self.int(lo)?;
+                let hi = self.int(hi)?;
+                let i = self.fresh(var);
+                let b = self.with_binder(var, V::Int(quote! { #i }), |s| s.stmts(body))?;
+                quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = true; let mut #i = __lo; while #i < __hi { if !(#b) { __ok = false; break; } #i += 1; } __ok } }
+            }
+            StmtKind::ForIn { var, seq, body } => {
+                let (st, el) = self.seq(seq)?;
+                let e = self.fresh(var);
+                let b = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.stmts(body))?;
+                quote! { { let mut __ok = true; for #e in (#st).iter() { if !(#b) { __ok = false; break; } } __ok } }
+            }
+            StmtKind::Some { .. } => match self.body(std::slice::from_ref(s), None)? {
+                V::Bool(t) => t,
+                _ => unreachable!(),
+            },
+            StmtKind::Any { .. } => return Err("`any` (an implementer's choice)".into()),
+            StmtKind::Cases(_) => return Err("`cases`".into()),
+        })
+    }
+
+    /// A non-weak `fn` of the specification: `f(args)`, after `f_pre(args)`.
+    fn call_fn(&mut self, d: &Decl, args: &[Expr]) -> R<V> {
+        if d.weakly_specified {
+            return Err(format!("`{}` is weakly specified (its value is not determined)", d.name));
+        }
+        if d.file != self.file {
+            return Err(format!("`{}` is defined in another specification file", d.name));
+        }
+        let mut lets = Vec::new();
+        let mut call_args = Vec::new();
+        let mut pre_args = Vec::new();
+        for (p, e) in d.params.iter().zip(args) {
+            if p.mut_ref {
+                return Err(format!("`{}` takes `&mut {}`", d.name, p.name));
+            }
+            let x = self.fresh(&p.name);
+            match &p.ty {
+                RType::Int { signed, bits } if !p.shared_ref => {
+                    let t = int_rust_ty(*signed, *bits);
+                    let i = self.int(e)?;
+                    lets.push(quote! { let #x: #t = <#t as ::core::convert::TryFrom<i128>>::try_from(#i).ok()?; });
+                    call_args.push(quote! { #x });
+                    pre_args.push(quote! { #x });
+                }
+                RType::Bool if !p.shared_ref => {
+                    let b = self.boolean(e)?;
+                    lets.push(quote! { let #x: bool = #b; });
+                    call_args.push(quote! { #x });
+                    pre_args.push(quote! { #x });
+                }
+                t => {
+                    let by_ref = p.shared_ref || matches!(t, RType::Seq(_, SeqKind::Slice | SeqKind::Str));
+                    if !by_ref {
+                        return Err(format!("`{}` takes `{}` by value (the check would have to move or clone it)", d.name, p.name));
+                    }
+                    match self.lower(e)? {
+                        V::Place { tok, ty, .. } if compatible(t, &ty) => {
+                            lets.push(quote! { let #x = &(#tok); });
+                            call_args.push(quote! { #x });
+                            pre_args.push(quote! { #x });
+                        }
+                        _ => return Err(format!("argument for `{}` is not a `{}`", p.name, crate::types::rust_type(t))),
+                    }
+                }
+            }
+        }
+        // the callee's own precondition, through its own `_pre` (which must exist)
+        let guard = if d.requires.is_empty() {
+            quote! {}
+        } else {
+            let mut sub = Lw::new(self.prog, d.file, d);
+            sub.stack = self.stack.clone();
+            for q in &d.requires {
+                sub.boolean(q).map_err(|m| format!("`{}` has no `_pre`: {m}", d.name))?;
+            }
+            let pn = format_ident!("{}_pre", d.name);
+            quote! { if !#pn(#(#pre_args),*) { return ::core::option::Option::None; } }
+        };
+        let id = Ident::new(&d.name, Span::call_site());
+        let ret = match &d.ret {
+            Some((_, t)) => t.clone(),
+            None => return Err(format!("`{}` returns nothing", d.name)),
+        };
+        let x = self.fresh("r");
+        let pre = quote! { #(#lets)* #guard let #x = #id(#(#call_args),*); };
+        Ok(match ret {
+            RType::Bool => V::Bool(quote! { { #pre #x } }),
+            RType::Int { .. } => {
+                let c = place_int(&quote! { #x }, &ret, 0).unwrap();
+                V::Int(quote! { { #pre #c } })
+            }
+            t => return Err(format!("`{}` returns a `{}` (only integers and `bool` are used from a call)", d.name, crate::types::rust_type(&t))),
+        })
+    }
+}
+
+/// Can a place of type `have` stand for a parameter of type `want`
+/// (references and sequence kinds aside)?
+fn compatible(want: &RType, have: &RType) -> bool {
+    match (want, have) {
+        (RType::Seq(a, _), RType::Seq(b, _)) => a == b,
+        _ => want == have,
+    }
+}
+
+trait CallsVar {
+    fn calls_var(&self, v: &str) -> bool;
+}
+impl CallsVar for Expr {
+    fn calls_var(&self, v: &str) -> bool {
+        self.any(&|e: &Expr| matches!(&e.kind, ExprKind::Var(x) if x == v))
+    }
+}
+
+/// The value of a constant integer term (literals, the file's scalar
+/// constants, arithmetic, `.pow`, `.min`, `.max`, `.abs`): `Some(Some(v))`,
+/// `Some(None)` when it overflows `i128` (or divides by zero), `None` when
+/// the term is not constant.
+fn const_int(e: &Expr, prog: &Program, depth: usize) -> Option<Option<i128>> {
+    use ExprKind as K;
+    if depth > 64 {
+        return None;
+    }
+    let rec = |x: &Expr| const_int(x, prog, depth + 1);
+    let two = |a: &Expr, b: &Expr, f: &dyn Fn(i128, i128) -> Option<i128>| -> Option<Option<i128>> {
+        let x = rec(a)?;
+        let y = rec(b)?;
+        Some(match (x, y) {
+            (Some(x), Some(y)) => f(x, y),
+            _ => None,
+        })
+    };
+    match &e.kind {
+        K::Int(s) => Some(s.parse::<i128>().ok()),
+        K::Var(v) if v.chars().next().is_some_and(|c| c.is_uppercase()) => {
+            let c = prog.types.consts.get(v)?;
+            match c.ty {
+                RType::Int { .. } | RType::MathInt => rec(&c.value),
+                _ => None,
+            }
+        }
+        K::Neg(x) => Some(rec(x)?.and_then(|v| v.checked_neg())),
+        K::Cast(x, RType::Int { .. }) => rec(x),
+        K::Bin(op, a, b) => match op {
+            BinOp::Add => two(a, b, &|x, y| x.checked_add(y)),
+            BinOp::Sub => two(a, b, &|x, y| x.checked_sub(y)),
+            BinOp::Mul => two(a, b, &|x, y| x.checked_mul(y)),
+            BinOp::Div => two(a, b, &|x, y| x.checked_div_euclid(y)),
+            BinOp::Rem => two(a, b, &|x, y| x.checked_rem_euclid(y)),
+            _ => None,
+        },
+        K::Method(m) => match &**m {
+            Method::Pow(a, n) => two(a, n, &|x, k| u32::try_from(k).ok().and_then(|k| x.checked_pow(k))),
+            Method::Min(a, b) => two(a, b, &|x, y| Some(x.min(y))),
+            Method::Max(a, b) => two(a, b, &|x, y| Some(x.max(y))),
+            Method::Abs(a) => Some(rec(a)?.and_then(|v| v.checked_abs())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prog(src: &str) -> Program {
+        crate::parse_program(src).unwrap_or_else(|e| panic!("{}", e.msg))
+    }
+    fn pre(src: &str, f: &str) -> R<String> {
+        let p = prog(src);
+        let d = p.decls.iter().find(|d| d.name == f).unwrap().clone();
+        pre_fn(&d, &p).map(|t| t.unwrap().to_string())
+    }
+
+    #[test]
+    fn arithmetic_and_chains() {
+        let s = pre("djinn! { #[requires(0 <= n <= a.len())] #[requires((n + 3) * 2 - k / 4 % 3 < 2.pow(k) && !(k == 7 || k > 60))] pub fn f(a: &[u8], n: u64, k: u32) -> r: u8 { r == 0; } }", "f").unwrap();
+        assert!(s.contains("checked_add") && s.contains("checked_div_euclid") && s.contains("checked_rem_euclid") && s.contains("checked_pow"), "{s}");
+        assert!(s.contains("fn f_pre (a : & [u8] , n : u64 , k : u32) -> bool"), "{s}");
+    }
+
+    #[test]
+    fn filtered_mapped_and_range_sums() {
+        let src = "djinn! {
+                #[requires(v.iter().filter(|x| x > 3).sum() <= 1000)]
+                #[requires(v.iter().map(|x| x * 2 + 1).sum() < 5000)]
+                #[requires((0..n).map(|i| i * i).sum() <= 100000)]
+                #[requires((0..v.len()).filter(|i| i % 2 == 0).map(|i| v[i]).sum() > 0)]
+                pub fn f(v: &[u16], n: u32) -> r: u8 { r == 0; }
+            }";
+        let s = pre(src, "f").unwrap();
+        assert_eq!(s.matches("checked_add").count() >= 4, true, "{s}");
+        assert!(s.contains("while __djinn_k") && s.contains(". get ("), "{s}");
+    }
+
+    #[test]
+    fn huge_constant_is_rejected() {
+        let e = pre("djinn! { #[requires(n < 2.pow(17179869184))] pub fn f(n: u64) -> r: u8 { r == 0; } }", "f").unwrap_err();
+        assert!(e.contains("i128"), "{e}");
+        // a constant that fits is folded
+        let s = pre("const MAXL: usize = 1048576; djinn! { #[requires(n < 2.pow(64) - 1 && n <= 4096 * 8 + MAXL - MAXL)] pub fn f(n: u64) -> r: u8 { r == 0; } }", "f").unwrap();
+        assert!(s.contains("18446744073709551615i128") && s.contains("32768i128"), "{s}");
+    }
+
+    #[test]
+    fn len_of_struct_fields_and_slices_of_structs() {
+        let src = "pub struct Int { pub neg: bool, pub mag: Vec<u64> }
+            pub struct Blk { pub len: u32, pub data: Vec<u8> }
+            const MAXLIMBS: usize = 268435456;
+            djinn! {
+                #[requires(a.mag.len() + b.mag.len() <= MAXLIMBS && !a.neg)]
+                pub fn mul(a: &Int, b: &Int) -> r: u8 { r == 0; }
+                #[requires(0 < bs.len() && bs[0].data.len() >= bs[bs.len() - 1].len)]
+                #[requires(bs.iter().all(|b| b.data.len() <= 65536))]
+                pub fn blocks(bs: &[Blk], out: &mut Vec<u8>) { out.len() == 0; }
+            }";
+        let s = pre(src, "mul").unwrap();
+        assert!(s.contains("(a) . mag") && s.contains("268435456i128") && s.contains(". neg"), "{s}");
+        let s = pre(src, "blocks").unwrap();
+        assert!(s.contains("out : & Vec < u8 >"), "&mut becomes &: {s}");
+        assert!(s.contains(". get (") && s.contains(". data") && s.contains("for __djinn_e"), "{s}");
+    }
+
+    #[test]
+    fn relation_calls() {
+        let src = "djinn! {
+                pub rel wbits_ok(w: i32) -> b: bool { b == ((8 <= w && w <= 15) || (-15 <= w && w <= -8) || (24 <= w && w <= 31)); }
+                pub rel room(n: int) -> m: int { if n < 16 { m == 16; } else { m == n + n / 1000 + 64; } }
+                pub rel sorted(s: &[u32]) { for i in 1..s.len() { s[i - 1] <= s[i]; } }
+                #[requires(wbits_ok(w) && out.len() >= room(src.len()) && sorted(tab))]
+                pub fn deflate(src: &[u8], out: &mut [u8], w: i32, tab: &[u32]) -> r: usize { r <= out.len(); }
+            }";
+        let s = pre(src, "deflate").unwrap();
+        assert!(s.contains("let __djinn_w") && s.contains("let __djinn_n") && s.contains("while"), "{s}");
+    }
+
+    #[test]
+    fn fn_calls_check_the_callees_pre() {
+        let src = "djinn! {
+                #[requires(n <= 1000000)]
+                pub fn bound(n: u64) -> r: u64 { r == n + n / 8 + 64; }
+                #[requires(dst.len() >= bound(src.len()))]
+                pub fn compress(src: &[u8], dst: &mut [u8]) -> r: usize { r <= dst.len(); }
+            }";
+        let s = pre(src, "compress").unwrap();
+        assert!(s.contains("bound_pre (") && s.contains("bound ("), "{s}");
+    }
+
+    #[test]
+    fn unlowerable() {
+        // an existential in a relation's body
+        let src = "djinn! {
+                pub rel has_zero(s: &[u8]) { some i: int { 0 <= i < s.len(); s[i] == 0; } }
+                #[requires(has_zero(s))]
+                pub fn f(s: &[u8]) -> r: u8 { r == 0; }
+            }";
+        let e = pre(src, "f").unwrap_err();
+        assert!(e.contains("some"), "{e}");
+        // a recursive relation
+        let src = "djinn! {
+                #[requires(0 <= n <= a.len())]
+                #[decreases(n)]
+                pub rel val(a: &[u64], n: int) -> v: int { if n == 0 { v == 0; } else { v == val(a, n - 1) + a[n - 1] * 2.pow(64 * (n - 1)); } }
+                pub rel nat(a: &[u64]) -> v: int { v == val(a, a.len()); }
+                #[requires(nat(b) > 0)]
+                pub fn divmod(a: &[u64], b: &[u64]) -> r: u8 { r == 0; }
+            }";
+        let e = pre(src, "divmod").unwrap_err();
+        assert!(e.contains("recursive"), "{e}");
+        // `in range(f)`
+        let src = "djinn! {
+                pub fn sq(x: u32) -> r: u64 { r == x * x; }
+                #[requires(y in range(sq))]
+                pub fn root(y: u64) -> r: u32 { r * r == y; }
+            }";
+        assert!(pre(src, "root").unwrap_err().contains("range"));
+    }
+
+    #[test]
+    fn no_requires_is_true_and_coverage_counts_each() {
+        let src = "djinn! {
+                pub fn id(x: u8) -> r: u8 { r == x; }
+                #[requires(x > 0)]
+                #[requires(x in range(id))]
+                pub fn g(x: u8) -> r: u8 { r == x; }
+            }";
+        let s = pre(src, "id").unwrap();
+        assert!(s.contains("Some (true)"), "{s}");
+        let p = prog(src);
+        let g = p.decls.iter().find(|d| d.name == "g").unwrap();
+        let c = requires_coverage(g, &p);
+        assert!(c[0].is_ok() && c[1].is_err());
+    }
+
+    #[test]
+    fn enums_options_and_strings() {
+        let src = "pub enum Mode { Fast, Slow }
+            pub struct Cfg { pub mode: Mode, pub dict: Option<Vec<u8>>, pub name: String }
+            djinn! {
+                #[requires(c.mode != Mode::Slow && c.dict != None && c.dict.unwrap().len() < 32768 && c.name.len() > 0 && c.name[0] == 65)]
+                #[requires(tag == \"ab\" && 'a' as u32 == 97)]
+                pub fn f(c: &Cfg, tag: &str) -> r: u8 { r == 0; }
+            }";
+        let s = pre(src, "f").unwrap();
+        assert!(s.contains("matches !") && s.contains("as_ref") && s.contains("as_bytes"), "{s}");
+    }
+
+    fn comp(src: &str, f: &str) -> R<String> {
+        let p = prog(src);
+        let d = p.decls.iter().find(|d| d.name == f).unwrap().clone();
+        companions(&d, &p, &quote! { ::djinn::PreconditionFailed }).map(|t| t.unwrap().to_string())
+    }
+
+    #[test]
+    fn checked_companion() {
+        let src = "pub struct Blk { pub data: Vec<u8> }
+            djinn! {
+                #[requires(n <= 1000)]
+                #[requires(dst.len() >= n)]
+                pub fn fill(dst: &mut [u8], n: u64, b: Blk, s: &[u8]) -> r: usize { r <= dst.len(); }
+                pub fn id(x: u8) -> r: u8 { r == x; }
+                pub fn put(out: &mut Vec<u8>) { out.len() == 0; }
+            }";
+        let s = comp(src, "fill").unwrap();
+        // same parameters and the result wrapped; `_pre` on shared reborrows, then the call
+        assert!(s.contains("fn fill_checked (dst : & mut [u8] , n : u64 , b : Blk , s : & [u8]) -> :: core :: result :: Result < usize , :: djinn :: PreconditionFailed >"), "{s}");
+        assert!(s.contains("if fill_pre (& * dst , n , & b , s)") && s.contains("Ok (fill (dst , n , b , s))"), "{s}");
+        // the slow path names the clause and its text
+        assert!(s.contains("break 'found (1u32 , \"n <= 1000\")") && s.contains("break 'found (2u32 , \"dst . len () >= n\")"), "{s}");
+        assert!(s.contains("fn fill_pre") && s.contains("# [inline]"), "{s}");
+        // no requires: always Ok; unit result
+        let s = comp(src, "id").unwrap();
+        assert!(s.contains("Ok (id (x))") && !s.contains("'found"), "{s}");
+        assert!(comp(src, "put").unwrap().contains("Result < () ,"));
+        // not executable: neither companion
+        let e = comp("djinn! { pub rel z(s: &[u8]) { some i: int { 0 <= i < s.len(); s[i] == 0; } } #[requires(z(s))] pub fn f(s: &[u8]) -> r: u8 { r == 0; } }", "f").unwrap_err();
+        assert!(e.contains("some"), "{e}");
+        // a taken name
+        let e = comp("djinn! { #[requires(x > 0)] pub fn g(x: u8) -> r: u8 { r == x; } pub fn g_checked(x: u8) -> r: u8 { r == x; } }", "g").unwrap_err();
+        assert!(e.contains("g_checked"), "{e}");
+    }
+}

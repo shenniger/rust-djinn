@@ -155,6 +155,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     let expanded_attrs = cfg::expand_cfg_attrs(&header.attrs, features)?;
     let mut requires = Vec::new();
     let mut requires_spans = Vec::new();
+    let mut requires_text = Vec::new();
     let mut ensures = Vec::new();
     let mut decreases = Vec::new();
     let mut total = false;
@@ -166,6 +167,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
             ("requires", syn::Meta::List(ml)) => {
                 requires.push(parse_expr_tokens(ml.tokens.clone())?);
                 requires_spans.push(ml.tokens.clone().into_iter().next().map(|t| t.span()).unwrap_or(attr.span()));
+                requires_text.push(ml.tokens.to_string());
             }
             ("ensures", syn::Meta::List(ml)) => ensures.push(parse_expr_tokens(ml.tokens.clone())?),
             ("decreases", syn::Meta::List(ml)) => {
@@ -226,6 +228,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         decreases,
         body,
         requires_spans,
+        requires_text,
         file: 0,
         vis_tokens: header.vis.to_token_stream(),
         params_tokens: header.params_tokens,

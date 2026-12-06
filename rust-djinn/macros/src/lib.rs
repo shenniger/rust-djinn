@@ -9,9 +9,19 @@
 //! - `fn`: a delegation stub `pub fn f(..) { crate::solution::f(..) }` — or,
 //!   while the solution has no `f` yet, a stub that panics, so that the crate
 //!   (and so Charon) builds before the implementation exists;
-//! - `rel`: nothing.
+//! - `rel`: nothing;
+//! - beside each `fn` (not translated: Charon starts from the specification's
+//!   declarations, which never reach them), its boundary companions:
+//!   `<f>_pre(..) -> bool`, its `#[requires]` as executable Rust
+//!   (`djinn_syntax::pre`), and `<f>_checked(..) -> Result<R,
+//!   djinn::PreconditionFailed>`, the checked call for unverified callers;
+//!   or, when a `requires` is not executable, neither, and a hidden
+//!   `__DJINN_NO_PRE_<f>` constant saying why (fail-closed). Both are
+//!   `#[inline]`: code is generated only where they are called. Off per crate
+//!   with `checked_calls = false` in `[package.metadata.djinn]`.
 
-use djinn_syntax::{parse_block_with_features, parse_decl_with_features, Decl, Features, Kind};
+
+use djinn_syntax::{parse_block_with_features, parse_decl_with_features, Decl, Features, Kind, Program};
 use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
 
@@ -182,13 +192,13 @@ fn expand(kind: Kind, input: TokenStream) -> TokenStream {
 /// Calls to names the specification does not declare are the commonest way
 /// to reach for ordinary Rust inside a constraint: report them at the call,
 /// at `cargo build`, with the whole file's declarations as the reference.
-fn check_calls(decls: &[Decl], project: Option<&gate::Project>) -> Option<djinn_syntax::Error> {
+fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::Error> {
     let mut names: Vec<String> = decls.iter().map(|d| d.name.clone()).collect();
     // the whole specification: its other blocks and files and its ambient
     // functions; without it
     // (no project metadata) only the block's own declarations are known, and
     // a call to anything else is left to the driver to judge
-    let reasons: std::collections::HashMap<String, String> = match project.and_then(|p| p.texts().and_then(|t| djinn_syntax::parse_sources_with_features(&t, &p.features).ok())) {
+    let reasons: std::collections::HashMap<String, String> = match whole {
         Some(prog) => {
             names.extend(prog.decls.iter().map(|d| d.name.clone()));
             names.extend(prog.types.ambient.keys().cloned());
@@ -240,7 +250,10 @@ fn check_calls(decls: &[Decl], project: Option<&gate::Project>) -> Option<djinn_
 }
 
 fn expand_all_with(decls: &[Decl], project: Option<&gate::Project>) -> proc_macro2::TokenStream {
-    if let Some(e) = check_calls(decls, project) {
+    // the whole specification (every block and file, under the active features), parsed once per block
+    let texts = project.and_then(|p| p.texts());
+    let whole: Option<Program> = project.zip(texts.as_ref()).and_then(|(p, t)| djinn_syntax::parse_sources_with_features(t, &p.features).ok());
+    if let Some(e) = check_calls(decls, whole.as_ref()) {
         let msg = e.msg;
         return quote_spanned! { e.span => compile_error!(#msg); };
     }
@@ -251,8 +264,116 @@ fn expand_all_with(decls: &[Decl], project: Option<&gate::Project>) -> proc_macr
     for d in decls {
         out.extend(stub(d, &implemented));
     }
+    if emit_companions(project) {
+        out.extend(companions(decls, whole, texts.as_deref().unwrap_or(&[]), project));
+    }
     out
 }
+
+/// The boundary companions (`<f>_pre`, `<f>_checked`; see
+/// `djinn_syntax::pre::companions`) are emitted unless the crate's metadata
+/// says `checked_calls = false`. Also in Charon's expansion: glue compiled in
+/// the same crate calls them, and Charon builds the whole crate. They are not
+/// translated: `cargo djinn verify` starts Charon from the specification's
+/// declarations (`--start-from`), and nothing there reaches a companion (a
+/// companion calls its `fn`, never the reverse), so the translated program,
+/// every Lean/Verus file and every obligation are the same with and without
+/// them.
+fn emit_companions(project: Option<&gate::Project>) -> bool {
+    project.is_none_or(|p| p.checked_calls)
+}
+
+/// Top-level item names of the specification files (functions, constants,
+/// imports, ..): a companion is not emitted over one of them.
+fn item_names(texts: &[String]) -> std::collections::HashSet<String> {
+    fn use_names(t: &syn::UseTree, out: &mut std::collections::HashSet<String>) {
+        match t {
+            syn::UseTree::Path(p) => use_names(&p.tree, out),
+            syn::UseTree::Name(n) => {
+                out.insert(n.ident.to_string());
+            }
+            syn::UseTree::Rename(r) => {
+                out.insert(r.rename.to_string());
+            }
+            syn::UseTree::Glob(_) => {}
+            syn::UseTree::Group(g) => g.items.iter().for_each(|i| use_names(i, out)),
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    for t in texts {
+        let Ok(f) = syn::parse_file(t) else { continue };
+        for it in &f.items {
+            let id = match it {
+                syn::Item::Fn(x) => Some(&x.sig.ident),
+                syn::Item::Const(x) => Some(&x.ident),
+                syn::Item::Static(x) => Some(&x.ident),
+                syn::Item::Struct(x) => Some(&x.ident),
+                syn::Item::Enum(x) => Some(&x.ident),
+                syn::Item::Union(x) => Some(&x.ident),
+                syn::Item::Type(x) => Some(&x.ident),
+                syn::Item::Mod(x) => Some(&x.ident),
+                syn::Item::Trait(x) => Some(&x.ident),
+                syn::Item::Use(u) => {
+                    use_names(&u.tree, &mut out);
+                    None
+                }
+                _ => None,
+            };
+            if let Some(i) = id {
+                out.insert(i.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// For each `fn` of the block: its `_pre` and `_checked` functions, or, when
+/// a `requires` is not executable (or a name is taken), a hidden
+/// `__DJINN_NO_PRE_<f>: &str` constant with the reason (and neither
+/// companion, so that a caller fails to build: fail-closed). A crate that
+/// reaches the macros as `djinn = { package = "djinn-macros" }` has no
+/// `djinn::PreconditionFailed`: it gets `_pre` only.
+fn companions(decls: &[Decl], whole: Option<Program>, texts: &[String], project: Option<&gate::Project>) -> proc_macro2::TokenStream {
+    // the whole specification (relations, types, constants of every block
+    // and file); without project metadata only this block's declarations
+    let mut prog = whole.unwrap_or_default();
+    // a block outside the specification files (a test, an example): its own declarations
+    for d in decls {
+        if !prog.decls.iter().any(|x| x.name == d.name) {
+            prog.decls.push(d.clone());
+        }
+    }
+    let items = item_names(texts);
+    let checked = !project.is_some_and(|p| p.djinn_is_macros);
+    let err = quote! { ::djinn::PreconditionFailed };
+    let mut out = proc_macro2::TokenStream::new();
+    for d in decls.iter().filter(|d| d.kind == Kind::Func) {
+        let full = prog.decls.iter().find(|x| x.name == d.name).unwrap_or(d);
+        let clash = [format!("{}_pre", d.name), format!("{}_checked", d.name)].into_iter().find(|n| items.contains(n));
+        let r = match clash {
+            Some(n) => Err(format!("`{n}` is already an item of the specification's files")),
+            None if checked => djinn_syntax::pre::companions(full, &prog, &err),
+            None => djinn_syntax::pre::pre_fn(full, &prog),
+        };
+        match r {
+            Ok(Some(t)) => out.extend(t),
+            Ok(None) => {}
+            Err(why) => {
+                let vis = &d.vis_tokens;
+                let c = proc_macro2::Ident::new(&format!("__DJINN_NO_PRE_{}", d.name), d.name_span);
+                let msg = format!("`{}` has no `{}_pre` / `{}_checked`: {why}", d.name, d.name, d.name);
+                out.extend(quote! {
+                    #[doc = #msg]
+                    #[doc(hidden)]
+                    #[allow(dead_code, non_upper_case_globals)]
+                    #vis const #c: &str = #msg;
+                });
+            }
+        }
+    }
+    out
+}
+
 
 /// What a declaration expands to. A relation is never executable: nothing.
 /// A func becomes a delegation stub; the solution module must provide a
@@ -291,5 +412,47 @@ fn stub(decl: &Decl, implemented: &Option<Vec<String>>) -> proc_macro2::TokenStr
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The companions are emitted in Charon's expansion too (glue in the same crate calls
+    /// them); the stub itself is the same either way.
+    #[test]
+    fn companions_beside_the_stub() {
+        let decls = djinn_syntax::parse_block(quote! {
+            #[requires(n < 10)]
+            pub fn f(n: u8, out: &mut Vec<u8>) -> r: u8 { r == n; }
+            pub rel g(n: u8) { n > 0; }
+        })
+        .unwrap();
+        let normal = expand_all_with(&decls, gate::project().as_ref()).to_string();
+        assert!(normal.contains("fn f_pre") && normal.contains("fn f_checked") && normal.contains(":: djinn :: PreconditionFailed"), "{normal}");
+        assert!(!normal.contains("g_checked"), "relations have none");
+        std::env::set_var("CHARON_DJINN_TEST", "1");
+        let charon = expand_all_with(&decls, gate::project().as_ref()).to_string();
+        std::env::remove_var("CHARON_DJINN_TEST");
+        assert!(charon.contains("fn f_checked"), "{charon}");
+        let implemented = gate::project().map(|p| djinn_syntax::project::solution_fns_in(&p.solution));
+        let stub_text = stub(&decls[0], &implemented).to_string();
+        assert!(normal.contains(&stub_text) && charon.contains(&stub_text));
+    }
+
+    #[test]
+    fn clashing_items_and_unexecutable_requires_get_the_reason_only() {
+        let decls = djinn_syntax::parse_block(quote! {
+            pub rel has_zero(s: &[u8]) { some i: int { 0 <= i < s.len(); s[i] == 0; } }
+            #[requires(has_zero(s))]
+            pub fn z(s: &[u8]) -> r: u8 { r == 0; }
+            #[requires(n > 0)]
+            pub fn h(n: u8) -> r: u8 { r == n; }
+        })
+        .unwrap();
+        let out = companions(&decls, None, &["pub fn h_checked() {}".to_string()], None).to_string();
+        assert!(out.contains("__DJINN_NO_PRE_z") && !out.contains("fn z_checked"), "{out}");
+        assert!(out.contains("__DJINN_NO_PRE_h") && out.contains("already an item"), "{out}");
     }
 }

@@ -144,6 +144,9 @@ pub struct Decl {
     pub body: Vec<Stmt>,
     /// Source positions of the `requires` attributes (parallel to `requires`).
     pub requires_spans: Vec<Span>,
+    /// The `requires` attributes' tokens as text (parallel to `requires`), for
+    /// the messages of the generated `<f>_checked` (`pre::companions`).
+    pub requires_text: Vec<String>,
     /// Index of the specification file the declaration comes from (see
     /// `parse_sources`; 0 for a single file).
     pub file: usize,

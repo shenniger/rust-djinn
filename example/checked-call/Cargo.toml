@@ -1,0 +1,18 @@
+[package]
+name = "checked-call"
+version = "0.1.0"
+edition = "2021"
+description = "Checked calls at the glue boundary: a verified fn's #[requires] checked before unverified glue calls it"
+
+[dependencies]
+djinn = { path = "../../rust-djinn" }
+
+[package.metadata.charon]
+preset = "aeneas"
+
+[package.metadata.djinn]
+spec = "src/spec.rs"
+namespace = "CheckedCall"
+aeneas_lean = "../../../../tools/aeneas/backends/lean"
+charon = "../../tools/aeneas/charon/bin/charon"
+aeneas = "../../tools/aeneas/bin/aeneas"
