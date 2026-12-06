@@ -449,7 +449,9 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     if decl.is_recursive() && decl.decreases.is_empty() {
         return Err(Error::new(name_span, format!("`{}` is recursive: give a measure that decreases at every recursive call with `#[decreases(..)]` (mathematical integers, lexicographic)", decl.name)));
     }
-    if !decl.is_recursive() && !decl.decreases.is_empty() {
+    // a recursive call may hide in a macro call's expansion (`conde!`, say):
+    // then the expanded text, which `cargo djinn` reads, settles it
+    if !decl.is_recursive() && !decl.decreases.is_empty() && decl.calls.is_empty() {
         return Err(Error::new(name_span, "`#[decreases(..)]` is only meaningful on a recursive declaration"));
     }
     crate::check::check_scope(&decl)?;
