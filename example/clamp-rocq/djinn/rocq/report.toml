@@ -1,0 +1,72 @@
+# Written by `cargo djinn` after every verify. Per declaration: its tokens as
+# verified, what it uses, and the status of each obligation. The `djinn!`
+# macro refuses to compile a `fn` that is not `ok` here or whose tokens (or a
+# used declaration's) differ from this file, and the whole crate when the
+# solution or proof files differ from `run.evidence` (edit them, verify again).
+# Commit it with solution/ and proofs/.
+
+[run]
+time = "2026-12-06 22:01:22 UTC"
+unix_time = 1796594482
+duration_secs = 41
+pass = true
+stage = "done"
+errors = []
+evidence = """
+fnv1a64v2:c54734fad535a2f8:3
+02aafeb6c010ab8c djinn/rocq/proofs/Proofs.v
+1f78c3c3fb57e05c djinn/rocq/proofs/Proofs/Count.v
+ddf7e81c3dc72006 djinn/rocq/solution/mod.rs"""
+backend = "rocq"
+
+[[decl]]
+name = "clamp"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ requires ( lo < = hi ) ] pub fn clamp ( x : i32 , lo : i32 , hi : i32 ) - > r : i32 { lo < = r < = hi ; x < lo = > r = = lo ; x > hi = > r = = hi ; lo < = x < = hi = > r = = x ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+
+[[decl]]
+name = "count_negative"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "pub fn count_negative ( v : & [ i32 ] ) - > r : usize { r = = v . iter () . filter ( | y | y < 0 ) . count () ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+
+[[decl]]
+name = "min"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "pub fn min ( a : i32 , b : i32 ) - > r : i32 { r < = a ; r < = b ; r = = a | | r = = b ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+
+[[decl]]
+name = "max"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "pub fn max ( a : i32 , b : i32 ) - > r : i32 { r > = a ; r > = b ; r = = a | | r = = b ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"

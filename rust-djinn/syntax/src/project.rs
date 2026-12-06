@@ -443,13 +443,21 @@ pub enum Backend {
     Lean,
     /// Verus, verifying the Rust itself: the proof project is `<work_dir>/verus`.
     Verus,
+    /// Rocq over the Aeneas model of the Rust (Charon, Aeneas `-backend coq`):
+    /// everything under `<work_dir>/rocq`, the Rocq project in `rocq/proofs`.
+    Rocq,
 }
+
+/// The Rocq files `cargo djinn` regenerates in the Rocq project (with the
+/// Aeneas model, `<Code>_Types.v`, `<Code>_Funs.v`, `<Code>_FunsExternal.v`).
+pub const GENERATED_ROCQ: &[&str] = &["Primitives.v", "Vocab.v", "Spec.v", "Statements.v", "Obligations.v", "Audit.v", "_RocqProject"];
 
 impl Backend {
     pub fn parse(s: &str) -> Option<Backend> {
         match s.trim().to_lowercase().as_str() {
             "lean" | "aeneas" | "lean4" => Some(Backend::Lean),
             "verus" => Some(Backend::Verus),
+            "rocq" | "coq" => Some(Backend::Rocq),
             _ => None,
         }
     }
@@ -457,6 +465,7 @@ impl Backend {
         match self {
             Backend::Lean => "lean",
             Backend::Verus => "verus",
+            Backend::Rocq => "rocq",
         }
     }
     /// The proof project's directory under the work directory.
@@ -464,23 +473,32 @@ impl Backend {
         match self {
             Backend::Lean => "proofs",
             Backend::Verus => "verus",
+            Backend::Rocq => "rocq",
         }
     }
     /// The implementer's Rust: `<work>/solution` for Lean, `<verus_dir>/solution`
-    /// for Verus, so that one crate can hold an implementation for each backend.
+    /// for Verus, `<work>/rocq/solution` for Rocq, so that one crate can hold an
+    /// implementation for each backend.
     pub fn solution_dir(self, work: &Path, verus_dir: &Path) -> PathBuf {
         match self {
             Backend::Lean => work.join("solution"),
             Backend::Verus => verus_dir.join("solution"),
+            Backend::Rocq => work.join("rocq").join("solution"),
         }
     }
     /// The verifier's report, next to the solution it certifies:
-    /// `<work>/report.toml` for Lean, `<verus_dir>/report.toml` for Verus.
+    /// `<work>/report.toml` for Lean, `<verus_dir>/report.toml` for Verus,
+    /// `<work>/rocq/report.toml` for Rocq.
     pub fn report_path(self, work: &Path, verus_dir: &Path) -> PathBuf {
         match self {
             Backend::Lean => work.join("report.toml"),
             Backend::Verus => verus_dir.join("report.toml"),
+            Backend::Rocq => work.join("rocq").join("report.toml"),
         }
+    }
+    /// The Rocq project: `<work>/rocq/proofs`.
+    pub fn rocq_proofs(work: &Path) -> PathBuf {
+        work.join("rocq").join("proofs")
     }
     /// The backend when no `--backend` is given: `DJINN_BACKEND`, else the
     /// metadata's `backend`, else the one whose report exists (Lean's first),
@@ -488,9 +506,10 @@ impl Backend {
     /// resolve it alike, so a crate compiles the solution its command meant.
     pub fn resolve(env: Option<&str>, meta: Option<&str>, work: &Path, verus_dir: &Path) -> Result<Backend, String> {
         match env.filter(|s| !s.trim().is_empty()).or(meta) {
-            Some(n) => Backend::parse(n).ok_or_else(|| format!("unknown backend `{n}`: use `lean` or `verus`")),
+            Some(n) => Backend::parse(n).ok_or_else(|| format!("unknown backend `{n}`: use `lean`, `verus` or `rocq`")),
             None if Backend::Lean.report_path(work, verus_dir).exists() => Ok(Backend::Lean),
             None if Backend::Verus.report_path(work, verus_dir).exists() => Ok(Backend::Verus),
+            None if Backend::Rocq.report_path(work, verus_dir).exists() => Ok(Backend::Rocq),
             None => Ok(Backend::Lean),
         }
     }
@@ -523,6 +542,13 @@ impl Backend {
                 // (`Backend::solution_dir`, `report_path`): the report is
                 // written by verify, the solution is walked on its own
                 p == proofs.join("target") || p == proofs.join(".verus-log") || p == proofs.join("report.toml") || p == proofs.join("solution") || p == proofs.join("implement-runs.tsv") || p == proofs.join("optimize-runs.tsv") || (p.starts_with(&src) && p != src && p != src.join("proofs.rs") && !p.starts_with(src.join("proofs")))
+            }
+            Backend::Rocq => {
+                // the implementer's `Proofs.v` and `Proofs/` count, but not
+                // what Rocq builds from them; everything else at the top is
+                // regenerated (the trusted files, the Aeneas model)
+                let built = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| [".vo", ".vok", ".vos", ".glob", ".aux"].iter().any(|x| n.ends_with(x)));
+                built || (p.parent() == Some(proofs) && p != proofs.join("Proofs.v") && p != proofs.join("Proofs"))
             }
         }
     }

@@ -38,11 +38,13 @@ Specifications are `djinn! { … }` blocks in normal Rust crates; you can mix
 them freely with Rust functions. The generated implementations are plain Rust,
 compiled by `rustc`; the proofs are Lean 4 over the [Aeneas](https://github.com/AeneasVerif/aeneas)
 model of that Rust — or, with `cargo djinn --backend verus`, [Verus](https://github.com/verus-lang/verus)
-annotations and proofs on the Rust itself.
+annotations and proofs on the Rust itself, or, with `--backend rocq`
+(experimental), [Rocq](https://rocq-prover.org) proofs over the Aeneas model.
 
 - **Install:** [docs/INSTALL.md](docs/INSTALL.md)
 - **First steps:** [docs/FIRST_STEPS.md](docs/FIRST_STEPS.md)
 - **The Verus backend:** [docs/VERUS.md](docs/VERUS.md)
+- **The Rocq backend (experimental):** [docs/ROCQ.md](docs/ROCQ.md)
 - **`no_std` crates:** [docs/NO_STD.md](docs/NO_STD.md)
 - **Checked calls at the glue boundary:** [docs/CHECKED_CALLS.md](docs/CHECKED_CALLS.md)
 - **The kernel audit:** [docs/KERNEL_AUDIT.md](docs/KERNEL_AUDIT.md)
@@ -160,7 +162,9 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
    generates the obligations. With `--backend verus` it lowers the
    specification to Verus `spec fn`s instead and generates a verification
    crate in which the obligations are pinned contracts and Verus verifies the
-   implementation directly ([docs/VERUS.md](docs/VERUS.md)).
+   implementation directly ([docs/VERUS.md](docs/VERUS.md)). With `--backend
+   rocq` it lowers the specification to Rocq and runs Aeneas with
+   `-backend coq` ([docs/ROCQ.md](docs/ROCQ.md)).
 3. `cargo djinn implement` runs an agent in a jail with `cargo djinn verify`
    as a tool: Claude models through Claude Code, or GPT models through Codex,
    billed to whichever subscription you already have. It writes
@@ -169,7 +173,10 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
    obligation checks.
 4. `cargo djinn verify` has Lean (or Verus) check every obligation. With Lean it
    also audits the axioms the proofs rest on: Lean's own three and
-   `Djinn.Vocab.platform_64`, the assumption that the target is 64-bit.
+   `Djinn.Vocab.platform_64`, the assumption that the target is 64-bit. With
+   Rocq it checks each proof against its generated statement in the kernel,
+   then runs `Print Assumptions` and `rocqchk`. The Rocq backend has no agent
+   yet: you write its proofs yourself.
 5. `cargo djinn bench` and `cargo djinn optimize` time a workload and
    hill-climb on it under the verifier.
 6. `rust-djinn-lsp` shows the proof status after every function in VS Code and
@@ -181,16 +188,17 @@ with Rust.
 ## This Repository
 
 ```
-docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
+docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md, ROCQ.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
 rust-djinn/        the tools (Cargo workspace)
-  syntax/            parser, checks, lowering to Lean and to Verus, emitters
+  syntax/            parser, checks, lowering to Lean, Verus and Rocq, emitters
   macros/            the `djinn! { … }` macro
   cargo-djinn/       translate | verify | implement | status | smoke-test | bench | optimize
   lsp/               rust-djinn-lsp
 editors/           VS Code extension, Neovim config, a scripted LSP client
 example/           sort, clamp, sudoku, lz77 (from the paper), gzip, calib, choice, strmap,
                    checked-call (preconditions checked at the glue boundary),
-                   broken (what smoke-test catches), clamp-verus (clamp, verified with the Verus backend)
+                   broken (what smoke-test catches), clamp-verus (clamp, verified with the Verus backend),
+                   clamp-rocq (clamp, verified with the Rocq backend)
 ```
 
 ## Status and limits
@@ -206,6 +214,10 @@ are mostly vibe-coded and thus untrustworthy. The Verus backend relies on
 Verus's `vstd` instead (strings as UTF-8 bytes, `HashMap`s with integer or
 `bool` keys, bit-level methods through definitions in its vocabulary, ambient
 functions translated and checked by Verus; see [docs/VERUS.md](docs/VERUS.md)).
+The Rocq backend covers a smaller subset: no strings, `char`s, `HashMap`s or
+recursive specifications yet. It ships its own fork of Aeneas's Rocq library,
+in which the upstream axioms are replaced by definitions (see
+[docs/ROCQ.md](docs/ROCQ.md)).
 
 Because rust-djinn cannot specify performance, it is prone to side-channel
 attacks. It is thus (conceptually) not suitable for cryptography.

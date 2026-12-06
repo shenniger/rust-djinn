@@ -1,4 +1,4 @@
-//! The Djinn driver (Lean/Aeneas and Verus backends) as a library: used by the `cargo-djinn` binary
+//! The Djinn driver (Lean/Aeneas, Verus and Rocq/Aeneas backends) as a library: used by the `cargo-djinn` binary
 //! and by `rust-djinn-lsp`.
 
 pub mod agent;
@@ -6,6 +6,7 @@ pub mod bench;
 pub mod config;
 pub mod expand;
 pub mod guide;
+pub mod guide_rocq;
 pub mod guide_verus;
 pub mod jail;
 pub mod mcp;
@@ -17,4 +18,5 @@ pub mod smoke;
 pub mod status;
 pub mod toolbox;
 pub mod verify;
+pub mod verify_rocq;
 pub mod verify_verus;

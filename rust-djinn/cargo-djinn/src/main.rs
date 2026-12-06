@@ -1,4 +1,4 @@
-//! `cargo djinn` — the Djinn driver (Lean/Aeneas or Verus, `--backend`).
+//! `cargo djinn` — the Djinn driver (Lean/Aeneas, Verus or Rocq/Aeneas, `--backend`).
 //!
 //! expand               read the specification from the crate's expansion (djinn-expand) and say what macros add
 //! translate            emit the trusted Lean files and the harness guide
@@ -21,8 +21,9 @@ const SPEC_ONLY: u8 = 3;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cargo djinn <command> [--manifest-path Cargo.toml] [--backend lean|verus] [--no-default-features] [--features LIST]
-  --backend lean|verus                         the verifier: Lean over the Aeneas model (default), or Verus;
+        "usage: cargo djinn <command> [--manifest-path Cargo.toml] [--backend lean|verus|rocq] [--no-default-features] [--features LIST]
+  --backend lean|verus|rocq                    the verifier: Lean over the Aeneas model (default), Verus, or
+                                               Rocq over the Aeneas model (docs/ROCQ.md);
                                                also DJINN_BACKEND, [package.metadata.djinn] backend, else
                                                the backend of the last report
   --no-default-features / --features LIST      verify/implement a specific Cargo feature profile (non-default
@@ -136,7 +137,7 @@ fn main() -> ExitCode {
                 backend = match Backend::parse(&v) {
                     Some(b) => Some(b),
                     None => {
-                        eprintln!("--backend expects `lean` or `verus`");
+                        eprintln!("--backend expects `lean`, `verus` or `rocq`");
                         return ExitCode::from(2);
                     }
                 }
@@ -246,6 +247,12 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    // the agent harness (jails, implement, optimize, its MCP server) knows the
+    // Lean and Verus projects only so far
+    if cfg.is_rocq() && matches!(cmd.as_deref(), Some("implement" | "optimize" | "supervise" | "mcp" | "smoke-test")) {
+        eprintln!("error: `cargo djinn {}` is not available for the Rocq backend yet: write the solution under {} and the proofs in {}, and run `cargo djinn verify --backend rocq` (docs/ROCQ.md)", cmd.as_deref().unwrap_or_default(), cfg.sol_rel(), cfg.proof_main_rel());
+        return ExitCode::from(2);
     }
     let r: Result<bool, String> = match cmd.as_deref() {
         Some("translate") => verify::translate(&cfg, &mut verify::Log::new(true)).map(|_| true),

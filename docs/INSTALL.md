@@ -3,8 +3,8 @@
 Apart from Rust, you need the following four parts:
 - the Djinn tools themselves
 - the verification toolchain they call: Charon, Aeneas and Lean for the
-  default backend, or Verus for `--backend verus` (part 2b; you need only
-  the one you use)
+  default backend, Verus for `--backend verus` (part 2b), or Charon, Aeneas
+  and Rocq for `--backend rocq` (part 2c); you need only the one you use
 - a coding agent
 - the editor plugins
 
@@ -70,8 +70,10 @@ example ships verified and its verification report is in place.
 Currently, Aeneas/Lean is the default (and more mature) backend. It uses Aeneas
 to translate Rust code to a model and Lean to prove that the code satisfies your
 specification. Support for Verus (`--backend verus`, part 2b) is experimental.
-It verifies Rust directly with an SMT solver. If you're not sure which one to
-use, stick to Lean/Aeneas.
+It verifies Rust directly with an SMT solver. Support for Rocq (`--backend
+rocq`, part 2c) is experimental too: it uses Aeneas like the Lean backend, but
+has no agent, so you write the proofs yourself. If you're not sure which one
+to use, stick to Lean/Aeneas.
 
 Djinn needs tools to prove things about Rust code: Charon turns the crates
 into an intermediate form, Aeneas turns that into Lean, and Lean checks the
@@ -305,6 +307,70 @@ cargo djinn verify
 
 prints `== cargo build`, `== verus (djinn/verus src/lib.rs)`, `verus: 18
 verified, 0 errors`, `PASS`.
+
+## 2c. Rocq (for `--backend rocq`)
+
+The Rocq backend needs Charon and Aeneas, built as in part 2 (Lean and the
+Aeneas Lean library are not needed), and Rocq 9. [ROCQ.md](ROCQ.md) explains
+how the backend works.
+
+### Charon and Aeneas
+
+Follow "OCaml and opam" and "Aeneas and Charon" above. The backend was
+developed and tested against upstream Aeneas `7d2dc399` (December 2026) and
+the Charon commit in its `charon-pin`. It has not been tested with the fork's
+`16f463e6` that part 2 pins, which is 68 upstream commits older and pins a
+different Charon. The fork's fix (escaping string literals in Lean) does not
+matter here, because the Rocq backend refuses string literals. To get the
+tested commit:
+
+```sh
+# in tools/aeneas:
+git fetch https://github.com/AeneasVerif/aeneas
+git checkout 7d2dc399
+make setup-charon && make
+```
+
+This Aeneas also needs these opam packages, on top of the list above:
+
+```sh
+opam install ppx_deriving_hash re menhirLib
+```
+
+djinn ships its own copy of Aeneas's Rocq library (`Primitives.v`), so
+nothing from `aeneas/backends/coq` needs to be installed.
+
+### Rocq
+
+Install Rocq 9 (developed with 9.2), with its standard library, in an opam
+switch. You can use a separate switch from Aeneas's:
+
+```sh
+opam switch create rocq 5.4.0
+eval $(opam env --switch=rocq)
+opam install rocq-prover        # rocq, rocqchk and the Stdlib
+```
+
+Tell djinn where `rocq` is, unless it is on `PATH`: set `rocq =
+"/path/to/bin/rocq"` in `[package.metadata.djinn]`, or `DJINN_ROCQ` in the
+environment. `rocqchk` is looked up beside `rocq`. Check:
+
+```sh
+rocq --version
+rocqchk --version
+```
+
+### Checking the installation
+
+```sh
+# in the checkout:
+cd example/clamp-rocq
+DJINN_ROCQ=/path/to/bin/rocq cargo djinn verify
+```
+
+prints `== cargo build`, `== charon`, `== aeneas`, the Rocq compile steps,
+`== axiom audit`, `== rocqchk`, `audit: 12 obligation(s), every one proved` and
+`PASS` in under a minute.
 
 ## 3. An agent
 

@@ -7,3 +7,10 @@ tools
 *.swp
 corpora
 .verus-log
+# Rocq build artifacts (djinn/rocq/proofs)
+*.vo
+*.vok
+*.vos
+*.glob
+.*.aux
+.lia.cache

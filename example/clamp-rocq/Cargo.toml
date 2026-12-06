@@ -1,0 +1,16 @@
+[package]
+name = "clampdemo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+djinn = { path = "../../rust-djinn" }
+
+[package.metadata.djinn]
+backend = "rocq"
+spec = "src/spec.rs"
+namespace = "ClampDemo"
+charon = "../../tools/aeneas/charon/bin/charon"
+aeneas = "../../tools/aeneas/bin/aeneas"
+# `rocq` (and `rocqchk` beside it) from PATH, or set `rocq = "…/bin/rocq"`
+# here or DJINN_ROCQ in the environment

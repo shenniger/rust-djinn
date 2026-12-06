@@ -245,6 +245,8 @@ impl Report {
             s.push_str(&format!("PASS (specification only): every obligation so far is proved, but {} fn(s) are not implemented: {}. `cargo djinn implement` continues from here.\n", missing.len(), missing.join(", ")));
         } else if self.pass && self.backend == Backend::Verus {
             s.push_str("PASS: every obligation is proved (Verus verified the whole project with no cheating).\n");
+        } else if self.pass && self.backend == Backend::Rocq {
+            s.push_str("PASS: every obligation is proved, the Rocq kernel checked every proof against its statement, and `rocqchk` found only the allowed axioms.\n");
         } else if self.pass {
             s.push_str("PASS: every obligation is proved and the axiom audit is clean.\n");
         } else {
@@ -290,6 +292,9 @@ pub fn impl_names(cfg: &Config) -> HashMap<String, String> {
     if cfg.is_verus() {
         return crate::verify_verus::impl_names(cfg);
     }
+    if cfg.is_rocq() {
+        return crate::verify_rocq::impl_names(cfg).0;
+    }
     let mut m = impl_names_from_json(cfg);
     // without any Aeneas output there is no implementation to name: the
     // `impl_correct` obligations appear after the first verify
@@ -318,6 +323,9 @@ pub fn impl_names(cfg: &Config) -> HashMap<String, String> {
 pub fn type_names(cfg: &Config, prog: &Program) -> TypeNames {
     if cfg.is_verus() {
         return crate::verify_verus::type_names(cfg, prog);
+    }
+    if cfg.is_rocq() {
+        return crate::verify_rocq::type_names(cfg, prog);
     }
     let mut m = TypeNames::new();
     let specs = cfg.specs();
@@ -477,6 +485,9 @@ pub fn lower_spec(cfg: &Config) -> Result<Vec<Lowered>, String> {
     if cfg.is_verus() {
         return djinn_syntax::lower_verus::lower_program(&prog, &names).map_err(|e| fail_at(cfg, e));
     }
+    if cfg.is_rocq() {
+        return djinn_syntax::lower_rocq::lower_program(&prog, &names).map_err(|e| fail_at(cfg, e));
+    }
     djinn_syntax::lower_program_named(&prog, &names).map_err(|e| fail_at(cfg, e))
 }
 
@@ -589,6 +600,9 @@ pub fn needs_types(lowered: &[Lowered]) -> bool {
 pub fn decl_statuses(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, String>) -> Vec<DeclStatus> {
     if cfg.is_verus() {
         return crate::verify_verus::decl_statuses(cfg, lowered, names);
+    }
+    if cfg.is_rocq() {
+        return crate::verify_rocq::decl_statuses(cfg, lowered);
     }
     let fns = solution_fns(cfg);
     let tn = parse_spec(cfg).map(|p| type_names(cfg, &p)).unwrap_or_default();
@@ -1080,6 +1094,7 @@ pub fn proofs_started(cfg: &Config) -> bool {
     match cfg.backend {
         Backend::Lean => text.matches("theorem ").count() > text.matches(":= by\n  sorry").count(),
         Backend::Verus => text.matches("proof fn ").count() > text.matches(djinn_syntax::emit_verus::TODO).count(),
+        Backend::Rocq => text.matches("Proof.").count() > text.matches("Admitted.").count(),
     }
 }
 
@@ -1100,7 +1115,8 @@ pub(crate) fn gate_build_script(cfg: &Config, log: &mut Log) -> Result<(), Strin
     // backend itself (`DJINN_BACKEND`) picks the solution `djinn::solution!`
     // compiles.
     let mut dirs = Vec::new();
-    for b in [cfg.backend, if cfg.is_verus() { Backend::Lean } else { Backend::Verus }] {
+    let others = [Backend::Lean, Backend::Verus, Backend::Rocq].into_iter().filter(|b| *b != cfg.backend);
+    for b in std::iter::once(cfg.backend).chain(others) {
         let sol = b.solution_dir(&cfg.work_dir, &cfg.verus_dir);
         if b != cfg.backend && !sol.is_dir() {
             continue;
@@ -1108,6 +1124,7 @@ pub(crate) fn gate_build_script(cfg: &Config, log: &mut Log) -> Result<(), Strin
         let proof_dir = match b {
             Backend::Lean => cfg.lean_dir(),
             Backend::Verus => cfg.verus_src(),
+            Backend::Rocq => cfg.rocq_proofs(),
         };
         dirs.push(cfg.rel(&sol));
         dirs.push(cfg.rel(&proof_dir));
@@ -1319,6 +1336,9 @@ Declarations this crate uses:
 pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result<Vec<Lowered>, String> {
     if cfg.is_verus() {
         return crate::verify_verus::translate_opts(cfg, log, archive_rust);
+    }
+    if cfg.is_rocq() {
+        return crate::verify_rocq::translate_opts(cfg, log, archive_rust);
     }
     let prog = parse_spec(cfg)?;
     let tn = type_names(cfg, &prog);
@@ -1616,7 +1636,7 @@ pub(crate) fn no_std_check(cfg: &Config, log: &mut Log) -> Result<(), String> {
 
 /// Charon or Aeneas with a memory limit (`DJINN_TOOL_MEM_GB`, default 40; 0: none) that dies with
 /// its parent: a run that blows up fails on its own, and none outlives the verify that started it.
-fn guarded_tool(tool: &str) -> Command {
+pub(crate) fn guarded_tool(tool: &str) -> Command {
     #[cfg(not(target_os = "linux"))]
     {
         // no cgroups, no `setpriv`: the tool runs plainly, and a blow-up is
@@ -1932,6 +1952,14 @@ pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Report {
     if !had_stage_file {
         log.stage_file = Some(stage_file.clone());
     }
+    if cfg.is_rocq() {
+        let rep = crate::verify_rocq::verify(cfg, jail, log, report);
+        if !had_stage_file {
+            let _ = fs::remove_file(&stage_file);
+            log.stage_file = None;
+        }
+        return rep;
+    }
     if cfg.is_verus() {
         let rep = crate::verify_verus::verify(cfg, jail, log, report);
         if !had_stage_file {
@@ -2002,7 +2030,7 @@ pub fn verify_no_replay(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Rep
         evidence: String::new(),
         backend: cfg.backend,
     };
-    if cfg.is_verus() {
+    if cfg.is_verus() || cfg.is_rocq() {
         log.line("verify --no-replay is for the Lean backend; run ./verify");
         report.stage = "usage".into();
         return report;
@@ -2046,6 +2074,10 @@ pub fn verify_no_replay(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Rep
 /// failure (the audit would reject it). Only `verify` without `--quick` decides.
 pub fn verify_quick(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> bool {
     let start = now();
+    if cfg.is_rocq() {
+        log.line("verify --quick is for the Lean backend; with Rocq run `cargo djinn verify --backend rocq`");
+        return false;
+    }
     if cfg.is_verus() {
         log.line("verify --quick is for the Lean backend; with Verus run ./verus-check (narrowed to a module) or ./verify");
         return false;
@@ -2161,31 +2193,17 @@ fn translate_names(cfg: &Config) -> Result<Vec<String>, String> {
     Ok(lowered.iter().flat_map(|d| emit::obligations(&cx, d)).map(|o| o.name).collect())
 }
 
-/// Stages 1–4 of the gate: `cargo build`, the safe-Rust check, Charon, Aeneas
-/// (regenerating `Code/`), and the audit of `translation.json`.
-pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, String)> {
-    let stage = |s: &str, e: String| (s.to_string(), e);
-    // 1. the crate builds: signatures of spec and solution agree
-    // the verifier is the one party allowed to compile an unverified crate
+/// Charon, translating what the specification names into `llbc` (the
+/// verified program: the `fn` stubs and what they call, the ambient functions
+/// the constraints call, the specification's types).
+pub(crate) fn charon_command(cfg: &Config, prog: &Program, llbc: &Path) -> Command {
     let feat_args = cfg.cargo_feature_args();
-    run(Command::new("cargo").args(["build", "--quiet"]).args(&feat_args).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir), "cargo build", log)
-        .map_err(|e| stage("cargo build", e))?;
-    // 1a. (opt-in) a crate with a `std` feature builds without it: `no_std`
-    no_std_check(cfg, log).map_err(|e| stage("no_std", e))?;
-    // 1b. only safe Rust: the solution must be included under
-    // `#[forbid(unsafe_code)]`, and must not spell `unsafe` at all
-    check_safe(cfg).map_err(|e| stage("unsafe", e))?;
-    // 2. charon
-    // Charon's intermediate output belongs to the disposable state, not the crate root
-    let _ = fs::create_dir_all(cfg.state_dir());
-    let llbc = cfg.state_dir().join(format!("{}.llbc", cfg.crate_name));
     let mut charon = guarded_tool(&cfg.charon);
-    charon.args(["cargo", "--preset=aeneas", "--dest-file"]).arg(&llbc).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir);
+    charon.args(["cargo", "--preset=aeneas", "--dest-file"]).arg(llbc).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir);
     // the verified program is what the specification names: translation
     // starts from the `fn` stubs and follows their calls (the solution and its
     // helpers); drivers, the workload and any other module of the crate are
     // never seen
-    let prog = parse_spec(cfg).map_err(|e| stage("specification", e))?;
     let specs = cfg.specs();
     let path = |n: &str| format!("--start-from={}::{n}", cfg.rust_module("crate", module_of(&specs, &prog, n).as_deref()));
     let own = |n: &str| prog.origin.get(n) != Some(&usize::MAX);
@@ -2218,6 +2236,29 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     // and only the library target: binaries (`src/main.rs`, `src/bin/`) are
     // drivers, which Charon must not even compile
     charon.args(["--", "--lib"]).args(&feat_args);
+    charon
+}
+
+/// Stages 1–4 of the gate: `cargo build`, the safe-Rust check, Charon, Aeneas
+/// (regenerating `Code/`), and the audit of `translation.json`.
+pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, String)> {
+    let stage = |s: &str, e: String| (s.to_string(), e);
+    // 1. the crate builds: signatures of spec and solution agree
+    // the verifier is the one party allowed to compile an unverified crate
+    let feat_args = cfg.cargo_feature_args();
+    run(Command::new("cargo").args(["build", "--quiet"]).args(&feat_args).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir), "cargo build", log)
+        .map_err(|e| stage("cargo build", e))?;
+    // 1a. (opt-in) a crate with a `std` feature builds without it: `no_std`
+    no_std_check(cfg, log).map_err(|e| stage("no_std", e))?;
+    // 1b. only safe Rust: the solution must be included under
+    // `#[forbid(unsafe_code)]`, and must not spell `unsafe` at all
+    check_safe(cfg).map_err(|e| stage("unsafe", e))?;
+    // 2. charon
+    // Charon's intermediate output belongs to the disposable state, not the crate root
+    let _ = fs::create_dir_all(cfg.state_dir());
+    let llbc = cfg.state_dir().join(format!("{}.llbc", cfg.crate_name));
+    let prog = parse_spec(cfg).map_err(|e| stage("specification", e))?;
+    let mut charon = charon_command(cfg, &prog, &llbc);
     run(&mut charon, "charon", log).map_err(|e| stage("charon", e))?;
     // 2b. what Aeneas has no Lean form for (byte strings, floats), and what it
     // would print into a Lean comment (source paths, names), must not be there
@@ -2309,7 +2350,7 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
 /// or `-/` in a name or source path (printed into a Lean comment, which they
 /// would close early). String and char literals may hold anything: Aeneas
 /// escapes them, and `check_code_literals` reads them back.
-fn unprintable_literals(v: &serde_json::Value) -> Vec<String> {
+pub(crate) fn unprintable_literals(v: &serde_json::Value) -> Vec<String> {
     fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
         match v {
             serde_json::Value::Object(m) => {

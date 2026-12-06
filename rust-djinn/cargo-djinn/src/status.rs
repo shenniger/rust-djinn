@@ -715,7 +715,16 @@ pub fn views_text(cfg: &Config, report: Option<&Report>, local: Option<(&Path, &
         },
     };
     let local_fns = local.map(|(sol, _)| crate::verify::solution_fns_in(sol));
-    let local_obs = local.and_then(|(_, proofs)| if cfg.is_verus() { crate::verify_verus::local_states(cfg, proofs, 180) } else { local_states(&cfg.ns, proofs, 180) });
+    let local_obs = local.and_then(|(_, proofs)| {
+        if cfg.is_verus() {
+            crate::verify_verus::local_states(cfg, proofs, 180)
+        } else if cfg.is_rocq() {
+            // no per-obligation check short of a full `cargo djinn verify`
+            None
+        } else {
+            local_states(&cfg.ns, proofs, 180)
+        }
+    });
     decls
         .into_iter()
         .map(|d| {
@@ -743,7 +752,7 @@ pub fn views_text(cfg: &Config, report: Option<&Report>, local: Option<(&Path, &
                                 ObState::Verified
                             } else {
                                 match report.and_then(|r| r.obligations.get(o)).map(|s| s.as_str()) {
-                                    Some("sorry") | Some("error") => ObState::Drafted,
+                                    Some("sorry") | Some("admitted") | Some("error") => ObState::Drafted,
                                     Some(_) => ObState::Unknown,
                                     None => ObState::Unknown,
                                 }
@@ -817,7 +826,7 @@ pub fn status_text_opts(cfg: &Config, local: bool) -> String {
     let report = Report::load(cfg);
     s.push_str(&format!("{} ({})\n", cfg.crate_name, cfg.specs_display()));
     s.push_str(&format!("backend: {}\n", cfg.backend.name()));
-    s.push_str(&format!("legend: ✓ ok (accepted by verify)   ✓· checks locally, not yet verified   ~ drafted ({} or error)   – missing   ✓? verified before a change\n", if cfg.is_verus() { "TODO" } else { "sorry" }));
+    s.push_str(&format!("legend: ✓ ok (accepted by verify)   ✓· checks locally, not yet verified   ~ drafted ({} or error)   – missing   ✓? verified before a change\n", if cfg.is_verus() { "TODO" } else if cfg.is_rocq() { "Admitted" } else { "sorry" }));
     let here = (cfg.solution_dir(), cfg.proof_root());
     match &report {
         Some(r) => {

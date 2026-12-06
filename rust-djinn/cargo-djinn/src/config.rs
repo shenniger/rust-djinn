@@ -32,6 +32,9 @@ pub struct Config {
     pub verus_dir: PathBuf,
     /// The `verus` driver (`verus` in the metadata, `DJINN_VERUS`, or on `PATH`).
     pub verus: String,
+    /// The `rocq` driver of the Rocq backend (`rocq` in the metadata,
+    /// `DJINN_ROCQ`, or on `PATH`); `rocqchk` is looked up beside it.
+    pub rocq: String,
     /// The crate's edition (`package.edition`), which the Verus project is
     /// verified under too.
     pub edition: String,
@@ -82,6 +85,7 @@ impl Config {
         match self.backend {
             Backend::Lean => base,
             Backend::Verus => base.join("verus"),
+            Backend::Rocq => base.join("rocq"),
         }
     }
     /// Extra Cargo feature arguments (`--no-default-features`, `--features ...`)
@@ -141,12 +145,27 @@ impl Config {
     pub fn is_verus(&self) -> bool {
         self.backend == Backend::Verus
     }
+    pub fn is_rocq(&self) -> bool {
+        self.backend == Backend::Rocq
+    }
+    /// `rocqchk`, beside `rocq` when that is a path.
+    pub fn rocqchk(&self) -> String {
+        match Path::new(&self.rocq).parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(dir) => dir.join("rocqchk").to_string_lossy().into_owned(),
+            None => "rocqchk".into(),
+        }
+    }
+    /// The Rocq project: `<work_dir>/rocq/proofs`.
+    pub fn rocq_proofs(&self) -> PathBuf {
+        Backend::rocq_proofs(&self.work_dir)
+    }
     /// The proof project of the backend: the Lean project `proofs`, or the
     /// Verus project `verus_dir`.
     pub fn proof_root(&self) -> PathBuf {
         match self.backend {
             Backend::Lean => self.proofs.clone(),
             Backend::Verus => self.verus_dir.clone(),
+            Backend::Rocq => self.rocq_proofs(),
         }
     }
     pub fn proof_root_rel(&self) -> String {
@@ -158,6 +177,7 @@ impl Config {
         match self.backend {
             Backend::Lean => self.lean_dir().join("Proofs.lean"),
             Backend::Verus => self.verus_dir.join("src").join("proofs.rs"),
+            Backend::Rocq => self.rocq_proofs().join("Proofs.v"),
         }
     }
     pub fn proof_main_rel(&self) -> String {
@@ -169,6 +189,7 @@ impl Config {
         match self.backend {
             Backend::Lean => self.lean_dir().join("Proofs"),
             Backend::Verus => self.verus_dir.join("src").join("proofs"),
+            Backend::Rocq => self.rocq_proofs().join("Proofs"),
         }
     }
     pub fn proof_helpers_rel(&self) -> String {
@@ -183,6 +204,7 @@ impl Config {
         match self.backend {
             Backend::Lean => self.lean_dir().join("Obligations.lean"),
             Backend::Verus => self.verus_src().join("obligations.rs"),
+            Backend::Rocq => self.rocq_proofs().join("Obligations.v"),
         }
     }
     /// The specification files, scanned afresh on each call (a file may
@@ -315,6 +337,10 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         Some(b) => b,
         None => Backend::resolve(env("DJINN_BACKEND").as_deref(), get("backend").as_deref(), &work_dir, &verus_dir)?,
     };
+    // the Rocq project's logical path (`-R . <ns>`) must not shadow a library
+    if backend == Backend::Rocq && ["Stdlib", "Corelib", "Ltac2", "Coq", "Rocq", "Primitives", "Vocab", "Spec"].contains(&ns.as_str()) {
+        return Err(format!("namespace `{ns}` clashes with a Rocq library or one of djinn's Rocq files; set [package.metadata.djinn] namespace"));
+    }
     // every child (cargo builds of the crate, the jail's scripts, the agent's
     // own commands) compiles and checks the same backend's solution
     std::env::set_var("DJINN_BACKEND", backend.name());
@@ -363,6 +389,7 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         proofs,
         verus_dir,
         verus: abs_tool(&crate_dir, get("verus").or_else(|| env("DJINN_VERUS")).unwrap_or_else(|| "verus".into())),
+        rocq: abs_tool(&crate_dir, get("rocq").or_else(|| env("DJINN_ROCQ")).unwrap_or_else(|| "rocq".into())),
         edition: toml.get("package").and_then(|p| p.get("edition")).and_then(|v| v.as_str()).unwrap_or("2021").to_string(),
         backend,
         work_dir,

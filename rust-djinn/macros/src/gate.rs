@@ -47,6 +47,17 @@ pub(crate) struct Project {
     pub(crate) dep_reports: Vec<(String, PathBuf)>,
 }
 
+impl Project {
+    /// What to run to make the gate pass. The Lean and Verus backends have an
+    /// agent loop; the Rocq backend's obligations are proved by hand.
+    fn remedy(&self) -> &'static str {
+        match self.backend {
+            Backend::Rocq => "`cargo djinn verify` after proving the obligations in djinn/rocq/proofs/Proofs.v",
+            _ => "`cargo djinn implement`",
+        }
+    }
+}
+
 pub(crate) fn project() -> Option<Project> {
     project_with(true)
 }
@@ -97,6 +108,7 @@ fn project_with(with_deps: bool) -> Option<Project> {
             _ => work.join("proofs"),
         },
         Backend::Verus => verus_dir.clone(),
+        Backend::Rocq => Backend::rocq_proofs(&work),
     };
     let name = toml.get("package").and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or_default();
     let ns = djinn_syntax::project::namespace(get("namespace").as_deref(), name);
@@ -241,8 +253,8 @@ pub fn check_piece(kind: &str, canonical: &str) -> proc_macro2::TokenStream {
     let shown = if canonical.len() > 120 { format!("{} …", &canonical[..canonical.char_indices().take_while(|(i, _)| *i < 120).last().map(|(i, c)| i + c.len_utf8()).unwrap_or(0)]) } else { canonical.to_string() };
     let msg = match read_report(&p) {
         Some(r) if r.pieces.iter().any(|x| x == canonical) => return out,
-        Some(_) => format!("djinn: this macro's expansion (`djinn::{kind}! {{ {shown} }}`) is not the one the declaration using it was verified with ({}); run `cargo djinn implement`", p.report_rel),
-        None => format!("djinn: this macro's expansion (`djinn::{kind}! {{ {shown} }}`): the crate has not been verified (no {}); run `cargo djinn implement`", p.report_rel),
+        Some(_) => format!("djinn: this macro's expansion (`djinn::{kind}! {{ {shown} }}`) is not the one the declaration using it was verified with ({}); run {}", p.report_rel, p.remedy()),
+        None => format!("djinn: this macro's expansion (`djinn::{kind}! {{ {shown} }}`): the crate has not been verified (no {}); run {}", p.report_rel, p.remedy()),
     };
     out.extend(quote! { compile_error!(#msg); });
     out
@@ -358,15 +370,15 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
         let name = &d.name;
         let word = d.kind.word();
         let msg = match &report {
-            None => format!("djinn {word} `{name}`: the crate has not been verified (no {}); run `cargo djinn implement`", p.report_rel),
+            None => format!("djinn {word} `{name}`: the crate has not been verified (no {}); run {}", p.report_rel, p.remedy()),
             Some(Report { entries, verdicts, .. }) => match verdicts.get(name) {
-                None => format!("djinn {word} `{name}` was never attempted (not in {}); run `cargo djinn implement`", p.report_rel),
+                None => format!("djinn {word} `{name}` was never attempted (not in {}); run {}", p.report_rel, p.remedy()),
                 Some((ok, problems)) => {
                     if let Some(which) = stale(name, entries, &current) {
                         if &which == name {
-                            format!("djinn {word} `{name}` changed since it was verified; run `cargo djinn implement`")
+                            format!("djinn {word} `{name}` changed since it was verified; run {}", p.remedy())
                         } else {
-                            format!("djinn {word} `{name}` uses `{which}`, which changed since `{name}` was verified; run `cargo djinn implement`")
+                            format!("djinn {word} `{name}` uses `{which}`, which changed since `{name}` was verified; run {}", p.remedy())
                         }
                     } else if let (true, Some(why)) = (*ok, &changed) {
                         format!("djinn {word} `{name}`: {why}")
@@ -384,7 +396,7 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
                         if all.is_empty() {
                             all.push("not verified".into());
                         }
-                        format!("djinn {word} `{name}` is not verified ({}); run `cargo djinn implement`", all.join(", "))
+                        format!("djinn {word} `{name}` is not verified ({}); run {}", all.join(", "), p.remedy())
                     }
                 }
             },
