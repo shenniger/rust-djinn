@@ -1,10 +1,10 @@
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 import Gzip.Code.Funs
 import Gzip.Vocab
 import Mathlib.Data.Nat.Bitwise
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 
 namespace Gzip.Proofs.Decode.CrcImpl
 

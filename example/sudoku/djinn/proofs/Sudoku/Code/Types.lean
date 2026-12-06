@@ -2,6 +2,7 @@
 -- [sudoku]: type definitions
 module
 public import Aeneas
+public import Sudoku.Code.TypesExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -10,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -18,5 +20,49 @@ set_option maxHeartbeats 1000000
 set_option maxRecDepth 2048
 
 namespace Sudoku
+
+/-- Trait declaration: [sudoku::spec::DjinnRel_sameunit_sameunit]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_sameunit_sameunit (Self : Type _) where
+  call : Self → spec.djinn_ghost_sameunit.Z → spec.djinn_ghost_sameunit.Z →
+    Result Bool
+
+/-- Trait declaration: [sudoku::spec::DjinnRel_sameunit_completion]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_sameunit_completion (Self : Type _) where
+  call : Self → Slice Std.U8 → Result (alloc.vec.Vec Std.U8)
+
+/-- Trait declaration: [sudoku::spec::DjinnRel_sameunit_prefixthen]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_sameunit_prefixthen (Self : Type _) where
+  call : Self → Slice Std.U8 → Slice Std.U8 → spec.djinn_ghost_sameunit.Z →
+    spec.djinn_ghost_sameunit.Z → Result (alloc.vec.Vec Std.U8)
+
+/-- Trait declaration: [sudoku::spec::DjinnRel_sameunit_digitof]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_sameunit_digitof (Self : Type _) where
+  call : Self → Std.U8 → Result Std.U8
+
+/-- Trait declaration: [sudoku::spec::DjinnRel_sameunit_digitchar]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_sameunit_digitchar (Self : Type _) where
+  call : Self → Std.U8 → Result Std.U8
+
+/-- Trait declaration: [sudoku::spec::DjinnRel_sameunit_showgrid]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_sameunit_showgrid (Self : Type _) where
+  call : Self → Slice Std.U8 → Result (alloc.vec.Vec Std.U8)
+
+/-- Trait declaration: [sudoku::spec::DjinnRel_sameunit_nosolutiontext]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_sameunit_nosolutiontext (Self : Type _) where
+  call : Self → Result (alloc.vec.Vec Std.U8)
 
 end Sudoku

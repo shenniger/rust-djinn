@@ -1,5 +1,5 @@
 import Gzip.Proofs.Writer
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 import Mathlib.Data.Nat.Bitwise
 import Mathlib.Tactic.IntervalCases
 
@@ -266,7 +266,7 @@ theorem bitValue_zero (word : ℕ) : bitValue (word.testBit 0) = (word % 2 : ℕ
     omega
 
 theorem bit_decode (s : List U8) (i : ℕ) (hi : i < 8 * s.length) :
-    Gzip.Spec.bit_spec s i (bitValue (byteBits s)[i]!) := by
+    Gzip.Old.bit_spec s i (bitValue (byteBits s)[i]!) := by
   refine ⟨trivial, ⟨by omega, by omega⟩, ?_⟩
   rw [byteBits_get s i hi]
   have hd : ((i : ℤ) / 8).toNat = i / 8 := by omega
@@ -288,19 +288,19 @@ theorem bit_decode (s : List U8) (i : ℕ) (hi : i < 8 * s.length) :
 /-- Every LSB-first field described by the encoder is read back by the specification. -/
 theorem field_of_bits (s : List U8) (i : ℤ) (word count : ℕ)
     (hw : word < 2 ^ count)
-    (hbits : ∀ k < count, Gzip.Spec.bit_spec s (i + k) (bitValue (word.testBit k))) :
-    Gzip.Spec.field_spec s i count word := by
+    (hbits : ∀ k < count, Gzip.Old.bit_spec s (i + k) (bitValue (word.testBit k))) :
+    Gzip.Old.field_spec s i count word := by
   induction count generalizing i word with
   | zero =>
       have hz : word = 0 := by simp only [pow_zero] at hw; omega
       subst word
-      rw [Gzip.Spec.field_spec]
-      exact ⟨by simp [Gzip.Spec.field_pre], fun _ => ⟨fun _ => rfl, fun hn => False.elim (hn rfl)⟩⟩
+      rw [Gzip.Old.field_spec]
+      exact ⟨by simp [Gzip.Old.field_pre], fun _ => ⟨fun _ => rfl, fun hn => False.elim (hn rfl)⟩⟩
   | succ count ih =>
       have hw' : word / 2 < 2 ^ count := by
         apply (Nat.div_lt_iff_lt_mul (by decide)).mpr
         simpa only [pow_succ] using hw
-      have ht : Gzip.Spec.field_spec s (i + 1) count (word / 2) := by
+      have ht : Gzip.Old.field_spec s (i + 1) count (word / 2) := by
         apply ih _ _ hw'
         intro k hk
         have h := hbits (k + 1) (by omega)
@@ -308,8 +308,8 @@ theorem field_of_bits (s : List U8) (i : ℤ) (word count : ℕ)
           add_assoc, add_left_comm, add_comm] using h
       have hb := hbits 0 (by omega)
       simp only [Nat.cast_zero, add_zero, bitValue_zero] at hb
-      rw [Gzip.Spec.field_spec]
-      refine ⟨by unfold Gzip.Spec.field_pre; omega, fun _ => ⟨fun hz => by omega, fun _ => ?_⟩⟩
+      rw [Gzip.Old.field_spec]
+      refine ⟨by unfold Gzip.Old.field_pre; omega, fun _ => ⟨fun hz => by omega, fun _ => ?_⟩⟩
       refine ⟨((word % 2 : ℕ) : ℤ), hb, fun _ => ⟨((word / 2 : ℕ) : ℤ), ?_, ?_⟩⟩
       · convert ht using 1 <;> push_cast <;> omega
       · omega
@@ -317,28 +317,28 @@ theorem field_of_bits (s : List U8) (i : ℤ) (word count : ℕ)
 /-- Canonical Huffman codewords are the corresponding MSB-first bit sequence. -/
 theorem code_of_bits (s : List U8) (i : ℤ) (word count : ℕ)
     (hw : word < 2 ^ count)
-    (hbits : ∀ k < count, Gzip.Spec.bit_spec s (i + k)
+    (hbits : ∀ k < count, Gzip.Old.bit_spec s (i + k)
       (bitValue (word.testBit (count - 1 - k)))) :
-    Gzip.Spec.code_spec s i count word := by
+    Gzip.Old.code_spec s i count word := by
   induction count generalizing i word with
   | zero =>
       have hz : word = 0 := by simp only [pow_zero] at hw; omega
       subst word
-      rw [Gzip.Spec.code_spec]
-      exact ⟨by simp [Gzip.Spec.code_pre], fun _ => ⟨fun _ => rfl, fun hn => False.elim (hn rfl)⟩⟩
+      rw [Gzip.Old.code_spec]
+      exact ⟨by simp [Gzip.Old.code_pre], fun _ => ⟨fun _ => rfl, fun hn => False.elim (hn rfl)⟩⟩
   | succ count ih =>
       have hw' : word / 2 < 2 ^ count := by
         apply (Nat.div_lt_iff_lt_mul (by decide)).mpr
         simpa only [pow_succ] using hw
-      have ht : Gzip.Spec.code_spec s i count (word / 2) := by
+      have ht : Gzip.Old.code_spec s i count (word / 2) := by
         apply ih _ _ hw'
         intro k hk
         have h := hbits k (by omega)
         simpa only [Nat.testBit_div_two, show count + 1 - 1 - k = (count - 1 - k) + 1 by omega] using h
       have hb := hbits count (by omega)
       simp only [show count + 1 - 1 - count = 0 by omega, bitValue_zero] at hb
-      rw [Gzip.Spec.code_spec]
-      refine ⟨by unfold Gzip.Spec.code_pre; omega, fun _ => ⟨fun hz => by omega, fun _ => ?_⟩⟩
+      rw [Gzip.Old.code_spec]
+      refine ⟨by unfold Gzip.Old.code_pre; omega, fun _ => ⟨fun hz => by omega, fun _ => ?_⟩⟩
       refine ⟨((word / 2 : ℕ) : ℤ), ?_, ((word % 2 : ℕ) : ℤ), ?_, ?_⟩
       · convert ht using 1 <;> omega
       · convert hb using 1 <;> omega
@@ -346,7 +346,7 @@ theorem code_of_bits (s : List U8) (i : ℤ) (word count : ℕ)
 
 theorem bit_at_prefix (s : List U8) (front payload tail : List Bool)
     (hstream : byteBits s = front ++ payload ++ tail) (k : ℕ) (hk : k < payload.length) :
-    Gzip.Spec.bit_spec s (front.length + k) (bitValue payload[k]!) := by
+    Gzip.Old.bit_spec s (front.length + k) (bitValue payload[k]!) := by
   have hslen := congrArg List.length hstream
   simp only [byteBits_length, List.length_append] at hslen
   have hi : front.length + k < 8 * s.length := by omega
@@ -359,7 +359,7 @@ theorem bit_at_prefix (s : List U8) (front payload tail : List Bool)
 
 theorem field_at_prefix (s : List U8) (front tail : List Bool) (word count : ℕ)
     (hstream : byteBits s = front ++ lowBits word count ++ tail) (hw : word < 2 ^ count) :
-    Gzip.Spec.field_spec s front.length count word := by
+    Gzip.Old.field_spec s front.length count word := by
   apply field_of_bits s front.length word count hw
   intro k hk
   have hb := bit_at_prefix s front (lowBits word count) tail hstream k (by simpa using hk)
@@ -426,7 +426,7 @@ theorem code_stream (self : Gzip.solution.Writer) (value count : U32)
 
 theorem code_at_prefix (s : List U8) (front tail : List Bool) (word count : ℕ)
     (hstream : byteBits s = front ++ (lowBits word count).reverse ++ tail)
-    (hw : word < 2 ^ count) : Gzip.Spec.code_spec s front.length count word := by
+    (hw : word < 2 ^ count) : Gzip.Old.code_spec s front.length count word := by
   apply code_of_bits s front.length word count hw
   intro k hk
   have hlen : k < (lowBits word count).reverse.length := by simpa using hk

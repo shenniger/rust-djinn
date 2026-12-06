@@ -1,18 +1,19 @@
 //! djinn-syntax: the specification language shared by the `djinn` macros
 //! (which only parse and check) and `cargo-djinn` (which also lowers to Lean).
 
-pub mod ambient_verus;
-pub mod ast;
-pub mod cfg;
+pub mod trusted;
+pub use trusted::{ast, cfg, emit, ghost_models, leaf, lowered, parse, spec, types};
+
+// Untrusted: these only reject, index or help; see `trusted/mod.rs`.
 pub mod check;
-pub mod emit;
-pub mod emit_verus;
-pub mod lower;
-pub mod lower_verus;
-pub mod parse;
-pub mod pre;
+pub mod conjecture;
 pub mod project;
-pub mod types;
+// The Verus backend (its own trusted set, see docs/VERUS.md) and the
+// checked-call boundary (docs/CHECKED_CALLS.md).
+pub mod ambient_verus;
+pub mod emit_verus;
+pub mod lower_verus;
+pub mod pre;
 
 pub use ast::*;
 pub use cfg::Features;
@@ -345,31 +346,15 @@ pub fn parse_file_with_features(src: &str, features: &Features) -> Result<Vec<De
     parse_program_with_features(src, features).map(|p| p.decls)
 }
 
-/// Lower a whole program.
-pub fn lower_program(prog: &Program) -> Result<Vec<lower::Lowered>> {
-    lower_program_named(prog, &types::TypeNames::new())
+/// Lower a whole program (Lean backend, leaves; see `spec`).
+pub fn lower_program(prog: &Program) -> Result<Vec<lowered::Lowered>> {
+    lower_program_named(prog, &spec::LeanNames::default())
 }
 
-/// Lower a whole program, naming user types by their Lean names.
-pub fn lower_program_named(prog: &Program, names: &types::TypeNames) -> Result<Vec<lower::Lowered>> {
-    let mut infos = HashMap::new();
-    for d in &prog.decls {
-        if infos.insert(d.name.clone(), lower::decl_info(d)).is_some() {
-            return Err(Error::new(d.name_span, format!("duplicate declaration `{}`", d.name)).in_file(d.file));
-        }
-    }
-    // callees first: a weakly specified callee's choices, known once it is
-    // lowered, are lifted into its callers; and `Spec.lean` defines each
-    // relation before its users
-    let mut out = Vec::with_capacity(prog.decls.len());
-    for d in dependency_order(&prog.decls) {
-        let l = lower::lower_with(d, &infos, &prog.types, names).map_err(|e| e.in_file(d.file))?;
-        if let Some(i) = infos.get_mut(&d.name) {
-            i.choices = l.choices.clone();
-        }
-        out.push(l);
-    }
-    Ok(out)
+/// Lower a whole program, naming user types, leaves and ambient functions by
+/// their Lean names.
+pub fn lower_program_named(prog: &Program, names: &spec::LeanNames) -> Result<Vec<lowered::Lowered>> {
+    spec::lower_program(prog, names)
 }
 
 #[cfg(test)]

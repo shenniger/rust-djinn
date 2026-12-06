@@ -6,13 +6,15 @@
     helpers, but cannot weaken it: if the type does not match, this file fails
     to elaborate. `Audit.lean` then checks every theorem here, outside the
     reach of `Proofs`: its statement against `Statements.lean`, its proof in
-    the kernel, its axioms against {propext, Classical.choice, Quot.sound}. -/
+    the kernel, its axioms against {propext, Classical.choice, Quot.sound,
+    Djinn.Vocab.platform_64 (the 64-bit target)}. -/
 import StrMap.Spec
 import StrMap.Code.Funs
 import StrMap.Proofs
 
-open Aeneas Std
+open Aeneas Std Result
 open StrMap.Spec
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 
@@ -24,7 +26,7 @@ namespace StrMap.Obligations
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem byte_len.unambiguous :
-    ∀ (s : List U8) («o₁» : Usize) («o₂» : Usize),
+    ∀ (s : String) («o₁» : Usize) («o₂» : Usize),
       byte_len_spec s «o₁» → byte_len_spec s «o₂» → o₁ = o₂ :=
   StrMap.Proofs.byte_len.unambiguous
 
@@ -32,14 +34,14 @@ theorem byte_len.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem byte_len.impl_correct :
-    ∀ (s : String), byte_len_pre (Djinn.Vocab.bytes s) →
-      StrMap.spec.byte_len s ⦃ r => byte_len_spec (Djinn.Vocab.bytes s) r ⦄ :=
+    ∀ (s : String), byte_len_pre s →
+      StrMap.spec.byte_len s ⦃ r => byte_len_spec s r ⦄ :=
   StrMap.Proofs.byte_len.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem byte_len.exists :
-    ∀ (s : String), byte_len_pre (Djinn.Vocab.bytes s) → ∃ r, byte_len_spec (Djinn.Vocab.bytes s) r :=
+    ∀ (s : String), byte_len_pre s → ∃ r, byte_len_spec s r :=
   by
   intro s h_pre_
   have h_impl_ := byte_len.impl_correct s h_pre_
@@ -53,7 +55,7 @@ theorem byte_len.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem has_key.unambiguous :
-    ∀ (m : List (U32 × U64)) (k : U32) («o₁» : Bool) («o₂» : Bool),
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32) («o₁» : Bool) («o₂» : Bool),
       has_key_spec m k «o₁» → has_key_spec m k «o₂» → o₁ = o₂ :=
   StrMap.Proofs.has_key.unambiguous
 
@@ -61,14 +63,14 @@ theorem has_key.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem has_key.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), has_key_pre m.entries k →
-      StrMap.spec.has_key m k ⦃ r => has_key_spec m.entries k r ⦄ :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), has_key_pre m k →
+      StrMap.spec.has_key m k ⦃ r => has_key_spec m k r ⦄ :=
   StrMap.Proofs.has_key.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem has_key.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), has_key_pre m.entries k → ∃ r, has_key_spec m.entries k r :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), has_key_pre m k → ∃ r, has_key_spec m k r :=
   by
   intro m k h_pre_
   have h_impl_ := has_key.impl_correct m k h_pre_
@@ -82,7 +84,7 @@ theorem has_key.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem lookup.unambiguous :
-    ∀ (m : List (U32 × U64)) (k : U32) («o₁» : Option U64) («o₂» : Option U64),
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32) («o₁» : Option U64) («o₂» : Option U64),
       lookup_spec m k «o₁» → lookup_spec m k «o₂» → o₁ = o₂ :=
   StrMap.Proofs.lookup.unambiguous
 
@@ -90,14 +92,14 @@ theorem lookup.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem lookup.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_pre m.entries k →
-      StrMap.spec.lookup m k ⦃ r => lookup_spec m.entries k r ⦄ :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_pre m k →
+      StrMap.spec.lookup m k ⦃ r => lookup_spec m k r ⦄ :=
   StrMap.Proofs.lookup.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem lookup.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_pre m.entries k → ∃ r, lookup_spec m.entries k r :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_pre m k → ∃ r, lookup_spec m k r :=
   by
   intro m k h_pre_
   have h_impl_ := lookup.impl_correct m k h_pre_
@@ -111,22 +113,30 @@ theorem lookup.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem lookup_next.unambiguous :
-    ∀ (m : List (U32 × U64)) (k : U32) («o₁» : Option U64) («o₂» : Option U64),
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32) («o₁» : Option U64) («o₂» : Option U64),
       lookup_next_spec m k «o₁» → lookup_next_spec m k «o₂» → o₁ = o₂ :=
   StrMap.Proofs.lookup_next.unambiguous
+
+/-- GUARANTEE: well-formedness and call sites — every partial operation is in
+    its domain and every callee's precondition holds, wherever its side matters. -/
+theorem lookup_next.wf :
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32) (r : Option U64),
+      lookup_next_spec m k r →
+      ∃ r_, (StrMap.spec.djinn_leaf_lookup_next_0 m k r) = ok r_ :=
+  StrMap.Proofs.lookup_next.wf
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem lookup_next.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_next_pre m.entries k →
-      StrMap.spec.lookup_next m k ⦃ r => lookup_next_spec m.entries k r ⦄ :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_next_pre m k →
+      StrMap.spec.lookup_next m k ⦃ r => lookup_next_spec m k r ⦄ :=
   StrMap.Proofs.lookup_next.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem lookup_next.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_next_pre m.entries k → ∃ r, lookup_next_spec m.entries k r :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_next_pre m k → ∃ r, lookup_next_spec m k r :=
   by
   intro m k h_pre_
   have h_impl_ := lookup_next.impl_correct m k h_pre_

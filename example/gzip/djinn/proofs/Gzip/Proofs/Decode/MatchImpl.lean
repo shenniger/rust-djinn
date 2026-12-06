@@ -2,7 +2,7 @@ import Gzip.Proofs.Decode.FastSymbol
 import Gzip.Proofs.Decode.CopyImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.BaseImpl Gzip.Proofs.Decode.CodewordImpl Gzip.Proofs.Decode.SymbolImpl
 open Gzip.Proofs.Decode.FastSymbol Gzip.Proofs.Decode.DecodeTable Gzip.Proofs.Decode.PeekImpl
 open Gzip.Proofs.Decode.CodewordTable

@@ -1,7 +1,7 @@
 import Gzip.Proofs.Decode.BlockImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.Parsing Gzip.Proofs.Decode.Encoding
 open Gzip.Proofs.Decode.StoredImpl Gzip.Proofs.Decode.BlockFacts Gzip.Proofs.Decode.BlockImpl
 

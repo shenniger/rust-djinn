@@ -1,8 +1,8 @@
 import Aeneas
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 
 open Aeneas Std Result
-open Gzip.Spec
+open Gzip.Old
 
 namespace Gzip.Proofs.Encoder
 

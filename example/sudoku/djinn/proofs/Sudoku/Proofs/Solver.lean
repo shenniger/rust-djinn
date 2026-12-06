@@ -1,6 +1,7 @@
 import Aeneas
 import Sudoku.Spec
 import Sudoku.Code.Funs
+import Sudoku.Proofs.Bridge
 open Aeneas Std Result
 open Sudoku.Spec
 namespace Sudoku.Proofs
@@ -12,8 +13,8 @@ theorem unit_symm {i j : Nat} : Unit i j → Unit j i := by
   unfold Unit; aesop
 
 theorem unit_spec (i j : Nat) (hi : i < 81) (hj : j < 81) :
-    sameunit_spec i j true ↔ Unit i j := by
-  simp [sameunit_spec, sameunit_pre, Unit, Int.natCast_ediv, Int.natCast_emod,
+    sameunit_spec_old i j true ↔ Unit i j := by
+  simp [sameunit_spec_old, sameunit_pre_old, Unit, Int.natCast_ediv, Int.natCast_emod,
     hi, hj, or_assoc]
   norm_cast
 
@@ -76,7 +77,7 @@ def Valid (g c : List U8) (n : Nat) : Prop :=
   (∀ k : Nat, k < n → ∀ j : Nat, j < k → Unit k j → c[k]! ≠ c[j]!)
 
 def Candidate (g c : List U8) (n d : Nat) (x : List U8) : Prop :=
-  completion_spec g x ∧ PrefixEq c x n ∧ (n < 81 → d ≤ x[n]!.val)
+  completion_spec_old g x ∧ PrefixEq c x n ∧ (n < 81 → d ≤ x[n]!.val)
 
 def LexLE (a b : List U8) : Prop :=
   ∀ k : Nat, k < 81 → PrefixEq a b k → a[k]!.val ≤ b[k]!.val
@@ -104,12 +105,12 @@ theorem prefix_set (c : List U8) (n : Nat) (d : U8) (hn : n < c.length) :
   intro k hk
   rw [get_set c n k d (by omega), if_neg (by omega)]
 
-theorem completion_digit {g x : List U8} (h : completion_spec g x)
+theorem completion_digit {g x : List U8} (h : completion_spec_old g x)
     {n : Nat} (hn : n < 81) : 1 ≤ x[n]!.val ∧ x[n]!.val ≤ 9 := by
   have hh := (h.2.2.1 n (by omega) (by omega)).1
   simpa using hh
 
-theorem completion_given {g x : List U8} (h : completion_spec g x)
+theorem completion_given {g x : List U8} (h : completion_spec_old g x)
     {n : Nat} (hn : n < 81) (hg : g[n]! ≠ 0#u8) : x[n]! = g[n]! := by
   apply h.2.2.1 n (by omega) (by omega) |>.2
   simp only [Int.toNat_natCast]
@@ -118,14 +119,14 @@ theorem completion_given {g x : List U8} (h : completion_spec g x)
   apply UScalar.eq_of_val_eq
   simpa using hz
 
-theorem completion_unit {g x : List U8} (h : completion_spec g x)
+theorem completion_unit {g x : List U8} (h : completion_spec_old g x)
     {i j : Nat} (hi : i < 81) (hj : j < 81) (hne : i ≠ j) (hu : Unit i j) :
     x[i]! ≠ x[j]! := by
   exact h.2.2.2 i (by omega) (by omega) j (by omega) (by omega)
     ⟨by omega, (unit_spec i j hi hj).mpr hu⟩
 
-theorem valid_complete {g c : List U8} (h : Valid g c 81) : completion_spec g c := by
-  refine ⟨by unfold completion_pre; exact_mod_cast h.1, by exact_mod_cast h.2.1, ?_, ?_⟩
+theorem valid_complete {g c : List U8} (h : Valid g c 81) : completion_spec_old g c := by
+  refine ⟨by unfold completion_pre_old; exact_mod_cast h.1, by exact_mod_cast h.2.1, ?_, ?_⟩
   · intro i hi hi81
     have hh := h.2.2.2.1 i.toNat (by omega)
     refine ⟨by exact_mod_cast And.intro hh.1 hh.2.1, ?_⟩
@@ -398,10 +399,10 @@ theorem init_body (c : alloc.vec.Vec U8) (i : I32) (h : InitInv c i) :
 
 
 theorem prefix_completion {g c h x : List U8} {i d : ℤ}
-    (hc : completion_spec g c) (hi : 0 ≤ i) (hi81 : i < 81)
+    (hc : completion_spec_old g c) (hi : 0 ≤ i) (hi81 : i < 81)
     (hd : 1 ≤ d) (hzero : ((g[i.toNat]!).val : ℤ) = 0)
-    (hp : prefixthen_spec g c i d h) (hx : completion_spec h x) :
-    completion_spec g x ∧ PrefixEq c x i.toNat ∧ ((x[i.toNat]!).val : ℤ) = d := by
+    (hp : prefixthen_spec_old g c i d h) (hx : completion_spec_old h x) :
+    completion_spec_old g x ∧ PrefixEq c x i.toNat ∧ ((x[i.toNat]!).val : ℤ) = d := by
   have hbefore : ∀ j : ℤ, 0 ≤ j → j < i → x[j.toNat]! = c[j.toNat]! := by
     intro j hj hji
     have hcj := (hc.2.2.1 j hj (by omega)).1.1
@@ -426,28 +427,8 @@ theorem prefix_completion {g c h x : List U8} {i d : ℤ}
     have he := hbefore k (by omega) (by omega)
     simpa using he.symm
 
-theorem prefix_witness {g c : List U8} {i d : ℤ}
-    (hg : g.length = 81) (hc : c.length = 81)
-    (hi : 0 ≤ i) (hi81 : i < 81) (hd1 : 1 ≤ d) (hd9 : d ≤ 9) :
-    ∃ h, prefixthen_spec g c i d h := by
-  let digit : U8 := UScalar.ofNatCore d.toNat (by norm_num; omega)
-  have hdigit : (digit.val : ℤ) = d := by simp [digit]; omega
-  let f : Fin 81 → U8 := fun k =>
-    if (k.val : ℤ) < i then c[k.val]! else if (k.val : ℤ) = i then digit else g[k.val]!
-  refine ⟨List.ofFn f, ?_⟩
-  refine ⟨⟨⟨⟨by exact_mod_cast hg, by exact_mod_cast hc⟩, hi⟩, hi81⟩, by simp, ?_, ?_, ?_⟩
-  · intro j hj hji
-    rw [List.getElem!_ofFn f j.toNat (by omega)]
-    simp [f, Int.toNat_of_nonneg hj, hji]
-  · rw [List.getElem!_ofFn f i.toNat (by omega)]
-    simpa [f, Int.toNat_of_nonneg hi] using hdigit
-  · intro j hji hj81
-    have hj : 0 ≤ j := by omega
-    rw [List.getElem!_ofFn f j.toNat (by omega)]
-    simp [f, Int.toNat_of_nonneg hj, show ¬ j < i by omega, show j ≠ i by omega]
-
-theorem least_solve_spec {g c : List U8} (hc : completion_spec g c)
-    (hm : ∀ x, completion_spec g x → LexLE c x) : solve_spec g (some c) := by
+theorem least_solve_spec {g c : List U8} (hc : completion_spec_old g c)
+    (hm : ∀ x, completion_spec_old g x → LexLE c x) : solve_spec_old g (some c) := by
   refine ⟨hc.1, ?_, ?_⟩
   · intro _
     refine ⟨rfl, hc, ?_⟩

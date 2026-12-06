@@ -10,7 +10,7 @@ block's `lengths_spec`: the specification from the start equals the specificatio
 window's position on, for any completion of the list read so far. -/
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.RunImpl Gzip.Proofs.Decode.RepeatImpl Gzip.Proofs.Decode.LengthsFacts
 open Gzip.Proofs.Decode.LengthsImpl Gzip.Proofs.Decode.CodewordTable Gzip.Proofs.Decode.DecodeTable
 open Gzip.Proofs.Decode.PeekFacts Gzip.Proofs.Decode.WideFacts Gzip.Proofs.Decode.WindowFacts Gzip.Proofs.Decode.WindowImpl

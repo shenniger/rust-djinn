@@ -5,7 +5,7 @@ import Gzip.Proofs.Merge
 import Gzip.Proofs.Split
 
 open Aeneas Std Result
-open Gzip.solution Gzip.Spec Gzip.Proofs.Writer Gzip.Proofs.Plans Gzip.Proofs.Runtime
+open Gzip.solution Gzip.Old Gzip.Proofs.Writer Gzip.Proofs.Plans Gzip.Proofs.Runtime
 
 set_option maxHeartbeats 2000000
 set_option maxRecDepth 2000
@@ -312,7 +312,7 @@ theorem outer_body (data : Aeneas.Std.Slice U8) (level : U8)
     step as ⟨r1, w1, head1, chain1, hpr, hpd, ht, hb, hsize, hsem, hprefix⟩
     obtain ⟨lcost1, dcost1, pd1⟩ := r1
     dsimp only at hpr hpd hsize hsem ⊢
-    try simp only [WP.spec_ok]
+    refine (Aeneas.Std.WP.spec_equiv_exists _ _).2 ⟨_, rfl, ?_⟩
     rw [hfinal]
     refine ⟨⟨hstopbound, ?_, ?_, ?_, hpd, ht, hpr, hb, hsize, hsem⟩, ?_, hprefix⟩
     · intro he

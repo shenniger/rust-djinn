@@ -9,7 +9,7 @@ range index is modeled by `List.slice`, the write-back of a mutable range by `Li
 and `copy_from_slice` yields its source. -/
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.WideFacts
 
 namespace Gzip.Proofs.Decode.SubsliceImpl

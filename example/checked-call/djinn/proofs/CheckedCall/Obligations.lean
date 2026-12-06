@@ -12,8 +12,9 @@ import CheckedCall.Spec
 import CheckedCall.Code.Funs
 import CheckedCall.Proofs
 
-open Aeneas Std
+open Aeneas Std Result
 open CheckedCall.Spec
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 
@@ -63,7 +64,7 @@ theorem scale_down.unambiguous :
 theorem scale_down.wf :
     ∀ (x : U32) (d : U32) (r : U32),
       scale_down_spec x d r →
-      ((d.val : ℤ) ≠ 0) :=
+      ∃ r_, (CheckedCall.spec.djinn_leaf_scale_down_2 x d r) = ok r_ :=
   CheckedCall.Proofs.scale_down.wf
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER

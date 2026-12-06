@@ -6,20 +6,22 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-22 04:50:09 UTC"
-unix_time = 1792644609
-duration_secs = 29
+time = "2026-12-06 16:57:42 UTC"
+unix_time = 1796576262
+duration_secs = 15
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:5e38bc3c4ed92615:6
+fnv1a64v2:578bc200c17dc9b0:7
 8edebe7de3ba7afd djinn/proofs/StrMap.lean
-d071951338c60ed5 djinn/proofs/StrMap/Proofs.lean
-ce83af5416f800b8 djinn/proofs/lake-manifest.json
-0a3b5893e6fb13d9 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+908ea8ae2c02a320 djinn/proofs/StrMap/Conjecture.lean
+03fbe065f23c9bb2 djinn/proofs/StrMap/Proofs.lean
+55d386d43dde3507 djinn/proofs/lake-manifest.json
+975a5a783e0a24a2 djinn/proofs/lakefile.lean
+9e815189fac6df14 djinn/proofs/lean-toolchain
 cd6d01127eaa385a djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "byte_len"
@@ -64,7 +66,7 @@ unambiguous = "proved"
 name = "lookup_next"
 kind = "func"
 implemented = true
-ok = true
+ok = false
 uses = ["bump"]
 tokens = "pub fn lookup_next ( m : HashMap < u32 , u64 > , k : u32 ) - > r : Option < u64 > { r = = m . get ( & bump ( k ) ) ; }"
 
@@ -72,13 +74,4 @@ tokens = "pub fn lookup_next ( m : HashMap < u32 , u64 > , k : u32 ) - > r : Opt
 exists = "proved"
 impl_correct = "proved"
 unambiguous = "proved"
-
-[[decl]]
-name = "bump"
-kind = "ambient"
-implemented = true
-ok = true
-uses = []
-tokens = '# [ doc = " An ambient function: trusted Rust, callable from constraints, meaning its" ] # [ doc = " Aeneas translation. (The guard keeps it from overflowing.)" ] pub fn bump ( x : u32 ) - > u32 { if x < 1_000_000 { x + 1 } else { x } }'
-
-[decl.obligations]
+wf = "proved"

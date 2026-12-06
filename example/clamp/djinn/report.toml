@@ -6,19 +6,21 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-30 04:06:35 UTC"
-unix_time = 1793333195
-duration_secs = 92
+time = "2026-12-06 16:56:45 UTC"
+unix_time = 1796576205
+duration_secs = 14
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:f4c72d453065ea5f:6
+fnv1a64v2:4ddb50d55e4eaa90:8
 efd65b1e4bca3f5f djinn/proofs/ClampDemo.lean
-10a871b307b0aaaf djinn/proofs/ClampDemo/Proofs.lean
-125256cd9d7becc7 djinn/proofs/lake-manifest.json
+ea9721d2318c54ac djinn/proofs/ClampDemo/Conjecture.lean
+6a71a1feb9c087c7 djinn/proofs/ClampDemo/Proofs.lean
+5b7528cceb8f7667 djinn/proofs/ClampDemo/SimpTest.lean
+b4c797f294953fac djinn/proofs/lake-manifest.json
 012c7315c5b0d374 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 ddf7e81c3dc72006 djinn/solution/mod.rs"""
 backend = "lean"
 

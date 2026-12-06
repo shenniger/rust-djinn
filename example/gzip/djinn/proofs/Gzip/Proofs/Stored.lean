@@ -1,7 +1,7 @@
 import Gzip.Proofs.Runtime
 
 open Aeneas Std Result
-open Gzip.solution Gzip.Spec Gzip.Proofs.Writer Gzip.Proofs.Runtime
+open Gzip.solution Gzip.Old Gzip.Proofs.Writer Gzip.Proofs.Runtime
 
 set_option maxHeartbeats 2000000
 set_option maxRecDepth 2000
@@ -107,29 +107,8 @@ theorem stored_decode (data s aligned : List U8) (p q : ℕ) (i : ℤ)
     (hspace : v.val.length + s.val.length ≤ Usize.max) :
     alloc.vec.Vec.extend_from_slice core.clone.CloneU8 v s ⦃ r =>
       r.val = v.val ++ s.val ⦄ := by
-  have hclone : Slice.clone core.clone.CloneU8.clone s = ok s := by
-    have hc := Slice.clone_spec (clone := core.clone.CloneU8.clone) (s := s)
-      (by intro x hx; rfl)
-    rw [WP.spec_equiv_exists] at hc
-    obtain ⟨s', he, hsame⟩ := hc
-    simpa only [← hsame] using he
-  unfold alloc.vec.Vec.extend_from_slice
-  simp only [alloc.vec.Vec.length, Slice.length] at *
-  rw [dif_pos hspace]
-  split
-  · rename_i s' he
-    have hs : s' = s := by
-      rw [hclone] at he
-      cases he
-      rfl
-    subst s'
-    step*
-  · rename_i eff k he
-    rw [hclone] at he
-    cases he
-  · rename_i he
-    rw [hclone] at he
-    cases he
+  exact Djinn.Vocab.extend_from_slice_spec core.clone.CloneU8 v s (fun x _ => rfl)
+    (by simpa only [alloc.vec.Vec.length, Slice.length] using hspace)
 
 theorem stored_correct (data : Aeneas.Std.Slice U8) (start stop : Usize)
     (w : Gzip.solution.Writer) (final : Bool)

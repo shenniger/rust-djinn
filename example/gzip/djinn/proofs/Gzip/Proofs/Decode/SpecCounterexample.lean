@@ -1,7 +1,7 @@
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 
 open Aeneas Std
-open Gzip.Spec
+open Gzip.Old
 
 namespace Gzip.SpecCounterexample
 

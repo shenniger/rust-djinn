@@ -382,27 +382,43 @@ fn is_type(pattern: &str) -> bool {
 /// when every pattern has a model, else the uncovered patterns. `tables` are
 /// the models of the specification's tables (pattern, Lean), defined from
 /// `Tables.lean`.
-pub fn cover(ns: &str, patterns: &[String], tables: &[(String, String)]) -> Result<(String, String), Vec<String>> {
+pub fn cover(ns: &str, externals: &[crate::verify::External], tables: &[(String, String)]) -> Result<(String, String), Vec<String>> {
     let table = |p: &str| tables.iter().find(|(q, _)| q == p).map(|(_, l)| l.clone());
-    let lookup = |p: &str| lookup(p).or_else(|| table(p));
-    let uncovered: Vec<String> = patterns.iter().filter(|p| lookup(p).is_none()).cloned().collect();
+    // a ghost item: its model is a lambda over the signature Aeneas printed
+    let ghost = |e: &crate::verify::External| -> Option<String> {
+        let item = djinn_syntax::ghost_models::ghost_item(&e.pattern)?;
+        let m = djinn_syntax::ghost_models::model(&item)?;
+        Some(if item == "Z" {
+            // (in the simp set too: `omega` does not look through the abbreviation)
+            format!("/-- the ghost `Z`: mathematical integers -/\n@[djinn_leaves] abbrev {} : Type := {m}\n", e.lean)
+        } else {
+            // (`decide` on an arbitrary proposition: classical, so not compiled)
+            format!("/-- ghost `{item}` -/\n@[djinn_leaves] noncomputable def {} {} :=\n  {m}\n", e.lean, e.sig.trim())
+        })
+    };
+    let lookup = |e: &crate::verify::External| ghost(e).or_else(|| lookup(&e.pattern)).or_else(|| table(&e.pattern));
+    let uncovered: Vec<String> = externals.iter().filter(|e| lookup(e).is_none()).map(|e| e.pattern.clone()).collect();
     if !uncovered.is_empty() {
         return Err(uncovered);
     }
+    let is_type = |e: &crate::verify::External| is_type(&e.pattern) || djinn_syntax::ghost_models::ghost_item(&e.pattern).as_deref() == Some("Z");
+    let patterns: Vec<&crate::verify::External> = externals.iter().collect();
     let header = |imports: &str| {
         format!(
             "-- Written by `cargo djinn` from its model library (DESIGN.md §6): trusted Lean models\n-- of standard-library items Aeneas has no model for. Regenerated on every verify.\nmodule\npublic import Aeneas\n{imports}@[expose] public section\nopen Aeneas Aeneas.Std Result ControlFlow Error\nset_option linter.dupNamespace false\nset_option linter.hashCommand false\nset_option linter.unusedVariables false\nset_option linter.style.whitespace false\nset_option linter.style.setOption false\nset_option linter.style.longLine false\nset_option maxHeartbeats 1000000\n\n"
         )
     };
-    let mut types = header("");
+    // (`Vocab` registers the `djinn_leaves` simp attribute the ghost `Z` carries)
+    let mut types = header(&format!("public import {ns}.Vocab\n"));
     for p in patterns.iter().filter(|p| is_type(p)) {
         types.push_str(&lookup(p).unwrap());
         types.push('\n');
     }
-    let uses_tables = patterns.iter().any(|p| table(p).is_some());
+    let uses_tables = patterns.iter().any(|p| table(&p.pattern).is_some());
     let tables_import = if uses_tables { format!("public import {ns}.Tables\n") } else { String::new() };
     let mut funs = header(&format!("public import {ns}.Code.Types\npublic import {ns}.Vocab\n{tables_import}"));
-    funs.push_str(&format!("open {ns}\n\n"));
+    // (`decide` on an existential over a relation: the classical instance)
+    funs.push_str(&format!("open {ns}\nopen scoped Classical\n\n"));
     for p in patterns.iter().filter(|p| !is_type(p)) {
         funs.push_str(&lookup(p).unwrap());
         funs.push('\n');
@@ -455,13 +471,18 @@ mod tests {
     #[test]
     fn tables_are_covered_from_their_models() {
         let tables = vec![("bits::spec::K".to_string(), "def spec.K : Result (Slice Std.U32) := sorry\n".to_string())];
-        let pats = vec!["bits::spec::K".to_string(), "core::num::{u64}::count_ones".to_string()];
+        let ext = |p: &str| crate::verify::External { pattern: p.to_string(), lean: "x".into(), sig: ": Result Unit".into() };
+        let pats = vec![ext("bits::spec::K"), ext("core::num::{u64}::count_ones")];
         let (funs, _) = super::cover("Bits", &pats, &tables).unwrap();
         assert!(funs.contains("public import Bits.Tables"));
         assert!(funs.contains("def spec.K"));
-        assert!(super::cover("Bits", &["bits::spec::Other".to_string()], &tables).is_err());
+        assert!(super::cover("Bits", &[ext("bits::spec::Other")], &tables).is_err());
         // without tables, no import of the tables module
         let (funs, _) = super::cover("Bits", &pats[1..], &[]).unwrap();
         assert!(!funs.contains("Bits.Tables"));
+        // a ghost item is modeled from the signature Aeneas printed
+        let g = crate::verify::External { pattern: "bits::spec::djinn_ghost_f::{bits::spec::djinn_ghost_f::Z}::add".into(), lean: "spec.djinn_ghost_f.Z.add".into(), sig: ": spec.djinn_ghost_f.Z → spec.djinn_ghost_f.Z → Result spec.djinn_ghost_f.Z".into() };
+        let (funs, _) = super::cover("Bits", &[g], &[]).unwrap();
+        assert!(funs.contains("@[djinn_leaves] noncomputable def spec.djinn_ghost_f.Z.add : spec.djinn_ghost_f.Z → spec.djinn_ghost_f.Z → Result spec.djinn_ghost_f.Z :=\n  fun a b => ok (a + b)"), "{funs}");
     }
 }

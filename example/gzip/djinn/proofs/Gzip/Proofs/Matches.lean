@@ -1,6 +1,6 @@
 import Aeneas
 import Gzip.Code.Funs
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 import Gzip.Proofs.CrcImpl
 import Gzip.Proofs.WordPrefix
 import Gzip.Proofs.DeBruijn
@@ -662,7 +662,7 @@ theorem first_length_spec (data : Aeneas.Std.Slice U8) (p q stop : Usize)
 /-- The match predicate gives the specification's overlapping-copy semantics. -/
 theorem copy_of_equal_run (data : List U8) (p q n : ℕ)
     (hq : q < p) (hbound : p + n ≤ data.length) (he : EqualRun data p q n) :
-    Gzip.Spec.copy_spec (data.take p) ((p - q : ℕ) : ℤ) n (data.take (p + n)) := by
+    Gzip.Old.copy_spec (data.take p) ((p - q : ℕ) : ℤ) n (data.take (p + n)) := by
   have hp : p ≤ data.length := by omega
   have hlen : (data.take p).length = p := List.length_take_of_le hp
   have hlen' : (data.take (p + n)).length = p + n := List.length_take_of_le hbound

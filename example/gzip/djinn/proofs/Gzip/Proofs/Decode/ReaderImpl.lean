@@ -2,7 +2,7 @@ import Gzip.Proofs.Decode.CrcImpl
 import Gzip.Proofs.Decode.Encoding
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.Decoding Gzip.Proofs.Decode.Parsing Gzip.Proofs.Decode.RoundTrip
 
 namespace Gzip.Proofs.Decode.ReaderImpl

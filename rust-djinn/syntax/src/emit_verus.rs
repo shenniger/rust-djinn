@@ -21,7 +21,7 @@
 //! instead still verifies, the wrapper then unfolding the definition.
 
 use crate::ast::*;
-use crate::lower::Lowered;
+use crate::lowered::Lowered;
 use crate::lower_verus::{eq_fn_name, eq_term, exec_type, needs_eq_with, quant, verus_ident, view_term, view_type};
 use crate::types::TypeNames;
 use std::collections::HashMap;

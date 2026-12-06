@@ -4,7 +4,7 @@ import Gzip.Proofs.Decode.WindowFacts
 import Gzip.Proofs.Decode.SubsliceImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.PeekFacts Gzip.Proofs.Decode.WideFacts Gzip.Proofs.Decode.WindowFacts
 open Gzip.Proofs.Decode.SubsliceImpl
 

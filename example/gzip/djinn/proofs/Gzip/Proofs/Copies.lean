@@ -4,7 +4,7 @@ import Gzip.Proofs.Tables
 import Gzip.Proofs.Encoder
 
 open Aeneas Std Result
-open Gzip.solution Gzip.Spec Gzip.Proofs.Writer Gzip.Proofs.Symbols Gzip.Proofs.Indices Gzip.Proofs.Huffman
+open Gzip.solution Gzip.Old Gzip.Proofs.Writer Gzip.Proofs.Symbols Gzip.Proofs.Indices Gzip.Proofs.Huffman
 
 set_option maxHeartbeats 2000000
 set_option maxRecDepth 2000

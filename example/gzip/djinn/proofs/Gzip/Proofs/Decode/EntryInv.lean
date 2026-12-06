@@ -8,7 +8,7 @@ entry is right as long as at most 53 bits were taken since; when no refill was p
 entry may be stale, but then the window is too short for the fast path. -/
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.WindowFacts Gzip.Proofs.Decode.WindowImpl
 
 namespace Gzip.Proofs.Decode.EntryInv

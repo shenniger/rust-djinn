@@ -1,7 +1,7 @@
 import Gzip.Proofs.Decode.RoundTrip
 
 open Aeneas Std
-open Gzip.Spec Gzip.Proofs.Decode.Decoding Gzip.Proofs.Decode.Huffman Gzip.Proofs.Decode.Parsing Gzip.Proofs.Decode.RoundTrip
+open Gzip.Old Gzip.Proofs.Decode.Decoding Gzip.Proofs.Decode.Huffman Gzip.Proofs.Decode.Parsing Gzip.Proofs.Decode.RoundTrip
 
 namespace Gzip.Proofs.Decode.Encoding
 

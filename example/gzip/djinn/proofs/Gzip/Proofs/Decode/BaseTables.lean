@@ -1,7 +1,7 @@
 import Gzip.Proofs.Decode.TablesImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.Proofs.Decode.Encoding
+open Gzip.Old Gzip.Proofs.Decode.Encoding
 
 namespace Gzip.Proofs.Decode.BaseTables
 

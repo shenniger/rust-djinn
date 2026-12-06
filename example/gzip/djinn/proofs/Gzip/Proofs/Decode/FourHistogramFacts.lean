@@ -2,7 +2,7 @@ import Gzip.Proofs.Decode.CodewordImpl
 import Gzip.Vocab
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.CodewordImpl
 
 namespace Gzip.Proofs.Decode.FourHistogramFacts

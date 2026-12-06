@@ -1,7 +1,7 @@
 import Gzip.Proofs.Decode.ReaderImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.Parsing
 
 namespace Gzip.Proofs.Decode.StoredImpl
@@ -202,7 +202,11 @@ theorem decode_stored_correct (s : Aeneas.Std.Slice U8) (r : Reader) (out : allo
       · rwa [← r1_post2]
       · have he : (i.val : ℤ) = (pos r + 7) / 8 + 2 := by omega
         rw [← he]
-        have hsum : (value1.val : ℤ) = 65535 - value.val := by scalar_tac
+        have hsum : (value1.val : ℤ) = 65535 - value.val := by
+          have h65v : i2.val = 65535 := by
+            have h := ‹¬(i2 != 65535#u32) = true›
+            simpa using h
+          omega
         rwa [← hsum]
       · scalar_tac
       · rw [i9_post3]

@@ -1,7 +1,7 @@
 import Gzip.Proofs.Decode.RunImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.Proofs.Decode.RunImpl Gzip.Proofs.Decode.ReaderImpl
+open Gzip.Old Gzip.Proofs.Decode.RunImpl Gzip.Proofs.Decode.ReaderImpl
 open Gzip.Proofs.Decode.Parsing Gzip.Proofs.Decode.RoundTrip
 
 namespace Gzip.Proofs.Decode.LengthsFacts

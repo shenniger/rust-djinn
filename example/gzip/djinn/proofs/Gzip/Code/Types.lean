@@ -2,6 +2,7 @@
 -- [gzip]: type definitions
 module
 public import Aeneas
+public import Gzip.Code.TypesExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -10,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -20,20 +22,20 @@ set_option maxRecDepth 2048
 namespace Gzip
 
 /-- [gzip::solution::Writer]
-    Source: 'src/../djinn/solution/mod.rs', lines 133:0-137:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Writer where
   out : alloc.vec.Vec Std.U8
   bits : Std.U64
   count : Std.U32
 
 /-- [gzip::solution::Plan]
-    Source: 'src/../djinn/solution/mod.rs', lines 463:0-466:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Plan where
   lengths : alloc.vec.Vec Std.U16
   distances : alloc.vec.Vec Std.U16
 
 /-- [gzip::solution::Parsed]
-    Source: 'src/../djinn/solution/mod.rs', lines 656:0-663:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Parsed where
   plan : solution.Plan
   lsym : alloc.vec.Vec Std.U8
@@ -43,14 +45,14 @@ structure solution.Parsed where
   fused : Bool
 
 /-- [gzip::solution::Code]
-    Source: 'src/../djinn/solution/mod.rs', lines 1551:0-1555:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Code where
   lens : alloc.vec.Vec Std.U8
   words : alloc.vec.Vec Std.Usize
   rev : alloc.vec.Vec Std.U32
 
 /-- [gzip::solution::Tables]
-    Source: 'src/../djinn/solution/mod.rs', lines 1989:0-1996:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Tables where
   lit : solution.Code
   dist : solution.Code
@@ -60,16 +62,247 @@ structure solution.Tables where
   hclen : Std.Usize
 
 /-- [gzip::solution::Pending]
-    Source: 'src/../djinn/solution/mod.rs', lines 2502:0-2506:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Pending where
   start : Std.Usize
   parsed : solution.Parsed
   cost : Std.Usize
 
 /-- [gzip::solution::Reader]
-    Source: 'src/../djinn/solution/mod.rs', lines 2874:0-2874:39 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Reader where
   byte : Std.Usize
   bit : Std.U32
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_bit]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_bit (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_field]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_field (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → spec.djinn_ghost_bit.Z
+    → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_code]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_code (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → spec.djinn_ghost_bit.Z
+    → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_u16le]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_u16le (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_shorter]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_shorter (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → spec.djinn_ghost_bit.Z
+    → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_earlier]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_earlier (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → spec.djinn_ghost_bit.Z
+    → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_codeword]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_codeword (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_fixedlen]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_fixedlen (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_lbase]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_lbase (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_lextra]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_lextra (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_dbase]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_dbase (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_dextra]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_dextra (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_symbol]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_symbol (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Slice Std.U8 → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_symbols]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_symbols (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Slice Std.U8 → Slice
+    Std.U8 → Slice Std.U8 → Slice Std.U8 → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_append]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_append (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Result (alloc.vec.Vec
+    Std.U8)
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_copy]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_copy (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → spec.djinn_ghost_bit.Z
+    → Result (alloc.vec.Vec Std.U8)
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_lengths]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_lengths (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Slice Std.U8 →
+    spec.djinn_ghost_bit.Z → Slice Std.U8 → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_valid]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_valid (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Result Bool
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_stored]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_stored (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Slice Std.U8 → Slice
+    Std.U8 → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_fixedlit]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_fixedlit (Self : Type _) where
+  call : Self → Result (alloc.vec.Vec Std.U8)
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_fixeddist]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_fixeddist (Self : Type _) where
+  call : Self → Result (alloc.vec.Vec Std.U8)
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_tables]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_tables (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Slice Std.U8 → Slice
+    Std.U8 → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_block]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_block (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Slice Std.U8 → Slice
+    Std.U8 → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_blocks]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_blocks (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Slice Std.U8 → Slice
+    Std.U8 → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_xor]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_xor (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → spec.djinn_ghost_bit.Z → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_crcbit]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_crcbit (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_crcbits]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_crcbits (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → spec.djinn_ghost_bit.Z → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_crcreg]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_crcreg (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_flag]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_flag (Self : Type _) where
+  call : Self → spec.djinn_ghost_bit.Z → spec.djinn_ghost_bit.Z → Result Bool
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_zero]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_zero (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_header]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_header (Self : Type _) where
+  call : Self → Slice Std.U8 → Result spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_u32le]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_u32le (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_bit.Z → Result
+    spec.djinn_ghost_bit.Z
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_crc32]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_crc32 (Self : Type _) where
+  call : Self → Slice Std.U8 → Result Std.U32
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_member]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_member (Self : Type _) where
+  call : Self → Slice Std.U8 → Result (alloc.vec.Vec Std.U8)
+
+/-- Trait declaration: [gzip::spec::DjinnRel_bit_decompress]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_bit_decompress (Self : Type _) where
+  call : Self → Slice Std.U8 → Result (Option (alloc.vec.Vec Std.U8))
 
 end Gzip

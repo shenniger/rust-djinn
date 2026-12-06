@@ -12,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -25,15 +26,15 @@ noncomputable section
 namespace StrMap
 
 /-- Trait implementation: [core::borrow::{impl core::borrow::Borrow<T> for T}]
-    Source: '/rustc/library/core/src/borrow.rs', lines 212:0-212:37
+    Source: '/rustc/library/core/src/borrow.rs'
     Name pattern: [core::borrow::Borrow<@T, @T>] -/
 @[reducible, rust_trait_impl "core::borrow::Borrow<@T, @T>"]
-def core.borrow.Borrow.Blanket (T : Type) : core.borrow.Borrow T T := {
+def core.borrow.Borrow.Blanket (T : Type _) : core.borrow.Borrow T T := {
   borrow := core.borrow.Borrow.Blanket.borrow
 }
 
 /-- Trait implementation: [core::hash::impls::{impl core::hash::Hash for u32}]
-    Source: '/rustc/library/core/src/hash/mod.rs', lines 811:12-811:29
+    Source: '/rustc/library/core/src/hash/mod.rs'; this code is generated from a macro invocation at: '/rustc/library/core/src/hash/mod.rs', lines 831:4-844:5
     Name pattern: [core::hash::Hash<u32>] -/
 @[reducible, rust_trait_impl "core::hash::Hash<u32>"]
 def U32.Insts.CoreHashHash : core.hash.Hash Std.U32 := {
@@ -42,7 +43,7 @@ def U32.Insts.CoreHashHash : core.hash.Hash Std.U32 := {
 }
 
 /-- Trait implementation: [std::hash::random::{impl core::hash::Hasher for std::hash::random::DefaultHasher}]
-    Source: '/rustc/library/std/src/hash/random.rs', lines 125:0-125:29
+    Source: '/rustc/library/std/src/hash/random.rs'
     Name pattern: [core::hash::Hasher<std::hash::random::DefaultHasher>] -/
 @[reducible, rust_trait_impl
   "core::hash::Hasher<std::hash::random::DefaultHasher>"]
@@ -53,7 +54,7 @@ def std.hash.random.DefaultHasher.Insts.CoreHashHasher : core.hash.Hasher
 }
 
 /-- Trait implementation: [std::hash::random::{impl core::hash::BuildHasher<std::hash::random::DefaultHasher> for std::hash::random::RandomState}]
-    Source: '/rustc/library/std/src/hash/random.rs', lines 80:0-80:32
+    Source: '/rustc/library/std/src/hash/random.rs'
     Name pattern: [core::hash::BuildHasher<std::hash::random::RandomState, std::hash::random::DefaultHasher>] -/
 @[reducible, rust_trait_impl
   "core::hash::BuildHasher<std::hash::random::RandomState, std::hash::random::DefaultHasher>"]
@@ -66,17 +67,17 @@ def std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher :
 }
 
 /-- [strmap::solution::byte_len]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-5:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.byte_len (s : String) : Result Std.Usize := do
   alloc.string.String.len s
 
 /-- [strmap::solution::has_key]:
-    Source: 'src/../djinn/solution/mod.rs', lines 7:0-9:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.has_key
   (m : std.collections.hash.map.HashMap Std.U32 Std.U64
-  std.hash.random.RandomState Global) (k : Std.U32) :
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32) :
   Result Bool
   := do
   std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
@@ -86,11 +87,11 @@ def solution.has_key
     m k
 
 /-- [strmap::solution::lookup]:
-    Source: 'src/../djinn/solution/mod.rs', lines 11:0-13:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.lookup
   (m : std.collections.hash.map.HashMap Std.U32 Std.U64
-  std.hash.random.RandomState Global) (k : Std.U32) :
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32) :
   Result (Option Std.U64)
   := do
   let o ←
@@ -101,7 +102,7 @@ def solution.lookup
   core.option.OptionShared0T.copied core.marker.CopyU64 o
 
 /-- [strmap::spec::bump]:
-    Source: 'src/spec.rs', lines 10:0-12:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.bump (x : Std.U32) : Result Std.U32 := do
   if x < 1000000#u32
@@ -109,11 +110,11 @@ def spec.bump (x : Std.U32) : Result Std.U32 := do
   else ok x
 
 /-- [strmap::solution::lookup_next]:
-    Source: 'src/../djinn/solution/mod.rs', lines 15:0-17:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.lookup_next
   (m : std.collections.hash.map.HashMap Std.U32 Std.U64
-  std.hash.random.RandomState Global) (k : Std.U32) :
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32) :
   Result (Option Std.U64)
   := do
   let i ← spec.bump k
@@ -125,39 +126,83 @@ def solution.lookup_next
   core.option.OptionShared0T.copied core.marker.CopyU64 o
 
 /-- [strmap::spec::byte_len]:
-    Source: 'src/spec.rs', lines 14:0-33:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.byte_len (s : String) : Result Std.Usize := do
   solution.byte_len s
 
 /-- [strmap::spec::has_key]:
-    Source: 'src/spec.rs', lines 14:0-33:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.has_key
   (m : std.collections.hash.map.HashMap Std.U32 Std.U64
-  std.hash.random.RandomState Global) (k : Std.U32) :
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32) :
   Result Bool
   := do
   solution.has_key m k
 
 /-- [strmap::spec::lookup]:
-    Source: 'src/spec.rs', lines 14:0-33:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.lookup
   (m : std.collections.hash.map.HashMap Std.U32 Std.U64
-  std.hash.random.RandomState Global) (k : Std.U32) :
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32) :
   Result (Option Std.U64)
   := do
   solution.lookup m k
 
 /-- [strmap::spec::lookup_next]:
-    Source: 'src/spec.rs', lines 14:0-33:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.lookup_next
   (m : std.collections.hash.map.HashMap Std.U32 Std.U64
-  std.hash.random.RandomState Global) (k : Std.U32) :
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32) :
   Result (Option Std.U64)
   := do
   solution.lookup_next m k
+
+/-- [strmap::spec::djinn_leaf_byte_len_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_byte_len_0 (s : String) (r : Std.Usize) : Result Bool := do
+  let z ← spec.djinn_ghost_byte_len.Z.of_usize r
+  let z1 ← spec.djinn_ghost_byte_len.str_len s
+  spec.djinn_ghost_byte_len.Z.eq z z1
+
+/-- [strmap::spec::djinn_leaf_has_key_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_has_key_0
+  (m : std.collections.hash.map.HashMap Std.U32 Std.U64
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32) (r : Bool) :
+  Result Bool
+  := do
+  let b ← spec.djinn_ghost_byte_len.map_contains_key m k
+  ok (r = b)
+
+/-- [strmap::spec::djinn_leaf_lookup_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_lookup_0
+  (m : std.collections.hash.map.HashMap Std.U32 Std.U64
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32)
+  (r : Option Std.U64) :
+  Result Bool
+  := do
+  let o ← spec.djinn_ghost_byte_len.map_get m k
+  spec.djinn_ghost_byte_len.eq r o
+
+/-- [strmap::spec::djinn_leaf_lookup_next_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_lookup_next_0
+  (m : std.collections.hash.map.HashMap Std.U32 Std.U64
+  std.hash.random.RandomState alloc.alloc.Global) (k : Std.U32)
+  (r : Option Std.U64) :
+  Result Bool
+  := do
+  let i ← spec.bump k
+  let o ← spec.djinn_ghost_byte_len.map_get m i
+  spec.djinn_ghost_byte_len.eq r o
 
 end StrMap

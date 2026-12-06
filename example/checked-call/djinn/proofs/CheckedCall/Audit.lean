@@ -83,7 +83,12 @@ def sameStatement (env : Environment) (refFind : Name → Option ConstantInfo) (
 def moduleConstants (m : Name) : IO (Std.HashMap Name ConstantInfo × Array Import) := do
   let base ← findOLean m
   let priv := OLeanLevel.adjustFileName base .private
-  let files := if (← priv.pathExists) then #[base, priv] else #[base]
+  -- a `.private` part that is only the 96-byte olean header holds nothing (a
+  -- module whose every definition is exposed); reading it beside a base part
+  -- with constants crashes the reader (Lean 4.35), so it is skipped
+  let privExists ← priv.pathExists
+  let privSize : UInt64 ← if privExists then (·.byteSize) <$> priv.metadata else pure 0
+  let files := if privExists && privSize > 96 then #[base, priv] else #[base]
   let parts ← readModuleDataParts files
   let mut cs : Std.HashMap Name ConstantInfo := {}
   let mut imps : Array Import := #[]

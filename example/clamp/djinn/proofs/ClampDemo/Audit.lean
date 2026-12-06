@@ -3,7 +3,7 @@
     only `Lean` and reads the built modules as data, so nothing `Proofs`
     defines takes part. Per obligation: declared by
     `Obligations.lean` with the statement `Statements.lean` elaborates without
-    `Proofs`; only propext, Classical.choice and Quot.sound as axioms; and
+    `Proofs`; only propext, Classical.choice, Quot.sound and Djinn.Vocab.platform_64 as axioms; and
     every constant of this package it reaches checked again by the kernel. -/
 import Lean
 open Lean
@@ -30,7 +30,7 @@ def obligations : Array Name := #[
   nm ["ClampDemo", "Obligations", "max", "impl_correct"],
   nm ["ClampDemo", "Obligations", "max", "exists"]]
 
-def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"]]
+def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]]
 
 abbrev EnvM := ReaderT Environment Id
 
@@ -88,7 +88,12 @@ def sameStatement (env : Environment) (refFind : Name → Option ConstantInfo) (
 def moduleConstants (m : Name) : IO (Std.HashMap Name ConstantInfo × Array Import) := do
   let base ← findOLean m
   let priv := OLeanLevel.adjustFileName base .private
-  let files := if (← priv.pathExists) then #[base, priv] else #[base]
+  -- a `.private` part that is only the 96-byte olean header holds nothing (a
+  -- module whose every definition is exposed); reading it beside a base part
+  -- with constants crashes the reader (Lean 4.35), so it is skipped
+  let privExists ← priv.pathExists
+  let privSize : UInt64 ← if privExists then (·.byteSize) <$> priv.metadata else pure 0
+  let files := if privExists && privSize > 96 then #[base, priv] else #[base]
   let parts ← readModuleDataParts files
   let mut cs : Std.HashMap Name ConstantInfo := {}
   let mut imps : Array Import := #[]
@@ -190,7 +195,8 @@ def replayUntrusted (build : String) : IO Nat := do
         | .ctorInfo v => todo := v.induct :: todo
         | .recInfo v => todo := v.all ++ todo
         | _ => pure ()
-  discard <| base.replay newC
+  -- the kernel's own environment (`Environment.replay` is deprecated since Lean 4.35)
+  discard <| Lean.Kernel.Environment.replay newC base.toKernelEnv
   return newC.size
 
 def phaseReplay : IO Unit := do

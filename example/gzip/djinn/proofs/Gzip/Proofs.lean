@@ -1,522 +1,72 @@
-/-  Proofs.lean — the implementer's file. Written once by `cargo djinn
-    translate`, never overwritten. Replace every `sorry`; add any helper
-    lemmas you need (loop invariants, bridging lemmas) in this file. -/
+/-  Proofs.lean — the implementer's file: one theorem per obligation of `Obligations.lean`.
+
+    The specification is lowered to leaves (`Gzip.Spec`); the proof corpus in `Gzip/Proofs/*`
+    is written against the former first-order lowering (`Gzip.Old`, in `Proofs/OldSpec.lean`).
+    `Proofs/Bridge*.lean` prove every relation equivalent to its former form; each obligation is
+    proved through that bridge: `wf` by evaluating the leaf on the bounds the former form gives,
+    `impl_correct` by the implementation proofs of the corpus. -/
 import Aeneas
 import Gzip.Spec
 import Gzip.Code.Funs
 import Gzip.Vocab
-import Gzip.Proofs.CrcImpl
-import Gzip.Proofs.Encoder
-import Gzip.Proofs.Writer
-import Gzip.Proofs.Bits
-import Gzip.Proofs.Matches
-import Gzip.Proofs.Chains
-import Gzip.Proofs.Costs
-import Gzip.Proofs.Huffman
-import Gzip.Proofs.Plans
-import Gzip.Proofs.Reverse
-import Gzip.Proofs.Dp
-import Gzip.Proofs.Passes
-import Gzip.Proofs.Greedy
-import Gzip.Proofs.Symbols
-import Gzip.Proofs.Indices
-import Gzip.Proofs.Copies
-import Gzip.Proofs.Encoding
-import Gzip.Proofs.Tokens
-import Gzip.Proofs.Codes
-import Gzip.Proofs.Dyn
-import Gzip.Proofs.Header
-import Gzip.Proofs.Tables
-import Gzip.Proofs.Symbolize
-import Gzip.Proofs.Huff
-import Gzip.Proofs.Canon
-import Gzip.Proofs.Histogram
-import Gzip.Proofs.Rle
-import Gzip.Proofs.Body
-import Gzip.Proofs.Build
-import Gzip.Proofs.DynBlock
+import Gzip.Proofs.Bridge3
 import Gzip.Proofs.Member
-import Gzip.Proofs.Decode.SpecCounterexample
-import Gzip.Proofs.Decode.Decoding
-import Gzip.Proofs.Decode.Parsing
-import Gzip.Proofs.Decode.RoundTrip
-import Gzip.Proofs.Decode.Encoding
-import Gzip.Proofs.Decode.CrcImpl
-import Gzip.Proofs.Decode.ReaderImpl
-import Gzip.Proofs.Decode.HeaderImpl
-import Gzip.Proofs.Decode.TablesImpl
-import Gzip.Proofs.Decode.CodewordImpl
-import Gzip.Proofs.Decode.SymbolImpl
-import Gzip.Proofs.Decode.CopyImpl
-import Gzip.Proofs.Decode.SymbolsImpl
-import Gzip.Proofs.Decode.LengthsImpl
-import Gzip.Proofs.Decode.DynamicImpl
 import Gzip.Proofs.Decode.DecompressImpl
+import Gzip.Proofs.CrcImpl
 import Mathlib.Tactic.IntervalCases
 
-set_option maxHeartbeats 2000000
+set_option maxHeartbeats 4000000
+set_option linter.unusedVariables false
+set_option linter.unusedSimpArgs false
+set_option linter.deprecated false
 
 open Aeneas Std Result
 open Gzip.Spec
 open Djinn.Vocab
+open Gzip.Proofs.Bridge
+open scoped Classical
 
 namespace Gzip.Proofs
 
-/-! ## bit -/
 
-theorem bit.wf :
-    ∀ (s : List U8) (i : ℤ) (b : ℤ),
-      bit_spec s i b →
-      (8 ≠ 0) ∧ (0 ≤ (i / 8) ∧ (i / 8) < (s.length : ℤ)) ∧ (8 ≠ 0) ∧ (0 ≤ (i % 8)) ∧ ((2 ^ ((i % 8)).toNat) ≠ 0) ∧ (2 ≠ 0) := by
-  intro s i b h
-  obtain ⟨_, hi, _⟩ := h
-  have hp : (2 : ℕ) ^ (i % 8).toNat ≠ 0 := pow_ne_zero _ (by norm_num)
-  exact ⟨by norm_num, by omega, by norm_num, by omega, hp, by norm_num⟩
+/-! ## Tools: evaluating a leaf on known bounds and selection outputs -/
 
-/-! ## field -/
+theorem two_pow_eq_zero_false (n : ℕ) : ((2 : ℤ) ^ n = 0) ↔ False := by simp
 
-theorem field.wf :
-    ∀ (s : List U8) (i : ℤ) (n : ℤ) (v : ℤ),
-      field_spec s i n v →
-      ¬(n = 0) → ∀ v_call0 : ℤ, bit_spec s i v_call0 → (field_pre s (i + 1) (n - 1)) := by
-  intro s i n v h hn x hx
-  rw [field_spec] at h
-  simp only [field_pre] at *
-  omega
+theorem poly_val : (Gzip.spec.POLY.val : ℤ) = 3988292384 := by simp [Gzip.spec.POLY]
 
-/-! ## code -/
+theorem maxout_val_nat : Gzip.spec.MAXOUT.val = 1073741824 := by simp [Gzip.spec.MAXOUT]
 
-theorem code.wf :
-    ∀ (s : List U8) (i : ℤ) (n : ℤ) (v : ℤ),
-      code_spec s i n v →
-      ¬(n = 0) → (code_pre s i (n - 1)) := by
-  intro s i n v h hn
-  rw [code_spec] at h
-  simp only [code_pre] at *
-  omega
+theorem ite_ok_ok_exists {T : Type} (c : Prop) [Decidable c] (a b : T) : ∃ r, (if c then ok a else ok b) = ok r := by
+  split <;> exact ⟨_, rfl⟩
 
-/-! ## u16le -/
+/-- `∃ r_, leaf … = ok r_`: unfold the leaf, reduce the partial operations on bounds `omega` sees,
+    rewrite the selection calls by the given outputs. -/
+syntax "leaf_ok" (Lean.Parser.Tactic.simpArgs)? : tactic
+macro_rules
+  | `(tactic| leaf_ok [$ts,*]) => `(tactic| simp (disch := omega) only [djinn_leaves, IScalar.ofInt_val_eq,
+  bind_ok, dite_ok_of, ite_fail_of, ite_ok_of, ok.injEq, exists_eq', exists_eq, two_pow_eq_zero_false, if_false,
+  ite_false, ite_true, if_true, Int.toNat_natCast, Int.reduceToNat, maxout_val, poly_val, deref_val, Slice.from_val,
+  Aeneas.Std.lift, exists_const, Bool.false_eq_true, Bool.true_eq_false, eq_self_iff_true, decide_eq_true_eq,
+  decide_eq_false_iff_not, Option.isSome_some, Option.isSome_none, ite_ok_ok_exists, $ts,*])
+  | `(tactic| leaf_ok) => `(tactic| simp (disch := omega) only [djinn_leaves, IScalar.ofInt_val_eq,
+  bind_ok, dite_ok_of, ite_fail_of, ite_ok_of, ok.injEq, exists_eq', exists_eq, two_pow_eq_zero_false, if_false,
+  ite_false, ite_true, if_true, Int.toNat_natCast, Int.reduceToNat, maxout_val, poly_val, deref_val, Slice.from_val,
+  Aeneas.Std.lift, exists_const, Bool.false_eq_true, Bool.true_eq_false, eq_self_iff_true, decide_eq_true_eq,
+  decide_eq_false_iff_not, Option.isSome_some, Option.isSome_none, ite_ok_ok_exists])
 
-theorem u16le.wf :
-    ∀ (s : List U8) (i : ℤ) (v : ℤ),
-      u16le_spec s i v →
-      (0 ≤ i ∧ i < (s.length : ℤ)) ∧ (0 ≤ (i + 1) ∧ (i + 1) < (s.length : ℤ)) := by
-  intro s i v h
-  obtain ⟨_, hi, _⟩ := h
-  omega
+macro "leaf_ok!" : tactic => `(tactic| (leaf_ok; try (split_ifs <;> leaf_ok)))
 
-/-! ## u32le -/
+/-- A leaf bound to a Bool: `leaf = ok b` as `b = decide …`. -/
+macro "leaf_bool" "at" h:ident : tactic => `(tactic| simp (disch := omega) only [djinn_leaves, IScalar.ofInt_val_eq,
+  bind_ok, dite_ok_of, ite_fail_of, ite_ok_of, ok.injEq, ite_ok_decide, ite_ok_decide', Int.toNat_natCast,
+  Int.reduceToNat, deref_val, Slice.from_val] at $h:ident)
 
-/-! ## shorter -/
+/-- The measure side of a recursive call's selection relation. -/
+macro "meas" : tactic => `(tactic| (simp only [djinn_leaves, measure_ok]; omega))
 
-theorem shorter.wf :
-    ∀ (lens : List U8) (k : ℤ) (n : ℤ) (c : ℤ),
-      shorter_spec lens k n c →
-      (¬(k = 0) → (0 ≤ (k - 1) ∧ (k - 1) < (lens.length : ℤ))) ∧
-      (¬(k = 0) → 1 ≤ ((lens[(k - 1).toNat]!).val : ℤ) → (0 ≤ (k - 1) ∧ (k - 1) < (lens.length : ℤ))) ∧
-      (¬(k = 0) → (1 ≤ ((lens[(k - 1).toNat]!).val : ℤ) ∧ ((lens[(k - 1).toNat]!).val : ℤ) < n) → (shorter_pre lens (k - 1) n)) ∧
-      (¬(k = 0) → (1 ≤ ((lens[(k - 1).toNat]!).val : ℤ) ∧ ((lens[(k - 1).toNat]!).val : ℤ) < n) → ∀ v_call0 : ℤ, shorter_spec lens (k - 1) n v_call0 → (0 ≤ (k - 1) ∧ (k - 1) < (lens.length : ℤ)) ∧ (0 ≤ (n - ((lens[(k - 1).toNat]!).val : ℤ)))) ∧
-      (¬(k = 0) → ¬((1 ≤ ((lens[(k - 1).toNat]!).val : ℤ) ∧ ((lens[(k - 1).toNat]!).val : ℤ) < n)) → (shorter_pre lens (k - 1) n)) := by
-  intro lens k n c h
-  rw [shorter_spec] at h
-  simp only [shorter_pre] at *
-  split_conjs <;> intros <;> omega
-
-/-! ## earlier -/
-
-theorem earlier.wf :
-    ∀ (lens : List U8) (k : ℤ) (n : ℤ) (c : ℤ),
-      earlier_spec lens k n c →
-      (¬(k = 0) → (0 ≤ (k - 1) ∧ (k - 1) < (lens.length : ℤ))) ∧
-      (¬(k = 0) → ((lens[(k - 1).toNat]!).val : ℤ) = n → (earlier_pre lens (k - 1) n)) ∧
-      (¬(k = 0) → ¬(((lens[(k - 1).toNat]!).val : ℤ) = n) → (earlier_pre lens (k - 1) n)) := by
-  intro lens k n c h
-  rw [earlier_spec] at h
-  simp only [earlier_pre] at *
-  split_conjs <;> intros <;> omega
-
-/-! ## codeword -/
-
-theorem codeword.wf :
-    ∀ (lens : List U8) (sym : ℤ) (c : ℤ),
-      codeword_spec lens sym c →
-      ((0 ≤ sym ∧ sym < (lens.length : ℤ)) ∧ (shorter_pre lens (lens.length : ℤ) ((lens[sym.toNat]!).val : ℤ))) ∧
-      (∀ v_call0 : ℤ, shorter_spec lens (lens.length : ℤ) ((lens[sym.toNat]!).val : ℤ) v_call0 → (0 ≤ sym ∧ sym < (lens.length : ℤ)) ∧ (earlier_pre lens sym ((lens[sym.toNat]!).val : ℤ))) := by
-  intro lens sym c h
-  obtain ⟨_, hs, _⟩ := h
-  simp only [shorter_pre, earlier_pre]
-  split_conjs <;> intros <;> omega
-
-/-! ## valid -/
-
-theorem valid.wf :
-    ∀ (lens : List U8) (n : ℤ) (b : Bool),
-      valid_spec lens n b →
-      ((∀ l, l ∈ lens → (l.val : ℤ) ≤ n) → (shorter_pre lens (lens.length : ℤ) (n + 1))) ∧
-      ((∀ l, l ∈ lens → (l.val : ℤ) ≤ n) → ∀ v_call0 : ℤ, shorter_spec lens (lens.length : ℤ) (n + 1) v_call0 → (0 ≤ (n + 1))) := by
-  intro lens n b h
-  obtain ⟨hn, _⟩ := h
-  simp only [valid_pre] at hn
-  simp only [shorter_pre]
-  split_conjs <;> intros <;> omega
-
-/-! ## symbol -/
-
-theorem symbol.wf :
-    ∀ (s : List U8) (i : ℤ) (lens : List U8) (sym : ℤ),
-      symbol_spec s i lens sym →
-      ((0 ≤ sym ∧ sym < (lens.length : ℤ))) ∧
-      (∀ v_call0 : ℤ, codeword_spec lens sym v_call0 → (0 ≤ sym ∧ sym < (lens.length : ℤ)) ∧ (code_pre s i ((lens[sym.toNat]!).val : ℤ))) := by
-  intro s i lens sym h
-  obtain ⟨_, hs, hl, _⟩ := h
-  simp only [code_pre]
-  exact ⟨hs, fun _ _ => ⟨hs, by omega⟩⟩
-
-/-! ## fixedlen -/
-
-/-! ## fixedlit -/
-
-theorem fixedlit.wf :
-    ∀  (lens : List U8),
-      fixedlit_spec  lens →
-      ∀ k : ℤ, 0 ≤ k → k < 288 → (0 ≤ k ∧ k < (lens.length : ℤ)) ∧ (0 ≤ k ∧ k < (lens.length : ℤ)) := by
-  intro lens h k hk hk'
-  obtain ⟨_, hn, _⟩ := h
-  omega
-
-/-! ## fixeddist -/
-
-/-! ## lextra -/
-
-theorem lextra.ens_0 :
-    ∀ (k : ℤ) (e : ℤ),
-      lextra_spec k e → 0 ≤ e := by
-  intro k e h
-  obtain ⟨_, hk, he⟩ := h
-  by_cases hc : k < 8 ∨ k = 28
-  · have := he.1 hc
-    omega
-  · have := he.2 hc
-    omega
-
-theorem lextra.wf :
-    ∀ (k : ℤ) (e : ℤ),
-      lextra_spec k e →
-      ¬((k < 8 ∨ k = 28)) → (4 ≠ 0) := by
-  intros
-  norm_num
-
-/-! ## lbase -/
-
-theorem lbase.wf :
-    ∀ (k : ℤ) (b : ℤ),
-      lbase_spec k b →
-      (¬(k = 0) → ¬(k = 28) → (lbase_pre (k - 1))) ∧
-      (¬(k = 0) → ¬(k = 28) → ∀ v_call0 : ℤ, lbase_spec (k - 1) v_call0 → ∀ v_call1 : ℤ, lextra_spec (k - 1) v_call1 → (0 ≤ v_call1)) := by
-  intro k b h
-  rw [lbase_spec] at h
-  simp only [lbase_pre] at h ⊢
-  exact ⟨by intros; omega, fun _ _ _ _ _ he => lextra.ens_0 _ _ he⟩
-
-/-! ## dextra -/
-
-theorem dextra.ens_0 :
-    ∀ (k : ℤ) (e : ℤ),
-      dextra_spec k e → 0 ≤ e := by
-  intro k e h
-  obtain ⟨_, hk, he⟩ := h
-  by_cases hc : k < 4
-  · have := he.1 hc
-    omega
-  · have := he.2 hc
-    omega
-
-theorem dextra.wf :
-    ∀ (k : ℤ) (e : ℤ),
-      dextra_spec k e →
-      ¬(k < 4) → (2 ≠ 0) := by
-  intros
-  norm_num
-
-/-! ## dbase -/
-
-theorem dbase.wf :
-    ∀ (k : ℤ) (b : ℤ),
-      dbase_spec k b →
-      (¬(k = 0) → (dbase_pre (k - 1))) ∧
-      (¬(k = 0) → ∀ v_call0 : ℤ, dbase_spec (k - 1) v_call0 → ∀ v_call1 : ℤ, dextra_spec (k - 1) v_call1 → (0 ≤ v_call1)) := by
-  intro k b h
-  rw [dbase_spec] at h
-  simp only [dbase_pre] at h ⊢
-  exact ⟨by intros; omega, fun _ _ _ _ he => dextra.ens_0 _ _ he⟩
-
-/-! ## append -/
-
-theorem append.wf :
-    ∀ (prev : List U8) (x : ℤ) (out : List U8),
-      append_spec prev x out →
-      ((0 ≤ 0 ∧ 0 ≤ (prev.length : ℤ) ∧ (prev.length : ℤ) ≤ (out.length : ℤ))) ∧
-      ((0 ≤ (prev.length : ℤ) ∧ (prev.length : ℤ) < (out.length : ℤ))) := by
-  intro prev x out h
-  obtain ⟨_, hn, _⟩ := h
-  omega
-
-/-! ## copy -/
-
-theorem copy.wf :
-    ∀ (prev : List U8) (d : ℤ) (len : ℤ) (out : List U8),
-      copy_spec prev d len out →
-      ((0 ≤ 0 ∧ 0 ≤ (prev.length : ℤ) ∧ (prev.length : ℤ) ≤ (out.length : ℤ))) ∧
-      (∀ k : ℤ, (prev.length : ℤ) ≤ k → k < (out.length : ℤ) → (0 ≤ k ∧ k < (out.length : ℤ)) ∧ (0 ≤ (k - d) ∧ (k - d) < (out.length : ℤ))) := by
-  intro prev d len out h
-  obtain ⟨_, hd, hn, hp, _⟩ := h
-  have ht := congrArg List.length hp
-  simp only [List.drop_zero, List.length_take, Int.toNat_natCast] at ht
-  constructor
-  · omega
-  · intro k hk hk'
-    omega
-
-/-! ## symbols -/
-
-
-@[aesop safe forward]
-theorem symbol_bounds (s : List U8) (i : ℤ) (lens : List U8) (sym : ℤ)
-    (h : symbol_spec s i lens sym) : 0 ≤ sym ∧ sym < (lens.length : ℤ) := h.2.1
-
-@[aesop safe forward]
-theorem lbase_bounds (k b : ℤ) (h : lbase_spec k b) : 0 ≤ k := by
-  rw [lbase_spec] at h
-  exact h.1
-
-@[aesop safe forward]
-theorem dbase_bounds (k b : ℤ) (h : dbase_spec k b) : 0 ≤ k := by
-  rw [dbase_spec] at h
-  exact h.1
-
-@[aesop safe forward]
-theorem lengths_bounds (s : List U8) (i : ℤ) (cl : List U8) (p : ℤ) (all : List U8) (j : ℤ)
-    (h : lengths_spec s i cl p all j) : 0 ≤ p ∧ p ≤ (all.length : ℤ) := by
-  rw [lengths_spec] at h
-  exact h.1
-
-@[aesop safe forward]
-theorem field_bounds (s : List U8) (i n v : ℤ) (h : field_spec s i n v) : 0 ≤ n := by
-  rw [field_spec] at h
-  exact h.1
-
-@[aesop safe forward]
-theorem u16le_bounds (s : List U8) (i v : ℤ) (h : u16le_spec s i v) : 0 ≤ i ∧ 0 ≤ v := by
-  obtain ⟨_, hi, he⟩ := h
-  constructor
-  · omega
-  · rw [he]
-    positivity
-
-@[aesop safe forward]
-theorem prefix_length (a b : List U8) (h : b.take a.length = a) : a.length ≤ b.length := by
-  have := congrArg List.length h
-  simp only [List.length_take] at this
-  omega
-
-theorem cl_order_bounds (k : ℤ) (hk : 0 ≤ k) (hk' : k < 19) :
-    (([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val : ℤ) < 19 := by
-  interval_cases k <;> decide
-
-theorem symbols.wf :
-    ∀ (s : List U8) (i : ℤ) (lit : List U8) (dist : List U8) (prev : List U8) (out : List U8) (j : ℤ),
-      symbols_spec s i lit dist prev out j →
-      (∀ sym : ℤ, ∀ a : ℤ, (symbol_spec s i lit sym ∧ (symbol_spec s i lit sym → (a = (i + ((lit[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((lit[sym.toNat]!).val : ℤ)) → ((i < a ∧ a ≤ (8 * (s.length : ℤ))) ∧ ((i < a ∧ a ≤ (8 * (s.length : ℤ))) → ((sym = 256 → (out = prev ∧ j = a)) ∧ (¬(sym = 256) → ((sym < 256 → (∃ v_call0 : List U8, append_spec prev sym v_call0 ∧ (append_spec prev sym v_call0 → symbols_spec s a lit dist v_call0 out j))) ∧ (¬(sym < 256) → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) ∧ ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) → ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) ∧ ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) ∧ ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) → ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) ∧ ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call18 : List U8, copy_spec prev d len v_call18 ∧ (copy_spec prev d len v_call18 → symbols_spec s c lit dist v_call18 out j))))))))))))))))))))))))) → (0 ≤ sym ∧ sym < (lit.length : ℤ))) ∧
-      (∀ sym : ℤ, ∀ a : ℤ, (symbol_spec s i lit sym ∧ (symbol_spec s i lit sym → (a = (i + ((lit[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((lit[sym.toNat]!).val : ℤ)) → ((i < a ∧ a ≤ (8 * (s.length : ℤ))) ∧ ((i < a ∧ a ≤ (8 * (s.length : ℤ))) → ((sym = 256 → (out = prev ∧ j = a)) ∧ (¬(sym = 256) → ((sym < 256 → (∃ v_call0 : List U8, append_spec prev sym v_call0 ∧ (append_spec prev sym v_call0 → symbols_spec s a lit dist v_call0 out j))) ∧ (¬(sym < 256) → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) ∧ ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) → ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) ∧ ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) ∧ ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) → ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) ∧ ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call18 : List U8, copy_spec prev d len v_call18 ∧ (copy_spec prev d len v_call18 → symbols_spec s c lit dist v_call18 out j))))))))))))))))))))))))) → ¬(sym = 256) → ¬(sym < 256) → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) ∧ ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) → ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) ∧ ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) ∧ ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) → ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) ∧ ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call28 : List U8, copy_spec prev d len v_call28 ∧ (copy_spec prev d len v_call28 → symbols_spec s c lit dist v_call28 out j)))))))))))))) → (lbase_pre (sym - 257))) ∧
-      (∀ sym : ℤ, ∀ a : ℤ, (symbol_spec s i lit sym ∧ (symbol_spec s i lit sym → (a = (i + ((lit[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((lit[sym.toNat]!).val : ℤ)) → ((i < a ∧ a ≤ (8 * (s.length : ℤ))) ∧ ((i < a ∧ a ≤ (8 * (s.length : ℤ))) → ((sym = 256 → (out = prev ∧ j = a)) ∧ (¬(sym = 256) → ((sym < 256 → (∃ v_call0 : List U8, append_spec prev sym v_call0 ∧ (append_spec prev sym v_call0 → symbols_spec s a lit dist v_call0 out j))) ∧ (¬(sym < 256) → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) ∧ ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) → ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) ∧ ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) ∧ ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) → ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) ∧ ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call18 : List U8, copy_spec prev d len v_call18 ∧ (copy_spec prev d len v_call18 → symbols_spec s c lit dist v_call18 out j))))))))))))))))))))))))) → ¬(sym = 256) → ¬(sym < 256) → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) ∧ ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) → ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) ∧ ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) ∧ ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) → ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) ∧ ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call28 : List U8, copy_spec prev d len v_call28 ∧ (copy_spec prev d len v_call28 → symbols_spec s c lit dist v_call28 out j)))))))))))))) → ∀ v_call29 : ℤ, lbase_spec (sym - 257) v_call29 → ∀ v_call30 : ℤ, lextra_spec (sym - 257) v_call30 → (field_pre s a v_call30)) ∧
-      (∀ sym : ℤ, ∀ a : ℤ, (symbol_spec s i lit sym ∧ (symbol_spec s i lit sym → (a = (i + ((lit[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((lit[sym.toNat]!).val : ℤ)) → ((i < a ∧ a ≤ (8 * (s.length : ℤ))) ∧ ((i < a ∧ a ≤ (8 * (s.length : ℤ))) → ((sym = 256 → (out = prev ∧ j = a)) ∧ (¬(sym = 256) → ((sym < 256 → (∃ v_call0 : List U8, append_spec prev sym v_call0 ∧ (append_spec prev sym v_call0 → symbols_spec s a lit dist v_call0 out j))) ∧ (¬(sym < 256) → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) ∧ ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) → ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) ∧ ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) ∧ ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) → ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) ∧ ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call18 : List U8, copy_spec prev d len v_call18 ∧ (copy_spec prev d len v_call18 → symbols_spec s c lit dist v_call18 out j))))))))))))))))))))))))) → ¬(sym = 256) → ¬(sym < 256) → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) ∧ ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) → ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) ∧ ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) ∧ ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) → ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) ∧ ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call28 : List U8, copy_spec prev d len v_call28 ∧ (copy_spec prev d len v_call28 → symbols_spec s c lit dist v_call28 out j)))))))))))))) → (dbase_pre dc)) ∧
-      (∀ sym : ℤ, ∀ a : ℤ, (symbol_spec s i lit sym ∧ (symbol_spec s i lit sym → (a = (i + ((lit[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((lit[sym.toNat]!).val : ℤ)) → ((i < a ∧ a ≤ (8 * (s.length : ℤ))) ∧ ((i < a ∧ a ≤ (8 * (s.length : ℤ))) → ((sym = 256 → (out = prev ∧ j = a)) ∧ (¬(sym = 256) → ((sym < 256 → (∃ v_call0 : List U8, append_spec prev sym v_call0 ∧ (append_spec prev sym v_call0 → symbols_spec s a lit dist v_call0 out j))) ∧ (¬(sym < 256) → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) ∧ ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) → ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) ∧ ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) ∧ ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) → ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) ∧ ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call18 : List U8, copy_spec prev d len v_call18 ∧ (copy_spec prev d len v_call18 → symbols_spec s c lit dist v_call18 out j))))))))))))))))))))))))) → ¬(sym = 256) → ¬(sym < 256) → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) ∧ ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) → ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) ∧ ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) ∧ ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) → ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) ∧ ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call28 : List U8, copy_spec prev d len v_call28 ∧ (copy_spec prev d len v_call28 → symbols_spec s c lit dist v_call28 out j)))))))))))))) → ∀ v_call33 : ℤ, dbase_spec dc v_call33 → ∀ v_call34 : ℤ, dextra_spec dc v_call34 → (0 ≤ dc ∧ dc < (dist.length : ℤ)) ∧ (field_pre s (b + ((dist[dc.toNat]!).val : ℤ)) v_call34)) ∧
-      (∀ sym : ℤ, ∀ a : ℤ, (symbol_spec s i lit sym ∧ (symbol_spec s i lit sym → (a = (i + ((lit[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((lit[sym.toNat]!).val : ℤ)) → ((i < a ∧ a ≤ (8 * (s.length : ℤ))) ∧ ((i < a ∧ a ≤ (8 * (s.length : ℤ))) → ((sym = 256 → (out = prev ∧ j = a)) ∧ (¬(sym = 256) → ((sym < 256 → (∃ v_call0 : List U8, append_spec prev sym v_call0 ∧ (append_spec prev sym v_call0 → symbols_spec s a lit dist v_call0 out j))) ∧ (¬(sym < 256) → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) ∧ ((∃ v_call10 : ℤ, lbase_spec (sym - 257) v_call10 ∧ (∃ v_call11 : ℤ, lextra_spec (sym - 257) v_call11 ∧ (∃ v_call12 : ℤ, field_spec s a v_call11 v_call12 ∧ len = (v_call10 + v_call12)))) → ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) ∧ ((∃ v_call13 : ℤ, lextra_spec (sym - 257) v_call13 ∧ b = (a + v_call13)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) ∧ ((∃ v_call14 : ℤ, dbase_spec dc v_call14 ∧ (∃ v_call15 : ℤ, dextra_spec dc v_call15 ∧ (∃ v_call16 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call15 v_call16 ∧ d = (v_call14 + v_call16)))) → ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) ∧ ((∃ v_call17 : ℤ, dextra_spec dc v_call17 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call17)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call18 : List U8, copy_spec prev d len v_call18 ∧ (copy_spec prev d len v_call18 → symbols_spec s c lit dist v_call18 out j))))))))))))))))))))))))) → ¬(sym = 256) → ¬(sym < 256) → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) ∧ ((∃ v_call20 : ℤ, lbase_spec (sym - 257) v_call20 ∧ (∃ v_call21 : ℤ, lextra_spec (sym - 257) v_call21 ∧ (∃ v_call22 : ℤ, field_spec s a v_call21 v_call22 ∧ len = (v_call20 + v_call22)))) → ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) ∧ ((∃ v_call23 : ℤ, lextra_spec (sym - 257) v_call23 ∧ b = (a + v_call23)) → (symbol_spec s b dist dc ∧ (symbol_spec s b dist dc → ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) ∧ ((∃ v_call24 : ℤ, dbase_spec dc v_call24 ∧ (∃ v_call25 : ℤ, dextra_spec dc v_call25 ∧ (∃ v_call26 : ℤ, field_spec s (b + ((dist[dc.toNat]!).val : ℤ)) v_call25 v_call26 ∧ d = (v_call24 + v_call26)))) → ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) ∧ ((∃ v_call27 : ℤ, dextra_spec dc v_call27 ∧ c = ((b + ((dist[dc.toNat]!).val : ℤ)) + v_call27)) → ((a < c ∧ c ≤ (8 * (s.length : ℤ))) ∧ ((a < c ∧ c ≤ (8 * (s.length : ℤ))) → (∃ v_call28 : List U8, copy_spec prev d len v_call28 ∧ (copy_spec prev d len v_call28 → symbols_spec s c lit dist v_call28 out j)))))))))))))) → ∀ v_call36 : ℤ, dextra_spec dc v_call36 → (0 ≤ dc ∧ dc < (dist.length : ℤ))) := by
-  intro s i lit dist prev out j h
-  simp only [lbase_pre, dbase_pre, field_pre]
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro sym a hh
-    exact symbol_bounds s i lit sym hh.1
-  · intro sym a hh hn hg len b dc d c hc
-    obtain ⟨v, hv, _⟩ := hc.1
-    exact lbase_bounds _ _ hv
-  · intro sym a hh hn hg len b dc d c hc v hv e he
-    exact lextra.ens_0 _ _ he
-  · intro sym a hh hn hg len b dc d c hc
-    have hb := hc.2 hc.1
-    have hd := hb.2 hb.1
-    obtain ⟨v, hv, _⟩ := (hd.2 hd.1).1
-    exact dbase_bounds _ _ hv
-  · intro sym a hh hn hg len b dc d c hc v hv e he
-    have hb := hc.2 hc.1
-    have hd := hb.2 hb.1
-    exact ⟨symbol_bounds s b dist dc hd.1, dextra.ens_0 _ _ he⟩
-  · intro sym a hh hn hg len b dc d c hc e he
-    have hb := hc.2 hc.1
-    have hd := hb.2 hb.1
-    exact symbol_bounds s b dist dc hd.1
-
-/-! ## stored -/
-
-theorem stored.wf :
-    ∀ (s : List U8) (i : ℤ) (prev : List U8) (out : List U8) (j : ℤ),
-      stored_spec s i prev out j →
-      (∀ a : ℤ, ∀ len : ℤ, (a = ((i + 7) / 8) ∧ u16le_spec s a len ∧ u16le_spec s (a + 2) (65535 - len) ∧ ((a + 4) + len) ≤ (s.length : ℤ) ∧ (out.length : ℤ) = ((prev.length : ℤ) + len) ∧ ((out.drop 0).take ((prev.length : ℤ)).toNat) = prev ∧ ((out.drop ((prev.length : ℤ)).toNat).take ((out.length : ℤ) - (prev.length : ℤ)).toNat) = ((s.drop ((a + 4)).toNat).take (((a + 4) + len) - (a + 4)).toNat) ∧ j = (8 * ((a + 4) + len))) → (8 ≠ 0)) ∧
-      (∀ a : ℤ, ∀ len : ℤ, (a = ((i + 7) / 8) ∧ u16le_spec s a len ∧ u16le_spec s (a + 2) (65535 - len) ∧ ((a + 4) + len) ≤ (s.length : ℤ) ∧ (out.length : ℤ) = ((prev.length : ℤ) + len) ∧ ((out.drop 0).take ((prev.length : ℤ)).toNat) = prev ∧ ((out.drop ((prev.length : ℤ)).toNat).take ((out.length : ℤ) - (prev.length : ℤ)).toNat) = ((s.drop ((a + 4)).toNat).take (((a + 4) + len) - (a + 4)).toNat) ∧ j = (8 * ((a + 4) + len))) → (0 ≤ 0 ∧ 0 ≤ (prev.length : ℤ) ∧ (prev.length : ℤ) ≤ (out.length : ℤ))) ∧
-      (∀ a : ℤ, ∀ len : ℤ, (a = ((i + 7) / 8) ∧ u16le_spec s a len ∧ u16le_spec s (a + 2) (65535 - len) ∧ ((a + 4) + len) ≤ (s.length : ℤ) ∧ (out.length : ℤ) = ((prev.length : ℤ) + len) ∧ ((out.drop 0).take ((prev.length : ℤ)).toNat) = prev ∧ ((out.drop ((prev.length : ℤ)).toNat).take ((out.length : ℤ) - (prev.length : ℤ)).toNat) = ((s.drop ((a + 4)).toNat).take (((a + 4) + len) - (a + 4)).toNat) ∧ j = (8 * ((a + 4) + len))) → (0 ≤ (prev.length : ℤ) ∧ (prev.length : ℤ) ≤ (out.length : ℤ) ∧ (out.length : ℤ) ≤ (out.length : ℤ)) ∧ (0 ≤ (a + 4) ∧ (a + 4) ≤ ((a + 4) + len) ∧ ((a + 4) + len) ≤ (s.length : ℤ))) := by
-  intro s i prev out j h
-  refine ⟨?_, ?_, ?_⟩
-  · intros
-    norm_num
-  · intro a len h
-    obtain ⟨_, hl, _, _, _, hp, _⟩ := h
-    have hb := prefix_length prev out (by simpa using hp)
-    omega
-  · intro a len h
-    obtain ⟨_, hl, _, hs, hn, hp, _⟩ := h
-    have hb := u16le_bounds s a len hl
-    split_conjs <;> omega
-
-/-! ## lengths -/
-
-theorem lengths.wf :
-    ∀ (s : List U8) (i : ℤ) (cl : List U8) (p : ℤ) (all : List U8) (j : ℤ),
-      lengths_spec s i cl p all j →
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → (0 ≤ sym ∧ sym < (cl.length : ℤ))) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → sym < 16 → ∀ k : ℤ, p ≤ k → k < (p + n) → (0 ≤ k ∧ k < (all.length : ℤ))) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → sym < 16 → (lengths_pre s a cl (p + n) all)) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → sym = 16 → (field_pre s a 2)) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → sym = 16 → ∀ k : ℤ, p ≤ k → k < (p + n) → (0 ≤ k ∧ k < (all.length : ℤ)) ∧ (0 ≤ (p - 1) ∧ (p - 1) < (all.length : ℤ))) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → sym = 16 → (lengths_pre s (a + 2) cl (p + n) all)) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → ¬(sym = 16) → sym = 17 → (field_pre s a 3)) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → ¬(sym = 16) → sym = 17 → ∀ k : ℤ, p ≤ k → k < (p + n) → (0 ≤ k ∧ k < (all.length : ℤ))) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → ¬(sym = 16) → sym = 17 → (lengths_pre s (a + 3) cl (p + n) all)) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → ¬(sym = 16) → ¬(sym = 17) → (field_pre s a 7)) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → ¬(sym = 16) → ¬(sym = 17) → ∀ k : ℤ, p ≤ k → k < (p + n) → (0 ≤ k ∧ k < (all.length : ℤ))) ∧
-      (¬(p = (all.length : ℤ)) → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, (symbol_spec s i cl sym ∧ (symbol_spec s i cl sym → (a = (i + ((cl[sym.toNat]!).val : ℤ)) ∧ (a = (i + ((cl[sym.toNat]!).val : ℤ)) → ((sym < 16 → (n = 1 ∧ (n = 1 → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = sym) → lengths_spec s a cl (p + n) all j))))) ∧ (¬(sym < 16) → ((sym = 16 → (1 ≤ p ∧ (1 ≤ p → ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) ∧ ((∃ v_call0 : ℤ, field_spec s a 2 v_call0 ∧ n = (3 + v_call0)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → all[k.toNat]! = all[(p - 1).toNat]!) → lengths_spec s (a + 2) cl (p + n) all j))))))))) ∧ (¬(sym = 16) → ((sym = 17 → ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) ∧ ((∃ v_call1 : ℤ, field_spec s a 3 v_call1 ∧ n = (3 + v_call1)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 3) cl (p + n) all j))))))) ∧ (¬(sym = 17) → (sym = 18 ∧ (sym = 18 → ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) ∧ ((∃ v_call2 : ℤ, field_spec s a 7 v_call2 ∧ n = (11 + v_call2)) → ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) ∧ ((p < (p + n) ∧ (p + n) ≤ (all.length : ℤ)) → ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) ∧ ((∀ k : ℤ, p ≤ k → k < (p + n) → ((all[k.toNat]!).val : ℤ) = 0) → lengths_spec s (a + 7) cl (p + n) all j)))))))))))))))))) → ¬(sym < 16) → ¬(sym = 16) → ¬(sym = 17) → (lengths_pre s (a + 7) cl (p + n) all)) := by
-  intro s i cl p all j h
-  have hp := lengths_bounds s i cl p all j h
-  simp only [lengths_pre, field_pre]
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro hz sym a n hh
-    exact symbol_bounds s i cl sym hh.1
-  · intro hz sym a n hh hs k hk hk'
-    have ha := hh.2 hh.1
-    have hn := (ha.2 ha.1).1 hs
-    omega
-  · intro hz sym a n hh hs
-    have ha := hh.2 hh.1
-    have hn := (ha.2 ha.1).1 hs
-    omega
-  · intros
-    norm_num
-  · intro hz sym a n hh hs hs16 k hk hk'
-    have ha := hh.2 hh.1
-    have h16 := (ha.2 ha.1).2 hs
-    have hb := h16.1 hs16
-    have hc := hb.2 hb.1
-    have hd := hc.2 hc.1
-    omega
-  · intro hz sym a n hh hs hs16
-    have ha := hh.2 hh.1
-    have h16 := (ha.2 ha.1).2 hs
-    have hb := h16.1 hs16
-    have hc := hb.2 hb.1
-    have hd := hc.2 hc.1
-    omega
-  · intros
-    norm_num
-  · intro hz sym a n hh hs hs16 hs17 k hk hk'
-    have ha := hh.2 hh.1
-    have hb := ((ha.2 ha.1).2 hs).2 hs16
-    have hc := hb.1 hs17
-    have hd := hc.2 hc.1
-    omega
-  · intro hz sym a n hh hs hs16 hs17
-    have ha := hh.2 hh.1
-    have hb := ((ha.2 ha.1).2 hs).2 hs16
-    have hc := hb.1 hs17
-    have hd := hc.2 hc.1
-    omega
-  · intros
-    norm_num
-  · intro hz sym a n hh hs hs16 hs17 k hk hk'
-    have ha := hh.2 hh.1
-    have hb := ((ha.2 ha.1).2 hs).2 hs16
-    have hc := hb.2 hs17
-    have hd := hc.2 hc.1
-    have he := hd.2 hd.1
-    omega
-  · intro hz sym a n hh hs hs16 hs17
-    have ha := hh.2 hh.1
-    have hb := ((ha.2 ha.1).2 hs).2 hs16
-    have hc := hb.2 hs17
-    have hd := hc.2 hc.1
-    have he := hd.2 hd.1
-    omega
-
-/-! ## tables -/
-
-theorem tables.wf :
-    ∀ (s : List U8) (i : ℤ) (lit : List U8) (dist : List U8) (j : ℤ),
-      tables_spec s i lit dist j →
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (field_pre s i 5)) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (field_pre s (i + 5) 5)) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (field_pre s (i + 10) 4)) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → ∀ k : ℤ, 0 ≤ k → k < 19 → k < hclen → (0 ≤ k ∧ k < ([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8].length : ℤ)) ∧ ((([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val : ℤ) < (cl.length : ℤ)) ∧ (field_pre s ((i + 14) + (3 * k)) 3) ∧ (0 ≤ k ∧ k < ([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8].length : ℤ)) ∧ ((([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val : ℤ) < (cl.length : ℤ))) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → ∀ k : ℤ, 0 ≤ k → k < 19 → ¬(k < hclen) → (0 ≤ k ∧ k < ([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8].length : ℤ)) ∧ ((([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val : ℤ) < (cl.length : ℤ))) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (valid_pre cl 7)) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (0 ≤ 0 ∧ 0 ≤ (lit.length : ℤ) ∧ (lit.length : ℤ) ≤ (all.length : ℤ))) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (0 ≤ (lit.length : ℤ) ∧ (lit.length : ℤ) ≤ (all.length : ℤ) ∧ (all.length : ℤ) ≤ (all.length : ℤ))) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (lengths_pre s ((i + 14) + (3 * hclen)) cl 0 all)) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (valid_pre lit 15)) ∧
-      (∀ hclen : ℤ, ∀ cl : List U8, ∀ all : List U8, ((∃ v_call0 : ℤ, field_spec s i 5 v_call0 ∧ (lit.length : ℤ) = (257 + v_call0)) ∧ (∃ v_call1 : ℤ, field_spec s (i + 5) 5 v_call1 ∧ (dist.length : ℤ) = (1 + v_call1)) ∧ (∃ v_call2 : ℤ, field_spec s (i + 10) 4 v_call2 ∧ hclen = (4 + v_call2)) ∧ (cl.length : ℤ) = 19 ∧ (∀ k : ℤ, 0 ≤ k → k < 19 → ((k < hclen → (∃ v_out3 : ℤ, field_spec s ((i + 14) + (3 * k)) 3 v_out3 ∧ v_out3 = ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ))) ∧ (¬(k < hclen) → ((cl[([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8][k.toNat]!).val]!).val : ℤ) = 0))) ∧ valid_spec cl 7 true ∧ (all.length : ℤ) = ((lit.length : ℤ) + (dist.length : ℤ)) ∧ ((all.drop 0).take ((lit.length : ℤ)).toNat) = lit ∧ ((all.drop ((lit.length : ℤ)).toNat).take ((all.length : ℤ) - (lit.length : ℤ)).toNat) = dist ∧ lengths_spec s ((i + 14) + (3 * hclen)) cl 0 all j ∧ valid_spec lit 15 true ∧ valid_spec dist 15 true) → (valid_pre dist 15)) := by
-  intro s i lit dist j h
-  simp only [field_pre, valid_pre, lengths_pre, List.length_cons, List.length_nil]
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intros; norm_num
-  · intros; norm_num
-  · intros; norm_num
-  · intro hclen cl all hh k hk hk' hc
-    have hl := hh.2.2.2.1
-    have hb := cl_order_bounds k hk hk'
-    split_conjs <;> omega
-  · intro hclen cl all hh k hk hk' hc
-    have hl := hh.2.2.2.1
-    have hb := cl_order_bounds k hk hk'
-    omega
-  · intros; norm_num
-  · intro hclen cl all hh
-    have hl := hh.2.2.2.2.2.2.1
-    omega
-  · intro hclen cl all hh
-    have hl := hh.2.2.2.2.2.2.1
-    omega
-  · intro hclen cl all hh
-    omega
-  · intros; norm_num
-  · intros; norm_num
-
-/-! ## block -/
-
-theorem block.wf :
-    ∀ (s : List U8) (i : ℤ) (prev : List U8) (out : List U8) (j : ℤ),
-      block_spec s i prev out j →
-      ((field_pre s i 2)) ∧
-      (¬(field_spec s i 2 0) → (field_pre s i 2)) ∧
-      (¬(field_spec s i 2 0) → ¬(field_spec s i 2 1) → (field_pre s i 2)) := by
-  intros
-  simp [field_pre]
-
-/-! ## blocks -/
-
-/-! ## xor -/
-
-theorem xor.ens_0 :
-    ∀ (a : ℤ) (b : ℤ) (c : ℤ),
-      xor_spec a b c → 0 ≤ c := by
-  intro a b c h
-  rw [xor_spec] at h
+theorem xor_nonneg_old (a b c : ℤ) (h : Gzip.Old.xor_spec a b c) : 0 ≤ c := by
+  rw [Gzip.Old.xor_spec] at h
   obtain ⟨hp, hh⟩ := h
   have hab : 0 ≤ a ∧ 0 ≤ b := hp
   specialize hh hab
@@ -524,54 +74,22 @@ theorem xor.ens_0 :
   · have := hh.1 hz
     omega
   · obtain ⟨x, hx, he⟩ := hh.2 hz
-    have hn := xor.ens_0 (a / 2) (b / 2) x hx
+    have hn := xor_nonneg_old (a / 2) (b / 2) x hx
     have hm := Int.emod_nonneg (a + b) (by norm_num : (2 : ℤ) ≠ 0)
     omega
-termination_by a b _ _ => (a + b).toNat
-decreasing_by simp_wf; simp only [xor_pre] at *; omega
+termination_by (a + b).toNat
+decreasing_by simp_wf; simp only [Gzip.Old.xor_pre] at *; omega
 
-theorem xor.wf :
-    ∀ (a : ℤ) (b : ℤ) (c : ℤ),
-      xor_spec a b c →
-      (¬((a = 0 ∧ b = 0)) → (2 ≠ 0) ∧ (2 ≠ 0) ∧ (xor_pre (a / 2) (b / 2))) ∧
-      (¬((a = 0 ∧ b = 0)) → ∀ v_call0 : ℤ, xor_spec (a / 2) (b / 2) v_call0 → (2 ≠ 0)) := by
-  intro a b c h
-  rw [xor_spec] at h
-  simp only [xor_pre] at *
-  split_conjs <;> intros <;> omega
-
-/-! ## crcbit -/
-
-theorem crcbit.ens_0 :
-    ∀ (c : ℤ) (d : ℤ),
-      crcbit_spec c d → 0 ≤ d := by
-  intro c d h
+theorem crcbit_nonneg_old (c d : ℤ) (h : Gzip.Old.crcbit_spec c d) : 0 ≤ d := by
   obtain ⟨hc, ht, hf⟩ := h
-  simp only [crcbit_pre] at hc
+  simp only [Gzip.Old.crcbit_pre] at hc
   by_cases hp : c % 2 = 1
-  · exact xor.ens_0 _ _ _ (ht hp)
+  · exact xor_nonneg_old _ _ _ (ht hp)
   · have := hf hp
     omega
 
-theorem crcbit.wf :
-    ∀ (c : ℤ) (d : ℤ),
-      crcbit_spec c d →
-      ((2 ≠ 0)) ∧
-      ((c % 2) = 1 → (2 ≠ 0) ∧ (xor_pre (c / 2) 3988292384)) ∧
-      (¬((c % 2) = 1) → (2 ≠ 0)) := by
-  intro c d h
-  obtain ⟨hc, _⟩ := h
-  simp only [crcbit_pre] at hc
-  simp only [xor_pre]
-  split_conjs <;> intros <;> omega
-
-/-! ## crcbits -/
-
-theorem crcbits.ens_0 :
-    ∀ (c : ℤ) (n : ℤ) (d : ℤ),
-      crcbits_spec c n d → 0 ≤ d := by
-  intro c n d h
-  rw [crcbits_spec] at h
+theorem crcbits_nonneg_old (c n d : ℤ) (h : Gzip.Old.crcbits_spec c n d) : 0 ≤ d := by
+  rw [Gzip.Old.crcbits_spec] at h
   obtain ⟨hp, hh⟩ := h
   have hc : 0 ≤ c ∧ 0 ≤ n := hp
   specialize hh hc
@@ -579,25 +97,10 @@ theorem crcbits.ens_0 :
   · have := hh.1 hz
     omega
   · obtain ⟨v, _, hd⟩ := hh.2 hz
-    exact crcbit.ens_0 v d hd
+    exact crcbit_nonneg_old v d hd
 
-theorem crcbits.wf :
-    ∀ (c : ℤ) (n : ℤ) (d : ℤ),
-      crcbits_spec c n d →
-      (¬(n = 0) → (crcbits_pre c (n - 1))) ∧
-      (¬(n = 0) → ∀ v_call0 : ℤ, crcbits_spec c (n - 1) v_call0 → (crcbit_pre v_call0)) := by
-  intro c n d h
-  rw [crcbits_spec] at h
-  simp only [crcbits_pre, crcbit_pre] at *
-  exact ⟨by intros; omega, fun _ v hv => crcbits.ens_0 c (n - 1) v hv⟩
-
-/-! ## crcreg -/
-
-theorem crcreg.ens_0 :
-    ∀ (data : List U8) (n : ℤ) (c : ℤ),
-      crcreg_spec data n c → 0 ≤ c := by
-  intro data n c h
-  rw [crcreg_spec] at h
+theorem crcreg_nonneg_old (data : List U8) (n c : ℤ) (h : Gzip.Old.crcreg_spec data n c) : 0 ≤ c := by
+  rw [Gzip.Old.crcreg_spec] at h
   obtain ⟨hp, hh⟩ := h
   have hn : 0 ≤ n ∧ n ≤ (data.length : ℤ) := hp
   specialize hh hn
@@ -605,220 +108,1358 @@ theorem crcreg.ens_0 :
   · have := hh.1 hz
     omega
   · obtain ⟨v, _, x, _, hc⟩ := hh.2 hz
-    exact crcbits.ens_0 x 8 c hc
+    exact crcbits_nonneg_old x 8 c hc
+
+
+/-- A hypothesis `leaf ⟨sel⟩ … = ok b` read through the relations of its selection functions. -/
+syntax "leaf_hyp" (Lean.Parser.Tactic.simpArgs)? " at " ident : tactic
+macro_rules
+  | `(tactic| leaf_hyp [$ts,*] at $h:ident) => `(tactic| simp (disch := omega) only [djinn_leaves,
+  IScalar.ofInt_val_eq, bind_ok, bind_ok_iff', ok.injEq, exists_eq_left', exists_eq_right', decide_eq_true_eq,
+  dite_ok_of, ite_fail_of, ite_ok_of, deref_val, Int.toNat_natCast, Int.reduceToNat, Aeneas.Std.lift, maxout_val,
+  Slice.from_val, exists_eq_left, exists_eq_right, Bool.false_eq_true, Bool.true_eq_false, Option.isSome_some,
+  Option.isSome_none, ite_ok_true, ite_ok_true', if_false, if_true, ite_false, ite_true, $ts,*] at $h:ident)
+  | `(tactic| leaf_hyp at $h:ident) => `(tactic| simp (disch := omega) only [djinn_leaves,
+  IScalar.ofInt_val_eq, bind_ok, bind_ok_iff', ok.injEq, exists_eq_left', exists_eq_right', decide_eq_true_eq,
+  dite_ok_of, ite_fail_of, ite_ok_of, deref_val, Int.toNat_natCast, Int.reduceToNat, Aeneas.Std.lift, maxout_val,
+  Slice.from_val, exists_eq_left, exists_eq_right, Bool.false_eq_true, Bool.true_eq_false, Option.isSome_some,
+  Option.isSome_none, ite_ok_true, ite_ok_true', if_false, if_true, ite_false, ite_true] at $h:ident)
+
+theorem flag_exists_old (f k : ℤ) (hk : 0 ≤ k) : ∃ b, Gzip.Old.flag_spec f k b :=
+  ⟨decide (f / 2 ^ k.toNat % 2 = 1), hk, by simp⟩
+
+theorem blocks_bit (s : Aeneas.Std.Slice U8) (i : ℤ) (prev out : Aeneas.Std.Slice U8) (j : ℤ)
+    (h : blocks_spec s i prev out j) : ∃ y, bit_spec s i y := by
+  rw [blocks_spec] at h
+  obtain ⟨-, h⟩ := h
+  obtain ⟨sel, hsel, b0, hb0, -⟩ := h trivial
+  simp only [djinn_leaves, bind_ok_iff'] at hb0
+  obtain ⟨y, hy, -⟩ := hb0
+  exact ⟨y, hsel.1 _ _ hy⟩
+
+theorem blocks_meas_unique (s : Aeneas.Std.Slice U8) (i : ℤ) (prev out : Aeneas.Std.Slice U8) :
+    ∀ (x : Aeneas.Std.Slice U8 × ℤ × Aeneas.Std.Slice U8 × Aeneas.Std.Slice U8) (v w : ℤ),
+      (∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 x.1 x.2.1 x.2.2.1 x.2.2.2) <
+          Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 s i prev out), blocks_spec x.1 x.2.1 x.2.2.1 x.2.2.2 v) →
+      (∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 x.1 x.2.1 x.2.2.1 x.2.2.2) <
+          Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 s i prev out), blocks_spec x.1 x.2.1 x.2.2.1 x.2.2.2 w) → v = w := by
+  rintro x v w ⟨-, hv⟩ ⟨-, hw⟩
+  exact blocks_unique' x v w hv hw
+
+theorem field_out_of_block (s : Aeneas.Std.Slice U8) (i : ℤ) (prev out : Aeneas.Std.Slice U8) (j : ℤ)
+    (h : Gzip.Old.block_spec s.val i prev.val out.val j) : ∃ v, Gzip.Old.field_spec s.val i 2 v := by
+  by_cases h0 : Gzip.Old.field_spec s.val i 2 0
+  · exact ⟨0, h0⟩
+  by_cases h1 : Gzip.Old.field_spec s.val i 2 1
+  · exact ⟨1, h1⟩
+  exact ⟨2, ((h.2.2 h0).2 h1).1⟩
+
+
+theorem symbols_meas_unique (s : Aeneas.Std.Slice U8) (i : ℤ) (lit dist prev out : Aeneas.Std.Slice U8) :
+    ∀ (x : Aeneas.Std.Slice U8 × ℤ × Aeneas.Std.Slice U8 × Aeneas.Std.Slice U8 × Aeneas.Std.Slice U8 × Aeneas.Std.Slice U8) (v w : ℤ),
+      (∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2.1 x.2.2.2.2.2) <
+          Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out),
+          symbols_spec x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2.1 x.2.2.2.2.2 v) →
+      (∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2.1 x.2.2.2.2.2) <
+          Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out),
+          symbols_spec x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2.1 x.2.2.2.2.2 w) → v = w := by
+  rintro x v w ⟨-, hv⟩ ⟨-, hw⟩
+  exact symbols_unique' x v w hv hw
+
+theorem lengths_meas_unique (s : Aeneas.Std.Slice U8) (i : ℤ) (cl : Aeneas.Std.Slice U8) (p : ℤ) (all : Aeneas.Std.Slice U8) :
+    ∀ (x : Aeneas.Std.Slice U8 × ℤ × Aeneas.Std.Slice U8 × ℤ × Aeneas.Std.Slice U8) (v w : ℤ),
+      (∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2) <
+          Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all),
+          lengths_spec x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2 v) →
+      (∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2) <
+          Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all),
+          lengths_spec x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2 w) → v = w := by
+  rintro x v w ⟨-, hv⟩ ⟨-, hw⟩
+  exact lengths_unique' x v w hv hw
+
+theorem cl_order_length : Gzip.spec.CL_ORDER.val.length = 19 := by
+  rw [cl_order_val]; rfl
+
+theorem cl_order_lt (k : ℤ) (hk0 : 0 ≤ k) (hk : k < 19) (h : k.toNat < Gzip.spec.CL_ORDER.val.length) :
+    (Gzip.spec.CL_ORDER.val[k.toNat]'h).val < 19 := by
+  rw [List.getElem_of_eq cl_order_val]
+  have key : ∀ (k' : ℕ) (hk' : k' < 19),
+      (([16#u8, 17#u8, 18#u8, 0#u8, 8#u8, 7#u8, 9#u8, 6#u8, 10#u8, 5#u8, 11#u8, 4#u8, 12#u8, 3#u8, 13#u8, 2#u8, 14#u8, 1#u8, 15#u8] : List U8)[k']'(by simpa using hk')).val < 19 := by
+    decide
+  exact key k.toNat (by omega)
+
+theorem bit.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (b : ℤ),
+      bit_spec s i b →
+      (Gzip.spec.djinn_leaf_bit_0 s i b) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_bit_1 s i b) = ok r_ := by
+
+  intro s i b h _
+  obtain ⟨-, ⟨h0, h1⟩, -⟩ := (bit_spec_iff s i b).1 h
+  leaf_ok
+
+theorem field.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (n : ℤ) (v : ℤ),
+      field_spec s i n v →
+      ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_field_2 s i n v) = ok b_0 → b_0 = false → ∀ sel_bit : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => bit_spec a_.1 a_.2 v_) sel_bit → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_field_0 a_.1 a_.2.1 a_.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_field_0 s i n), field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_field_4 ⟨fun _ a0 a1 => sel_bit (a0, a1)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () () s i n v) = ok r_ := by
+
+  intro s i n v h b0 hb0 hb0f sb hsb sf hsf
+  have h' := (field_spec_iff s i n v).1 h
+  rw [Gzip.Old.field_spec] at h'
+  have hn : 0 ≤ n := h'.1
+  leaf_bool at hb0
+  subst hb0
+  have hn0 : ¬ n = 0 := by simpa using hb0f
+  obtain ⟨v0, hv0, h2⟩ := (h'.2 hn).2 hn0
+  obtain ⟨v1, hv1, -⟩ := h2 hv0
+  obtain ⟨y0, hy0⟩ := hsb.2 (s, i) ⟨v0, (bit_spec_iff _ _ _).2 hv0⟩
+  obtain ⟨y1, hy1⟩ := hsf.2 (s, i + 1, n - 1) ⟨v1, ⟨by meas, (field_spec_iff _ _ _ _).2 hv1⟩⟩
+  leaf_ok [hy0, hy1]
+
+theorem code.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (n : ℤ) (v : ℤ),
+      code_spec s i n v →
+      ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_code_2 s i n v) = ok b_0 → b_0 = false → ∀ sel_code : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_code_0 a_.1 a_.2.1 a_.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_code_0 s i n), code_spec a_.1 a_.2.1 a_.2.2 v_) sel_code → ∀ sel_bit : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => bit_spec a_.1 a_.2 v_) sel_bit → ∃ r_, (Gzip.spec.djinn_leaf_code_4 ⟨fun _ a0 a1 a2 => sel_code (a0, a1, a2)⟩ ⟨fun _ a0 a1 => sel_bit (a0, a1)⟩ () () s i n v) = ok r_ := by
+
+  intro s i n v h b0 hb0 hb0f sc hsc sb hsb
+  have h' := (code_spec_iff s i n v).1 h
+  rw [Gzip.Old.code_spec] at h'
+  have hn : 0 ≤ n := h'.1
+  leaf_bool at hb0
+  subst hb0
+  have hn0 : ¬ n = 0 := by simpa using hb0f
+  obtain ⟨v0, hv0, v1, hv1, -⟩ := (h'.2 hn).2 hn0
+  obtain ⟨y0, hy0⟩ := hsc.2 (s, i, n - 1) ⟨v0, ⟨by meas, (code_spec_iff _ _ _ _).2 hv0⟩⟩
+  obtain ⟨y1, hy1⟩ := hsb.2 (s, i + n - 1) ⟨v1, (bit_spec_iff _ _ _).2 hv1⟩
+  leaf_ok [hy0, hy1]
+
+theorem u16le.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (v : ℤ),
+      u16le_spec s i v →
+      (Gzip.spec.djinn_leaf_u16le_0 s i v) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_u16le_1 s i v) = ok r_ := by
+
+  intro s i v h _
+  obtain ⟨-, ⟨h0, h1⟩, -⟩ := (u16le_spec_iff s i v).1 h
+  leaf_ok
+
+theorem u32le.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (v : ℤ),
+      u32le_spec s i v →
+      ∀ sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le → ∃ r_, (Gzip.spec.djinn_leaf_u32le_0 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i v) = ok r_ := by
+
+  intro s i v h sel hsel
+  obtain ⟨-, a, ha, b, hb, -⟩ := (u32le_spec_iff s i v).1 h
+  obtain ⟨ya, hya⟩ := hsel.2 (s, i) ⟨a, (u16le_spec_iff _ _ _).2 ha⟩
+  obtain ⟨yb, hyb⟩ := hsel.2 (s, i + 2) ⟨b, (u16le_spec_iff _ _ _).2 hb⟩
+  leaf_ok [hya, hyb]
+
+theorem shorter.wf :
+    ∀ (lens : Aeneas.Std.Slice U8) (k : ℤ) (n : ℤ) (c : ℤ),
+      shorter_spec lens k n c →
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_shorter_2 lens k n c) = ok b_0 → b_0 = false → ∃ r_, (Gzip.spec.djinn_leaf_shorter_4 lens k n c) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_shorter_2 lens k n c) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_shorter_4 lens k n c) = ok b_1 → b_1 = true → ∀ sel_shorter : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_shorter_0 a_.1 a_.2.1 a_.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_shorter_0 lens k n), shorter_spec a_.1 a_.2.1 a_.2.2 v_) sel_shorter → ∃ r_, (Gzip.spec.djinn_leaf_shorter_5 ⟨fun _ a0 a1 a2 => sel_shorter (a0, a1, a2)⟩ () lens k n c) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_shorter_2 lens k n c) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_shorter_4 lens k n c) = ok b_1 → b_1 = false → ∀ sel_shorter : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_shorter_0 a_.1 a_.2.1 a_.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_shorter_0 lens k n), shorter_spec a_.1 a_.2.1 a_.2.2 v_) sel_shorter → ∃ r_, (Gzip.spec.djinn_leaf_shorter_6 ⟨fun _ a0 a1 a2 => sel_shorter (a0, a1, a2)⟩ () lens k n c) = ok r_) := by
+
+  intro lens k n c h
+  have h' := (shorter_spec_iff lens k n c).1 h
+  rw [Gzip.Old.shorter_spec] at h'
+  have hk : 0 ≤ k ∧ k ≤ (lens.val.length : ℤ) := h'.1
+  refine ⟨?_, ?_, ?_⟩
+  · intro b0 hb0 hb0f
+    leaf_bool at hb0
+    subst hb0
+    have hk0 : ¬ k = 0 := by simpa using hb0f
+    leaf_ok
+  · intro b0 hb0 hb0f b1 hb1 hb1t sel hsel
+    leaf_bool at hb0
+    subst hb0
+    have hk0 : ¬ k = 0 := by simpa using hb0f
+    leaf_bool at hb1
+    subst hb1
+    have hc : 1 ≤ (lens.val[(k - 1).toNat]'(by omega)).val ∧ ((lens.val[(k - 1).toNat]'(by omega)).val : ℤ) < n := by
+      simpa using hb1t
+    obtain ⟨v0, hv0⟩ := shorter_exists_old lens.val (k - 1) n ⟨by omega, by omega⟩
+    obtain ⟨y0, hy0⟩ := hsel.2 (lens, k - 1, n) ⟨v0, ⟨by meas, (shorter_spec_iff _ _ _ _).2 hv0⟩⟩
+    leaf_ok [hy0]
+  · intro b0 hb0 hb0f b1 hb1 hb1f sel hsel
+    leaf_bool at hb0
+    subst hb0
+    have hk0 : ¬ k = 0 := by simpa using hb0f
+    obtain ⟨v0, hv0⟩ := shorter_exists_old lens.val (k - 1) n ⟨by omega, by omega⟩
+    obtain ⟨y0, hy0⟩ := hsel.2 (lens, k - 1, n) ⟨v0, ⟨by meas, (shorter_spec_iff _ _ _ _).2 hv0⟩⟩
+    leaf_ok [hy0]
+
+theorem earlier.wf :
+    ∀ (lens : Aeneas.Std.Slice U8) (k : ℤ) (n : ℤ) (c : ℤ),
+      earlier_spec lens k n c →
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_earlier_2 lens k n c) = ok b_0 → b_0 = false → ∃ r_, (Gzip.spec.djinn_leaf_earlier_4 lens k n c) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_earlier_2 lens k n c) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_earlier_4 lens k n c) = ok b_1 → b_1 = true → ∀ sel_earlier : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_earlier_0 a_.1 a_.2.1 a_.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_earlier_0 lens k n), earlier_spec a_.1 a_.2.1 a_.2.2 v_) sel_earlier → ∃ r_, (Gzip.spec.djinn_leaf_earlier_5 ⟨fun _ a0 a1 a2 => sel_earlier (a0, a1, a2)⟩ () lens k n c) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_earlier_2 lens k n c) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_earlier_4 lens k n c) = ok b_1 → b_1 = false → ∀ sel_earlier : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_earlier_0 a_.1 a_.2.1 a_.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_earlier_0 lens k n), earlier_spec a_.1 a_.2.1 a_.2.2 v_) sel_earlier → ∃ r_, (Gzip.spec.djinn_leaf_earlier_6 ⟨fun _ a0 a1 a2 => sel_earlier (a0, a1, a2)⟩ () lens k n c) = ok r_) := by
+
+  intro lens k n c h
+  have h' := (earlier_spec_iff lens k n c).1 h
+  rw [Gzip.Old.earlier_spec] at h'
+  have hk : 0 ≤ k ∧ k ≤ (lens.val.length : ℤ) := h'.1
+  have hex : ∀ k', 0 ≤ k' → k' ≤ (lens.val.length : ℤ) → ∃ c', Gzip.Old.earlier_spec lens.val k' n c' := by
+    intro k' hk0 hk1
+    exact Gzip.Proofs.Decode.Huffman.earlier_exists lens.val k' n ⟨hk0, hk1⟩
+  refine ⟨?_, ?_, ?_⟩
+  · intro b0 hb0 hb0f
+    leaf_bool at hb0
+    subst hb0
+    have hk0 : ¬ k = 0 := by simpa using hb0f
+    leaf_ok
+  · intro b0 hb0 hb0f b1 hb1 hb1t sel hsel
+    leaf_bool at hb0
+    subst hb0
+    have hk0 : ¬ k = 0 := by simpa using hb0f
+    obtain ⟨v0, hv0⟩ := hex (k - 1) (by omega) (by omega)
+    obtain ⟨y0, hy0⟩ := hsel.2 (lens, k - 1, n) ⟨v0, ⟨by meas, (earlier_spec_iff _ _ _ _).2 hv0⟩⟩
+    leaf_ok [hy0]
+  · intro b0 hb0 hb0f b1 hb1 hb1f sel hsel
+    leaf_bool at hb0
+    subst hb0
+    have hk0 : ¬ k = 0 := by simpa using hb0f
+    obtain ⟨v0, hv0⟩ := hex (k - 1) (by omega) (by omega)
+    obtain ⟨y0, hy0⟩ := hsel.2 (lens, k - 1, n) ⟨v0, ⟨by meas, (earlier_spec_iff _ _ _ _).2 hv0⟩⟩
+    leaf_ok [hy0]
+
+theorem codeword.wf :
+    ∀ (lens : Aeneas.Std.Slice U8) (sym : ℤ) (c : ℤ),
+      codeword_spec lens sym c →
+      (Gzip.spec.djinn_leaf_codeword_0 lens sym c) = ok true → ∀ sel_shorter : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => shorter_spec a_.1 a_.2.1 a_.2.2 v_) sel_shorter → ∀ sel_earlier : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => earlier_spec a_.1 a_.2.1 a_.2.2 v_) sel_earlier → ∃ r_, (Gzip.spec.djinn_leaf_codeword_1 ⟨fun _ a0 a1 a2 => sel_shorter (a0, a1, a2)⟩ ⟨fun _ a0 a1 a2 => sel_earlier (a0, a1, a2)⟩ () () lens sym c) = ok r_ := by
+
+  intro lens sym c h _ s1 hs1 s2 hs2
+  obtain ⟨-, ⟨h0, h1⟩, v0, hv0, v1, hv1, -⟩ := (codeword_spec_iff lens sym c).1 h
+  have hb : sym.toNat < lens.val.length := by omega
+  rw [getElem!_pos lens.val sym.toNat hb] at hv0 hv1
+  obtain ⟨y0, hy0⟩ := hs1.2 (lens, (lens.val.length : ℤ), ((lens.val[sym.toNat]'hb).val : ℤ)) ⟨v0, (shorter_spec_iff _ _ _ _).2 hv0⟩
+  obtain ⟨y1, hy1⟩ := hs2.2 (lens, sym, ((lens.val[sym.toNat]'hb).val : ℤ)) ⟨v1, (earlier_spec_iff _ _ _ _).2 hv1⟩
+  leaf_ok [hy0, hy1]
+
+theorem valid.wf :
+    ∀ (lens : Aeneas.Std.Slice U8) (n : ℤ) (b : Bool),
+      valid_spec lens n b →
+      ∀ q_0 : Bool, Djinn.Vocab.allM (fun l => (Gzip.spec.djinn_leaf_valid_1 lens n b l)) lens.val = ok q_0 → ∀ sel_shorter : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => shorter_spec a_.1 a_.2.1 a_.2.2 v_) sel_shorter → ∃ r_, (Gzip.spec.djinn_leaf_valid_2 ⟨fun _ a0 a1 a2 => sel_shorter (a0, a1, a2)⟩ () lens n b q_0) = ok r_ := by
+
+  intro lens n b h q0 hq0 sel hsel
+  have h' := (valid_spec_iff lens n b).1 h
+  have hn : 0 ≤ n := h'.1
+  obtain ⟨v0, hv0⟩ := shorter_exists_old lens.val (lens.val.length : ℤ) (n + 1) ⟨by omega, by omega⟩
+  obtain ⟨y0, hy0⟩ := hsel.2 (lens, (lens.val.length : ℤ), n + 1) ⟨v0, (shorter_spec_iff _ _ _ _).2 hv0⟩
+  cases q0 <;> leaf_ok [hy0]
+
+theorem symbol.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (lens : Aeneas.Std.Slice U8) (sym : ℤ),
+      symbol_spec s i lens sym →
+      ((Gzip.spec.djinn_leaf_symbol_0 s i lens sym) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_symbol_1 s i lens sym) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_symbol_0 s i lens sym) = ok true → (Gzip.spec.djinn_leaf_symbol_1 s i lens sym) = ok true → ∀ sel_code : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => code_spec a_.1 a_.2.1 a_.2.2 v_) sel_code → ∀ sel_codeword : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => codeword_spec a_.1 a_.2 v_) sel_codeword → ∃ r_, (Gzip.spec.djinn_leaf_symbol_2 ⟨fun _ a0 a1 a2 => sel_code (a0, a1, a2)⟩ ⟨fun _ a0 a1 => sel_codeword (a0, a1)⟩ () () s i lens sym) = ok r_) := by
+
+  intro s i lens sym h
+  obtain ⟨-, ⟨h0, h1⟩, hl, v0, hv0, hc0⟩ := (symbol_spec_iff s i lens sym).1 h
+  have hb : sym.toNat < lens.val.length := by omega
+  rw [getElem!_pos lens.val sym.toNat hb] at hl hc0
+  refine ⟨?_, ?_⟩
+  · intro _
+    leaf_ok
+  · intro _ _ s1 hs1 s2 hs2
+    obtain ⟨y0, hy0⟩ := hs1.2 (s, i, ((lens.val[sym.toNat]'hb).val : ℤ)) ⟨v0, (code_spec_iff _ _ _ _).2 hc0⟩
+    obtain ⟨y1, hy1⟩ := hs2.2 (lens, sym) ⟨v0, (codeword_spec_iff _ _ _).2 hv0⟩
+    leaf_ok [hy0, hy1]
+
+theorem fixedlit.wf :
+    ∀  (lens : alloc.vec.Vec U8),
+      fixedlit_spec  lens →
+      (Gzip.spec.djinn_leaf_fixedlit_0 (alloc.vec.Vec.deref lens)) = ok true → ∀ k : ℤ, (0 : ℤ) ≤ k → k < (288 : ℤ) → ∀ sel_fixedlen : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => fixedlen_spec a_ v_) sel_fixedlen → ∃ r_, (Gzip.spec.djinn_leaf_fixedlit_1 ⟨fun _ a0 => sel_fixedlen (a0)⟩ () (alloc.vec.Vec.deref lens) k) = ok r_ := by
+
+  intro lens h _ k hk0 hk sel hsel
+  obtain ⟨-, hlen, -⟩ := (fixedlit_spec_iff lens).1 h
+  have hb : k.toNat < lens.val.length := by omega
+  obtain ⟨y0, hy0⟩ := hsel.2 k ⟨_, (fixedlen_spec_iff _ _).2 ⟨trivial, rfl⟩⟩
+  leaf_ok [hy0]
+
+theorem lextra.ens_0 :
+    ∀ (k : ℤ) (e : ℤ),
+      lextra_spec k e → (Gzip.spec.djinn_leaf_lextra_4 k e) = ok true := by
+
+  intro k e h
+  have := lextra_nonneg_old k e ((lextra_spec_iff k e).1 h)
+  leaf_ok [this]
+
+theorem lextra.wf :
+    ∀ (k : ℤ) (e : ℤ),
+      lextra_spec k e →
+      (Gzip.spec.djinn_leaf_lextra_0 k e) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lextra_1 k e) = ok b_0 → b_0 = false → ∃ r_, (Gzip.spec.djinn_leaf_lextra_3 k e) = ok r_ := by
+
+  intro k e h _ b0 hb0 hb0f
+  leaf_ok
+
+theorem lbase.wf :
+    ∀ (k : ℤ) (b : ℤ),
+      lbase_spec k b →
+      (Gzip.spec.djinn_leaf_lbase_2 k b) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lbase_3 k b) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lbase_5 k b) = ok b_1 → b_1 = false → ∀ sel_lbase : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lbase_0 a_) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lbase_0 k), lbase_spec a_ v_) sel_lbase → ∀ sel_lextra : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra → ∃ r_, (Gzip.spec.djinn_leaf_lbase_7 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () k b) = ok r_ := by
+
+  intro k b h _ b0 hb0 hb0f b1 hb1 hb1f s1 hs1 s2 hs2
+  have h' := (lbase_spec_iff k b).1 h
+  rw [Gzip.Old.lbase_spec] at h'
+  have hk : 0 ≤ k := h'.1
+  leaf_bool at hb0
+  subst hb0
+  have hk0 : ¬ k = 0 := by simpa using hb0f
+  leaf_bool at hb1
+  subst hb1
+  have hk28 : ¬ k = 28 := by simpa using hb1f
+  have h2 := (h'.2 hk)
+  obtain ⟨v0, hv0, v1, hv1, -⟩ := ((h2.2 h2.1).2 hk0).2 hk28
+  have hv1n := lextra_nonneg_old _ _ hv1
+  obtain ⟨y0, hy0⟩ := hs1.2 (k - 1) ⟨v0, ⟨by meas, (lbase_spec_iff _ _).2 hv0⟩⟩
+  obtain ⟨y1, hy1⟩ := hs2.2 (k - 1) ⟨v1, (lextra_spec_iff _ _).2 hv1⟩
+  have hy1v : y1 = v1 := lextra_unique' _ _ _ (hs2.1 _ _ hy1) ((lextra_spec_iff _ _).2 hv1)
+  subst hy1v
+  leaf_ok [hy0, hy1]
+
+theorem dextra.ens_0 :
+    ∀ (k : ℤ) (e : ℤ),
+      dextra_spec k e → (Gzip.spec.djinn_leaf_dextra_4 k e) = ok true := by
+
+  intro k e h
+  have := dextra_nonneg_old k e ((dextra_spec_iff k e).1 h)
+  leaf_ok [this]
+
+theorem dextra.wf :
+    ∀ (k : ℤ) (e : ℤ),
+      dextra_spec k e →
+      (Gzip.spec.djinn_leaf_dextra_0 k e) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_dextra_1 k e) = ok b_0 → b_0 = false → ∃ r_, (Gzip.spec.djinn_leaf_dextra_3 k e) = ok r_ := by
+
+  intro k e h _ b0 hb0 hb0f
+  leaf_ok
+
+theorem dbase.wf :
+    ∀ (k : ℤ) (b : ℤ),
+      dbase_spec k b →
+      (Gzip.spec.djinn_leaf_dbase_2 k b) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_dbase_3 k b) = ok b_0 → b_0 = false → ∀ sel_dbase : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_dbase_0 a_) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_dbase_0 k), dbase_spec a_ v_) sel_dbase → ∀ sel_dextra : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra → ∃ r_, (Gzip.spec.djinn_leaf_dbase_5 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () k b) = ok r_ := by
+
+  intro k b h _ b0 hb0 hb0f s1 hs1 s2 hs2
+  have h' := (dbase_spec_iff k b).1 h
+  rw [Gzip.Old.dbase_spec] at h'
+  have hk : 0 ≤ k := h'.1
+  leaf_bool at hb0
+  subst hb0
+  have hk0 : ¬ k = 0 := by simpa using hb0f
+  have h2 := (h'.2 hk)
+  obtain ⟨v0, hv0, v1, hv1, -⟩ := (h2.2 h2.1).2 hk0
+  have hv1n := dextra_nonneg_old _ _ hv1
+  obtain ⟨y0, hy0⟩ := hs1.2 (k - 1) ⟨v0, ⟨by meas, (dbase_spec_iff _ _).2 hv0⟩⟩
+  obtain ⟨y1, hy1⟩ := hs2.2 (k - 1) ⟨v1, (dextra_spec_iff _ _).2 hv1⟩
+  have hy1v : y1 = v1 := dextra_unique' _ _ _ (hs2.1 _ _ hy1) ((dextra_spec_iff _ _).2 hv1)
+  subst hy1v
+  leaf_ok [hy0, hy1]
+
+theorem append.wf :
+    ∀ (prev : Aeneas.Std.Slice U8) (x : ℤ) (out : alloc.vec.Vec U8),
+      append_spec prev x out →
+      ((Gzip.spec.djinn_leaf_append_0 prev x (alloc.vec.Vec.deref out)) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_append_1 prev x (alloc.vec.Vec.deref out)) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_append_0 prev x (alloc.vec.Vec.deref out)) = ok true → (Gzip.spec.djinn_leaf_append_1 prev x (alloc.vec.Vec.deref out)) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_append_2 prev x (alloc.vec.Vec.deref out)) = ok r_) := by
+
+  intro prev x out h
+  obtain ⟨-, hlen, -, -⟩ := (append_spec_iff prev x out).1 h
+  refine ⟨?_, ?_⟩
+  · intro _
+    leaf_ok
+  · intro _ _
+    leaf_ok
+
+theorem copy.wf :
+    ∀ (prev : Aeneas.Std.Slice U8) (d : ℤ) (len : ℤ) (out : alloc.vec.Vec U8),
+      copy_spec prev d len out →
+      ((Gzip.spec.djinn_leaf_copy_0 prev d len (alloc.vec.Vec.deref out)) = ok true → (Gzip.spec.djinn_leaf_copy_1 prev d len (alloc.vec.Vec.deref out)) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_copy_2 prev d len (alloc.vec.Vec.deref out)) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_copy_0 prev d len (alloc.vec.Vec.deref out)) = ok true → (Gzip.spec.djinn_leaf_copy_1 prev d len (alloc.vec.Vec.deref out)) = ok true → (Gzip.spec.djinn_leaf_copy_2 prev d len (alloc.vec.Vec.deref out)) = ok true → ∀ v_0 : ℤ, (Gzip.spec.djinn_leaf_copy_3 prev d len (alloc.vec.Vec.deref out)) = ok v_0 → ∀ v_1 : ℤ, (Gzip.spec.djinn_leaf_copy_4 prev d len (alloc.vec.Vec.deref out)) = ok v_1 → ∀ k : ℤ, v_0 ≤ k → k < v_1 → ∃ r_, (Gzip.spec.djinn_leaf_copy_5 prev d len (alloc.vec.Vec.deref out) k) = ok r_) := by
+
+  intro prev d len out h
+  obtain ⟨-, ⟨hd1, hd2⟩, hlen, hpre, -⟩ := (copy_spec_iff prev d len out).1 h
+  have hpl : prev.val.length ≤ out.val.length := by
+    have := congrArg List.length hpre
+    simp at this
+    omega
+  refine ⟨?_, ?_⟩
+  · intro _ _
+    leaf_ok
+  · intro _ _ _ v0 hv0 v1 hv1 k hk1 hk2
+    leaf_bool at hv0
+    leaf_bool at hv1
+    subst hv0 hv1
+    leaf_ok
+
+theorem symbols.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (lit : Aeneas.Std.Slice U8) (dist : Aeneas.Std.Slice U8) (prev : Aeneas.Std.Slice U8) (out : Aeneas.Std.Slice U8) (j : ℤ),
+      symbols_spec s i lit dist prev out j →
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → ∀ sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol → ∃ r_, (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok r_) ∧
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) → ∃ r_, (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok r_) ∧
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) → (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true → (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 → b_1 = true → ∀ sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols → ∀ sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append → ∃ r_, (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok r_) ∧
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) → (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true → (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 → b_1 = false → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))) → ∀ sel_lbase : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ sel_lextra : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra → ∃ r_, (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok r_) ∧
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) → (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true → (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 → b_1 = false → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) → ∀ sel_lextra : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra → ∃ r_, (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok r_) ∧
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) → (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true → (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 → b_1 = false → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) → ∀ sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol → ∃ r_, (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok r_) ∧
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) → (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true → (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 → b_1 = false → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) → ∀ sel_dbase : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ sel_dextra : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra → ∃ r_, (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok r_) ∧
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) → (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true → (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 → b_1 = false → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) → (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) → ∀ sel_dextra : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra → ∃ r_, (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok r_) ∧
+      (∀ sym : ℤ, ∀ a : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 ∧ ((b_0 = true → ((Gzip.spec.djinn_leaf_symbols_5 s i lit dist prev out j sym a) = ok true ∧ (Gzip.spec.djinn_leaf_symbols_6 s i lit dist prev out j sym a) = ok true)) ∧ (b_0 = false → (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 ∧ ((b_1 = true → (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_append : (Aeneas.Std.Slice U8) × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => append_spec a_.1 a_.2 v_) sel_append ∧ (Gzip.spec.djinn_leaf_symbols_8 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 => sel_append (a0, a1)⟩ () () s i lit dist prev out j sym a) = ok true))) ∧ (b_1 = false → (∃ (len : ℤ) (b : ℤ) (dc : ℤ) (d : ℤ) (c : ℤ), ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_1 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a) = ok true) → (Gzip.spec.djinn_leaf_symbols_2 s i lit dist prev out j sym a) = ok true → (Gzip.spec.djinn_leaf_symbols_3 s i lit dist prev out j sym a) = ok true → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_symbols_4 s i lit dist prev out j sym a) = ok b_0 → b_0 = false → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_symbols_7 s i lit dist prev out j sym a) = ok b_1 → b_1 = false → ∀ len : ℤ, ∀ b : ℤ, ∀ dc : ℤ, ∀ d : ℤ, ∀ c : ℤ, ((∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) ∧ (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (∃ (sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy ∧ (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lbase_spec a_ v_) sel_lbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_9 ⟨fun _ a0 => sel_lbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_lextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_lextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lextra_spec a_ v_) sel_lextra ∧ (Gzip.spec.djinn_leaf_symbols_10 ⟨fun _ a0 => sel_lextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_symbols_11 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) → (∃ (sel_dbase : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dbase_spec a_ v_) sel_dbase ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_12 ⟨fun _ a0 => sel_dbase (a0)⟩ ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ ⟨fun _ a0 => sel_dextra (a0)⟩ () () () s i lit dist prev out j sym a len b dc d c) = ok true))) → (∃ (sel_dextra : ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => dextra_spec a_ v_) sel_dextra ∧ (Gzip.spec.djinn_leaf_symbols_13 ⟨fun _ a0 => sel_dextra (a0)⟩ () s i lit dist prev out j sym a len b dc d c) = ok true) → (Gzip.spec.djinn_leaf_symbols_14 s i lit dist prev out j sym a len b dc d c) = ok true → ∀ sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_symbols_0 s i lit dist prev out), symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols → ∀ sel_copy : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun a_ v_ => copy_spec a_.1 a_.2.1 a_.2.2 v_) sel_copy → ∃ r_, (Gzip.spec.djinn_leaf_symbols_15 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ a0 a1 a2 => sel_copy (a0, a1, a2)⟩ () () s i lit dist prev out j sym a len b dc d c) = ok r_) := by
+
+  intro s i lit dist prev out j h
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ sel hsel
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    obtain ⟨y, hy⟩ := hsel.2 (s, i, lit) ⟨sym, hl1⟩
+    leaf_ok [hy]
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ -
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    leaf_ok
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ - - - b0 hb0 hb0f b1 hb1 hb1t ss hss sa hsa
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    have e0 : b0' = b0 := by have := hb0'.symm.trans hb0; simpa using this
+    subst e0
+    obtain ⟨b1', hb1', hpos1, -⟩ := hneg0 hb0f
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    obtain ⟨ssy', hssy', sa', hsa', hl8⟩ := hpos1 hb1t
+    leaf_hyp [sel_ok_iff hssy' (symbols_meas_unique s i lit dist prev out), sel_ok_iff hsa' append_unique'] at hl8
+    obtain ⟨y, hy, hrest⟩ := hl8
+    obtain ⟨z, hz⟩ := hsa.2 (prev, sym) ⟨y, hy⟩
+    have := append_unique' _ _ _ (hsa.1 _ _ hz) hy
+    subst this
+    obtain ⟨hm, hrs⟩ := hrest
+    obtain ⟨z2, hz2⟩ := hss.2 (s, a, lit, dist, z.deref, out) ⟨j, ⟨by simpa only [djinn_leaves, bind_ok, IScalar.ofInt_val_eq, measure_ok] using hm, hrs⟩⟩
+    leaf_ok [hz, hz2]
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ - - - b0 hb0 hb0f b1 hb1 hb1f len b dc d c ⟨⟨sl', hsl', sf', hsf', sx', hsx', hl9⟩, -⟩ sl hsl sf hsf sx hsx
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    leaf_hyp [sel_ok_iff hsl' lbase_unique', sel_ok_iff hsf' field_unique', sel_ok_iff hsx' lextra_unique'] at hl9
+    obtain ⟨y0, hy0, y1, hy1, y2, hy2, -⟩ := hl9
+    obtain ⟨z0, hz0⟩ := hsl.2 (sym - 257) ⟨y0, hy0⟩
+    obtain ⟨z1, hz1⟩ := hsx.2 (sym - 257) ⟨y1, hy1⟩
+    have := lextra_unique' _ _ _ (hsx.1 _ _ hz1) hy1
+    subst this
+    obtain ⟨z2, hz2⟩ := hsf.2 (s, a, z1) ⟨y2, hy2⟩
+    leaf_ok [hz0, hz1, hz2]
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ - - - b0 hb0 hb0f b1 hb1 hb1f len b dc d c ⟨-, ⟨sx', hsx', hl10⟩, -⟩ - sx hsx
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    leaf_hyp [sel_ok_iff hsx' lextra_unique'] at hl10
+    obtain ⟨y, hy, -⟩ := hl10
+    obtain ⟨z, hz⟩ := hsx.2 (sym - 257) ⟨y, hy⟩
+    leaf_ok [hz]
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ - - - b0 hb0 hb0f b1 hb1 hb1f len b dc d c ⟨-, -, ⟨ssy', hssy', hl11⟩, -⟩ - - ssy hssy
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    leaf_hyp [sel_ok_iff hssy' symbol_unique'] at hl11
+    obtain ⟨z, hz⟩ := hssy.2 (s, b, dist) ⟨dc, hl11⟩
+    leaf_ok [hz]
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ - - - b0 hb0 hb0f b1 hb1 hb1f len b dc d c ⟨-, -, ⟨ssy', hssy', hl11⟩, ⟨sd', hsd', sf', hsf', sx', hsx', hl12⟩, -⟩ - - - sd hsd sf hsf sx hsx
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    leaf_hyp [sel_ok_iff hssy' symbol_unique'] at hl11
+    have hdb := ((symbol_spec_iff _ _ _ _).1 hl11).2.1
+    have hbd : dc.toNat < dist.val.length := by omega
+    leaf_hyp [sel_ok_iff hsd' dbase_unique', sel_ok_iff hsf' field_unique', sel_ok_iff hsx' dextra_unique'] at hl12
+    obtain ⟨y0, hy0, y2, hy2, y3, hy3, -⟩ := hl12
+    obtain ⟨z0, hz0⟩ := hsd.2 dc ⟨y0, hy0⟩
+    obtain ⟨z2, hz2⟩ := hsx.2 dc ⟨y2, hy2⟩
+    have := dextra_unique' _ _ _ (hsx.1 _ _ hz2) hy2
+    subst this
+    obtain ⟨z3, hz3⟩ := hsf.2 (s, b + (((dist.val[dc.toNat]'hbd).val : ℕ) : ℤ), z2) ⟨y3, hy3⟩
+    leaf_ok [hz0, hz2, hz3]
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ - - - b0 hb0 hb0f b1 hb1 hb1f len b dc d c ⟨-, -, ⟨ssy', hssy', hl11⟩, -, ⟨sx', hsx', hl13⟩, -⟩ - - - - sx hsx
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    leaf_hyp [sel_ok_iff hssy' symbol_unique'] at hl11
+    have hdb := ((symbol_spec_iff _ _ _ _).1 hl11).2.1
+    have hbd : dc.toNat < dist.val.length := by omega
+    leaf_hyp [sel_ok_iff hsx' dextra_unique'] at hl13
+    obtain ⟨y, hy, -⟩ := hl13
+    obtain ⟨z, hz⟩ := hsx.2 dc ⟨y, hy⟩
+    leaf_ok [hz]
+  · rintro sym a ⟨⟨ss', hss', hl1⟩, hl2, hl3, b0', hb0', hpos0, hneg0⟩ - - - b0 hb0 hb0f b1 hb1 hb1f len b dc d c ⟨-, -, -, -, -, hl14, ⟨ssy', hssy', sc', hsc', hl15⟩⟩ - - - - - - ssy hssy sc hsc
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl1
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl1).2.1
+    have hbs : sym.toNat < lit.val.length := by omega
+    leaf_hyp [] at hl2
+    leaf_hyp [] at hl3
+    leaf_hyp [sel_ok_iff hssy' (symbols_meas_unique s i lit dist prev out), sel_ok_iff hsc' copy_unique'] at hl15
+    obtain ⟨y, hy, hrest⟩ := hl15
+    obtain ⟨z, hz⟩ := hsc.2 (prev, d, len) ⟨y, hy⟩
+    have := copy_unique' _ _ _ (hsc.1 _ _ hz) hy
+    subst this
+    leaf_hyp [] at hl14
+    obtain ⟨hm, hrs⟩ := hrest
+    obtain ⟨z2, hz2⟩ := hssy.2 (s, c, lit, dist, z.deref, out) ⟨j, ⟨by simpa only [djinn_leaves, bind_ok, IScalar.ofInt_val_eq, measure_ok] using hm, hrs⟩⟩
+    leaf_ok [hz, hz2]
+
+theorem stored.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (prev : Aeneas.Std.Slice U8) (out : Aeneas.Std.Slice U8) (j : ℤ),
+      stored_spec s i prev out j →
+      (∀ a : ℤ, ∀ len : ℤ, ((Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_2 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (Gzip.spec.djinn_leaf_stored_3 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_4 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_5 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_6 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_7 s i prev out j a len) = ok true) → ∃ r_, (Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok r_) ∧
+      (∀ a : ℤ, ∀ len : ℤ, ((Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_2 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (Gzip.spec.djinn_leaf_stored_3 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_4 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_5 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_6 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_7 s i prev out j a len) = ok true) → (Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true → ∀ sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le → ∃ r_, (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok r_) ∧
+      (∀ a : ℤ, ∀ len : ℤ, ((Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_2 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (Gzip.spec.djinn_leaf_stored_3 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_4 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_5 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_6 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_7 s i prev out j a len) = ok true) → (Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) → ∀ sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le → ∃ r_, (Gzip.spec.djinn_leaf_stored_2 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok r_) ∧
+      (∀ a : ℤ, ∀ len : ℤ, ((Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_2 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (Gzip.spec.djinn_leaf_stored_3 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_4 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_5 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_6 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_7 s i prev out j a len) = ok true) → (Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_2 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) → (Gzip.spec.djinn_leaf_stored_3 s i prev out j a len) = ok true → (Gzip.spec.djinn_leaf_stored_4 s i prev out j a len) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_stored_5 s i prev out j a len) = ok r_) ∧
+      (∀ a : ℤ, ∀ len : ℤ, ((Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_2 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) ∧ (Gzip.spec.djinn_leaf_stored_3 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_4 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_5 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_6 s i prev out j a len) = ok true ∧ (Gzip.spec.djinn_leaf_stored_7 s i prev out j a len) = ok true) → (Gzip.spec.djinn_leaf_stored_0 s i prev out j a len) = ok true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_1 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_stored_2 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s i prev out j a len) = ok true) → (Gzip.spec.djinn_leaf_stored_3 s i prev out j a len) = ok true → (Gzip.spec.djinn_leaf_stored_4 s i prev out j a len) = ok true → (Gzip.spec.djinn_leaf_stored_5 s i prev out j a len) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_stored_6 s i prev out j a len) = ok r_) := by
+
+  intro s i prev out j h
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro a len _
+    leaf_ok
+  · rintro a len ⟨h0, ⟨s1, hs1, h1⟩, -⟩ _ sel hsel
+    leaf_hyp [sel_ok_iff hs1 u16le_unique'] at h1
+    obtain ⟨y, hy⟩ := hsel.2 (s, a) ⟨len, h1⟩
+    leaf_ok [hy]
+  · rintro a len ⟨h0, -, ⟨s2, hs2, h2⟩, -⟩ _ _ sel hsel
+    leaf_hyp [sel_ok_iff hs2 u16le_unique'] at h2
+    obtain ⟨y, hy⟩ := hsel.2 (s, a + 2) ⟨65535 - len, h2⟩
+    leaf_ok [hy]
+  · rintro a len ⟨h0, ⟨s1, hs1, h1⟩, -, h3, h4, -⟩ _ _ _ _ _
+    leaf_hyp [sel_ok_iff hs1 u16le_unique'] at h1
+    have hn := u16le_nonneg_old _ _ _ ((u16le_spec_iff _ _ _).1 h1)
+    leaf_hyp [] at h4
+    leaf_ok
+  · rintro a len ⟨h0, ⟨s1, hs1, h1⟩, -, h3, h4, -⟩ _ _ _ _ _ _
+    leaf_hyp [sel_ok_iff hs1 u16le_unique'] at h1
+    have hn := u16le_nonneg_old _ _ _ ((u16le_spec_iff _ _ _).1 h1)
+    leaf_hyp [] at h3
+    leaf_hyp [] at h4
+    leaf_ok
+
+theorem lengths.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (cl : Aeneas.Std.Slice U8) (p : ℤ) (all : Aeneas.Std.Slice U8) (j : ℤ),
+      lengths_spec s i cl p all j →
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → ∀ sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol → ∃ r_, (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → ∃ r_, (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = true → (Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true → ∀ v_2 : ℤ, (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 → ∀ k : ℤ, p ≤ k → k < v_2 → ∃ r_, (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = true → (Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true → (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) → ∀ sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths → ∃ r_, (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = true → (Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = true → (Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true → ∀ v_4 : ℤ, (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 → ∀ k : ℤ, p ≤ k → k < v_4 → ∃ r_, (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = true → (Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true → (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) → ∀ sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths → ∃ r_, (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = false → ∀ b_5 : Bool, (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 → b_5 = true → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = false → ∀ b_5 : Bool, (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 → b_5 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true → ∀ v_6 : ℤ, (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 → ∀ k : ℤ, p ≤ k → k < v_6 → ∃ r_, (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = false → ∀ b_5 : Bool, (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 → b_5 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true → (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) → ∀ sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths → ∃ r_, (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = false → ∀ b_5 : Bool, (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 → b_5 = false → (Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = false → ∀ b_5 : Bool, (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 → b_5 = false → (Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true → ∀ v_7 : ℤ, (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 → ∀ k : ℤ, p ≤ k → k < v_7 → ∃ r_, (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_lengths_2 s i cl p all j) = ok b_0 → b_0 = false → ∀ sym : ℤ, ∀ a : ℤ, ∀ n : ℤ, ((∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 ∧ ((b_1 = true → ((Gzip.spec.djinn_leaf_lengths_7 s i cl p all j sym a n) = ok true ∧ (∃ (v_2 : ℤ), (Gzip.spec.djinn_leaf_lengths_8 s i cl p all j sym a n) = ok v_2 ∧ (∀ k : ℤ, p ≤ k → k < v_2 → (Gzip.spec.djinn_leaf_lengths_9 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_10 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_1 = false → (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 ∧ ((b_3 = true → ((Gzip.spec.djinn_leaf_lengths_12 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_13 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_14 s i cl p all j sym a n) = ok true ∧ (∃ (v_4 : ℤ), (Gzip.spec.djinn_leaf_lengths_15 s i cl p all j sym a n) = ok v_4 ∧ (∀ k : ℤ, p ≤ k → k < v_4 → (Gzip.spec.djinn_leaf_lengths_16 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_17 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_3 = false → (∃ (b_5 : Bool), (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 ∧ ((b_5 = true → ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_19 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_20 s i cl p all j sym a n) = ok true ∧ (∃ (v_6 : ℤ), (Gzip.spec.djinn_leaf_lengths_21 s i cl p all j sym a n) = ok v_6 ∧ (∀ k : ℤ, p ≤ k → k < v_6 → (Gzip.spec.djinn_leaf_lengths_22 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_23 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true))) ∧ (b_5 = false → ((Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) ∧ (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true ∧ (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok true)))))))))))) → (∃ (sel_symbol : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbol_spec a_.1 a_.2.1 a_.2.2 v_) sel_symbol ∧ (Gzip.spec.djinn_leaf_lengths_4 ⟨fun _ a0 a1 a2 => sel_symbol (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_5 s i cl p all j sym a n) = ok true → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_lengths_6 s i cl p all j sym a n) = ok b_1 → b_1 = false → ∀ b_3 : Bool, (Gzip.spec.djinn_leaf_lengths_11 s i cl p all j sym a n) = ok b_3 → b_3 = false → ∀ b_5 : Bool, (Gzip.spec.djinn_leaf_lengths_18 s i cl p all j sym a n) = ok b_5 → b_5 = false → (Gzip.spec.djinn_leaf_lengths_24 s i cl p all j sym a n) = ok true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_lengths_25 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i cl p all j sym a n) = ok true) → (Gzip.spec.djinn_leaf_lengths_26 s i cl p all j sym a n) = ok true → (∃ (v_7 : ℤ), (Gzip.spec.djinn_leaf_lengths_27 s i cl p all j sym a n) = ok v_7 ∧ (∀ k : ℤ, p ≤ k → k < v_7 → (Gzip.spec.djinn_leaf_lengths_28 s i cl p all j sym a n k) = ok true)) → ∀ sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_lengths_0 s i cl p all), lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths → ∃ r_, (Gzip.spec.djinn_leaf_lengths_29 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i cl p all j sym a n) = ok r_) := by
+
+  intro s i cl p all j h
+  have h' := (lengths_spec_iff s i cl p all j).1 h
+  rw [Gzip.Old.lengths_spec] at h'
+  have hp : 0 ≤ p ∧ p ≤ (all.val.length : ℤ) := h'.1
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ sel hsel
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    obtain ⟨y, hy⟩ := hsel.2 (s, i, cl) ⟨sym, hl4⟩
+    leaf_ok [hy]
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ -
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    leaf_ok
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1t hl7 v2 hv2 k hk1 hk2
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    leaf_hyp [] at hl7
+    leaf_hyp [] at hv2
+    leaf_ok
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1t hl7 - sl hsl
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    leaf_hyp [] at hl7
+    obtain ⟨-, -, ⟨sl', hsl', hl10⟩⟩ := hpos1 hb1t
+    leaf_hyp [sel_ok_iff hsl' (lengths_meas_unique s i cl p all)] at hl10
+    obtain ⟨hm, hls⟩ := hl10
+    obtain ⟨z, hz⟩ := hsl.2 (s, a, cl, p + n, all) ⟨j, ⟨by simpa only [djinn_leaves, bind_ok, IScalar.ofInt_val_eq, measure_ok] using hm, hls⟩⟩
+    leaf_ok [hz]
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3t hl12 sf hsf
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    obtain ⟨b3', hb3', hpos3, hneg3⟩ := hneg1 hb1f
+    have e3 : b3' = b3 := by have := hb3'.symm.trans hb3; simpa using this
+    subst e3
+    obtain ⟨-, ⟨sf', hsf', hl13⟩, -⟩ := hpos3 hb3t
+    leaf_hyp [sel_ok_iff hsf' field_unique'] at hl13
+    obtain ⟨y, hy, -⟩ := hl13
+    obtain ⟨z, hz⟩ := hsf.2 (s, a, 2) ⟨y, hy⟩
+    leaf_ok [hz]
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3t hl12 - hl14 v4 hv4 k hk1 hk2
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    leaf_hyp [] at hl12
+    leaf_hyp [] at hl14
+    leaf_hyp [] at hv4
+    leaf_ok
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3t hl12 - hl14 - sl hsl
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    obtain ⟨b3', hb3', hpos3, hneg3⟩ := hneg1 hb1f
+    have e3 : b3' = b3 := by have := hb3'.symm.trans hb3; simpa using this
+    subst e3
+    obtain ⟨-, -, hl14', -, ⟨sl', hsl', hl17⟩⟩ := hpos3 hb3t
+    leaf_hyp [] at hl14'
+    leaf_hyp [sel_ok_iff hsl' (lengths_meas_unique s i cl p all)] at hl17
+    obtain ⟨hm, hls⟩ := hl17
+    obtain ⟨z, hz⟩ := hsl.2 (s, a + 2, cl, p + n, all) ⟨j, ⟨by simpa only [djinn_leaves, bind_ok, IScalar.ofInt_val_eq, measure_ok] using hm, hls⟩⟩
+    leaf_ok [hz]
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3f b5 hb5 hb5t sf hsf
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    obtain ⟨b3', hb3', hpos3, hneg3⟩ := hneg1 hb1f
+    have e3 : b3' = b3 := by have := hb3'.symm.trans hb3; simpa using this
+    subst e3
+    obtain ⟨b5', hb5', hpos5, hneg5⟩ := hneg3 hb3f
+    have e5 : b5' = b5 := by have := hb5'.symm.trans hb5; simpa using this
+    subst e5
+    obtain ⟨⟨sf', hsf', hl19⟩, -⟩ := hpos5 hb5t
+    leaf_hyp [sel_ok_iff hsf' field_unique'] at hl19
+    obtain ⟨y, hy, -⟩ := hl19
+    obtain ⟨z, hz⟩ := hsf.2 (s, a, 3) ⟨y, hy⟩
+    leaf_ok [hz]
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3f b5 hb5 hb5t - hl20 v6 hv6 k hk1 hk2
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    leaf_hyp [] at hl20
+    leaf_hyp [] at hv6
+    leaf_ok
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3f b5 hb5 hb5t - hl20 - sl hsl
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    obtain ⟨b3', hb3', hpos3, hneg3⟩ := hneg1 hb1f
+    have e3 : b3' = b3 := by have := hb3'.symm.trans hb3; simpa using this
+    subst e3
+    obtain ⟨b5', hb5', hpos5, hneg5⟩ := hneg3 hb3f
+    have e5 : b5' = b5 := by have := hb5'.symm.trans hb5; simpa using this
+    subst e5
+    obtain ⟨-, hl20', -, ⟨sl', hsl', hl23⟩⟩ := hpos5 hb5t
+    leaf_hyp [] at hl20'
+    leaf_hyp [sel_ok_iff hsl' (lengths_meas_unique s i cl p all)] at hl23
+    obtain ⟨hm, hls⟩ := hl23
+    obtain ⟨z, hz⟩ := hsl.2 (s, a + 3, cl, p + n, all) ⟨j, ⟨by simpa only [djinn_leaves, bind_ok, IScalar.ofInt_val_eq, measure_ok] using hm, hls⟩⟩
+    leaf_ok [hz]
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3f b5 hb5 hb5f hl24 sf hsf
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    obtain ⟨b3', hb3', hpos3, hneg3⟩ := hneg1 hb1f
+    have e3 : b3' = b3 := by have := hb3'.symm.trans hb3; simpa using this
+    subst e3
+    obtain ⟨b5', hb5', hpos5, hneg5⟩ := hneg3 hb3f
+    have e5 : b5' = b5 := by have := hb5'.symm.trans hb5; simpa using this
+    subst e5
+    obtain ⟨-, ⟨sf', hsf', hl25⟩, -⟩ := hneg5 hb5f
+    leaf_hyp [sel_ok_iff hsf' field_unique'] at hl25
+    obtain ⟨y, hy, -⟩ := hl25
+    obtain ⟨z, hz⟩ := hsf.2 (s, a, 7) ⟨y, hy⟩
+    leaf_ok [hz]
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3f b5 hb5 hb5f hl24 - hl26 v7 hv7 k hk1 hk2
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    leaf_hyp [] at hl26
+    leaf_hyp [] at hv7
+    leaf_ok
+  · rintro b0 hb0 hb0f sym a n ⟨⟨ss', hss', hl4⟩, hl5, b1', hb1', hpos1, hneg1⟩ - - b1 hb1 hb1f b3 hb3 hb3f b5 hb5 hb5f hl24 - hl26 - sl hsl
+    leaf_hyp [] at hb0
+    subst hb0
+    have hne : ¬ p = (all.val.length : ℤ) := by simpa using hb0f
+    leaf_hyp [sel_ok_iff hss' symbol_unique'] at hl4
+    have hsb := ((symbol_spec_iff _ _ _ _).1 hl4).2.1
+    have hbs : sym.toNat < cl.val.length := by omega
+    have e1 : b1' = b1 := by have := hb1'.symm.trans hb1; simpa using this
+    subst e1
+    obtain ⟨b3', hb3', hpos3, hneg3⟩ := hneg1 hb1f
+    have e3 : b3' = b3 := by have := hb3'.symm.trans hb3; simpa using this
+    subst e3
+    obtain ⟨b5', hb5', hpos5, hneg5⟩ := hneg3 hb3f
+    have e5 : b5' = b5 := by have := hb5'.symm.trans hb5; simpa using this
+    subst e5
+    obtain ⟨-, -, hl26', -, ⟨sl', hsl', hl29⟩⟩ := hneg5 hb5f
+    leaf_hyp [] at hl26'
+    leaf_hyp [sel_ok_iff hsl' (lengths_meas_unique s i cl p all)] at hl29
+    obtain ⟨hm, hls⟩ := hl29
+    obtain ⟨z, hz⟩ := hsl.2 (s, a + 7, cl, p + n, all) ⟨j, ⟨by simpa only [djinn_leaves, bind_ok, IScalar.ofInt_val_eq, measure_ok] using hm, hls⟩⟩
+    leaf_ok [hz]
+
+theorem tables.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (lit : Aeneas.Std.Slice U8) (dist : Aeneas.Std.Slice U8) (j : ℤ),
+      tables_spec s i lit dist j →
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true → ∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 → b_0 = true → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true → ∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 → b_0 = false → ∃ r_, (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true → (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) → ∀ sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid → ∃ r_, (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true → (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) → (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true → (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) → (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true → (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true → (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) → (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true → (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true → (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true → ∀ sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths → ∃ r_, (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true → (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) → (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true → (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true → (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true → (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) → ∀ sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid → ∃ r_, (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok r_) ∧
+      (∀ hclen : ℤ, ∀ cl : (Aeneas.Std.Slice U8), ∀ all : (Aeneas.Std.Slice U8), ((∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true ∧ (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true ∧ (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true ∧ (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) ∧ (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true)) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_1 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_3 s i lit dist j hclen cl all) = ok true → (∀ k : ℤ, (0 : ℤ) ≤ k → k < (19 : ℤ) → (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_tables_4 s i lit dist j hclen cl all k) = ok b_0 ∧ ((b_0 = true → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_tables_5 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i lit dist j hclen cl all k) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_tables_6 s i lit dist j hclen cl all k) = ok true)))) → (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_7 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) → (Gzip.spec.djinn_leaf_tables_8 s i lit dist j hclen cl all) = ok true → (Gzip.spec.djinn_leaf_tables_9 s i lit dist j hclen cl all) = ok true → (Gzip.spec.djinn_leaf_tables_10 s i lit dist j hclen cl all) = ok true → (∃ (sel_lengths : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => lengths_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2 v_) sel_lengths ∧ (Gzip.spec.djinn_leaf_tables_11 ⟨fun _ a0 a1 a2 a3 a4 => sel_lengths (a0, a1, a2, a3, a4)⟩ () s i lit dist j hclen cl all) = ok true) → (∃ (sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid ∧ (Gzip.spec.djinn_leaf_tables_12 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok true) → ∀ sel_valid : (Aeneas.Std.Slice U8) × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => valid_spec a_.1 a_.2 v_) sel_valid → ∃ r_, (Gzip.spec.djinn_leaf_tables_13 ⟨fun _ a0 a1 => sel_valid (a0, a1)⟩ () s i lit dist j hclen cl all) = ok r_) := by
+
+  intro s i lit dist j h
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ sf hsf
+    leaf_hyp [sel_ok_iff hsf0' field_unique'] at hl0
+    obtain ⟨y, hy, -⟩ := hl0
+    obtain ⟨z, hz⟩ := hsf.2 (s, i, 5) ⟨y, hy⟩
+    leaf_ok [hz]
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - sf hsf
+    leaf_hyp [sel_ok_iff hsf1' field_unique'] at hl1
+    obtain ⟨y, hy, -⟩ := hl1
+    obtain ⟨z, hz⟩ := hsf.2 (s, i + 5, 5) ⟨y, hy⟩
+    leaf_ok [hz]
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - sf hsf
+    leaf_hyp [sel_ok_iff hsf2' field_unique'] at hl2
+    obtain ⟨y, hy, -⟩ := hl2
+    obtain ⟨z, hz⟩ := hsf.2 (s, i + 10, 4) ⟨y, hy⟩
+    leaf_ok [hz]
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - - - k hk0 hk19 b0 hb0 hb0t sf hsf
+    leaf_hyp [] at hl3
+    have hcol := cl_order_length
+    have hkb : k.toNat < Gzip.spec.CL_ORDER.val.length := by omega
+    have hco := cl_order_lt k hk0 hk19 hkb
+    obtain ⟨b0', hb0', hpos, -⟩ := hk k hk0 hk19
+    have e0 : b0' = b0 := by have := hb0'.symm.trans hb0; simpa using this
+    subst e0
+    obtain ⟨sf', hsf', hl5⟩ := hpos hb0t
+    leaf_hyp [sel_ok_iff hsf' field_unique'] at hl5
+    obtain ⟨z, hz⟩ := hsf.2 (s, i + 14 + 3 * k, 3) ⟨_, hl5⟩
+    leaf_ok [hz]
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - - - k hk0 hk19 b0 hb0 hb0f
+    leaf_hyp [] at hl3
+    have hcol := cl_order_length
+    have hkb : k.toNat < Gzip.spec.CL_ORDER.val.length := by omega
+    have hco := cl_order_lt k hk0 hk19 hkb
+    leaf_ok
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - - - - sv hsv
+    leaf_hyp [sel_ok_iff hsv7' valid_unique'] at hl7
+    obtain ⟨z, hz⟩ := hsv.2 (cl, 7) ⟨true, hl7⟩
+    leaf_ok [hz]
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - - - - - hl8
+    leaf_hyp [] at hl8
+    leaf_ok
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - - - - - hl8 -
+    leaf_hyp [] at hl8
+    leaf_ok
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - - - - - - - - sl hsl
+    leaf_hyp [sel_ok_iff hsl' lengths_unique'] at hl11
+    obtain ⟨z, hz⟩ := hsl.2 (s, i + 14 + 3 * hclen, cl, 0, all) ⟨j, hl11⟩
+    leaf_ok [hz]
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - - - - - - - - - sv hsv
+    leaf_hyp [sel_ok_iff hsv12' valid_unique'] at hl12
+    obtain ⟨z, hz⟩ := hsv.2 (lit, 15) ⟨true, hl12⟩
+    leaf_ok [hz]
+  · rintro hclen cl all ⟨⟨sf0', hsf0', hl0⟩, ⟨sf1', hsf1', hl1⟩, ⟨sf2', hsf2', hl2⟩, hl3, hk, ⟨sv7', hsv7', hl7⟩, hl8, hl9, hl10, ⟨sl', hsl', hl11⟩, ⟨sv12', hsv12', hl12⟩, ⟨sv13', hsv13', hl13⟩⟩ - - - - - - - - - - - sv hsv
+    leaf_hyp [sel_ok_iff hsv13' valid_unique'] at hl13
+    obtain ⟨z, hz⟩ := hsv.2 (dist, 15) ⟨true, hl13⟩
+    leaf_ok [hz]
+
+theorem block.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (prev : Aeneas.Std.Slice U8) (out : Aeneas.Std.Slice U8) (j : ℤ),
+      block_spec s i prev out j →
+      (∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_block_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok r_) ∧
+      (∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_block_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_0 → b_0 = true → ∀ sel_stored : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => stored_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_stored → ∃ r_, (Gzip.spec.djinn_leaf_block_1 ⟨fun _ a0 a1 a2 a3 => sel_stored (a0, a1, a2, a3)⟩ () s i prev out j) = ok r_) ∧
+      (∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_block_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_0 → b_0 = false → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_block_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok r_) ∧
+      (∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_block_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_0 → b_0 = false → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_block_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_1 → b_1 = true → ∀ sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols → ∀ sel_fixedlit : Unit → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun (_ : Unit) v_ => fixedlit_spec  v_) sel_fixedlit → ∀ sel_fixeddist : Unit → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun (_ : Unit) v_ => fixeddist_spec  v_) sel_fixeddist → ∃ r_, (Gzip.spec.djinn_leaf_block_3 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ ⟨fun _ => sel_fixedlit ()⟩ ⟨fun _ => sel_fixeddist ()⟩ () () () s i prev out j) = ok r_) ∧
+      (∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_block_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_0 → b_0 = false → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_block_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_1 → b_1 = false → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∃ r_, (Gzip.spec.djinn_leaf_block_4 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok r_) ∧
+      (∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_block_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_0 → b_0 = false → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_block_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_1 → b_1 = false → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_block_4 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok true) → ∀ lit : (Aeneas.Std.Slice U8), ∀ dist : (Aeneas.Std.Slice U8), ∀ k : ℤ, ((∃ (sel_tables : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => tables_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_tables ∧ (Gzip.spec.djinn_leaf_block_5 ⟨fun _ a0 a1 a2 a3 => sel_tables (a0, a1, a2, a3)⟩ () s i prev out j lit dist k) = ok true) ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (Gzip.spec.djinn_leaf_block_6 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ () s i prev out j lit dist k) = ok true)) → ∀ sel_tables : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => tables_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_tables → ∃ r_, (Gzip.spec.djinn_leaf_block_5 ⟨fun _ a0 a1 a2 a3 => sel_tables (a0, a1, a2, a3)⟩ () s i prev out j lit dist k) = ok r_) ∧
+      (∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_block_0 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_0 → b_0 = false → ∀ sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_block_2 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok b_1 → b_1 = false → (∃ (sel_field : (Aeneas.Std.Slice U8) × ℤ × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel_field ∧ (Gzip.spec.djinn_leaf_block_4 ⟨fun _ a0 a1 a2 => sel_field (a0, a1, a2)⟩ () s i prev out j) = ok true) → ∀ lit : (Aeneas.Std.Slice U8), ∀ dist : (Aeneas.Std.Slice U8), ∀ k : ℤ, ((∃ (sel_tables : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => tables_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_tables ∧ (Gzip.spec.djinn_leaf_block_5 ⟨fun _ a0 a1 a2 a3 => sel_tables (a0, a1, a2, a3)⟩ () s i prev out j lit dist k) = ok true) ∧ (∃ (sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols ∧ (Gzip.spec.djinn_leaf_block_6 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ () s i prev out j lit dist k) = ok true)) → (∃ (sel_tables : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => tables_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_tables ∧ (Gzip.spec.djinn_leaf_block_5 ⟨fun _ a0 a1 a2 a3 => sel_tables (a0, a1, a2, a3)⟩ () s i prev out j lit dist k) = ok true) → ∀ sel_symbols : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => symbols_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2.1 a_.2.2.2.2.1 a_.2.2.2.2.2 v_) sel_symbols → ∃ r_, (Gzip.spec.djinn_leaf_block_6 ⟨fun _ a0 a1 a2 a3 a4 a5 => sel_symbols (a0, a1, a2, a3, a4, a5)⟩ () s i prev out j lit dist k) = ok r_) := by
+
+  intro s i prev out j h
+  have h' := (block_spec_iff s i prev out j).1 h
+  obtain ⟨v, hv⟩ := field_out_of_block s i prev out j h'
+  have hvn : field_spec s i 2 v := (field_spec_iff _ _ _ _).2 hv
+  have hfield : ∀ (sel : Aeneas.Std.Slice U8 × ℤ × ℤ → Result ℤ),
+      Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel →
+      ∀ b : Bool, Gzip.spec.djinn_leaf_block_0 ⟨fun _ a0 a1 a2 => sel (a0, a1, a2)⟩ () s i prev out j = ok b →
+        b = decide (v = 0) := by
+    intro sel hsel b hb
+    leaf_hyp [sel_ok_iff hsel field_unique'] at hb
+    obtain ⟨y, hy, hb⟩ := hb
+    rw [field_unique' (s, i, 2) y v hy hvn] at hb
+    exact hb.symm
+  have hfield2 : ∀ (sel : Aeneas.Std.Slice U8 × ℤ × ℤ → Result ℤ),
+      Djinn.Vocab.Selects (fun a_ v_ => field_spec a_.1 a_.2.1 a_.2.2 v_) sel →
+      ∀ b : Bool, Gzip.spec.djinn_leaf_block_2 ⟨fun _ a0 a1 a2 => sel (a0, a1, a2)⟩ () s i prev out j = ok b →
+        b = decide (v = 1) := by
+    intro sel hsel b hb
+    leaf_hyp [sel_ok_iff hsel field_unique'] at hb
+    obtain ⟨y, hy, hb⟩ := hb
+    rw [field_unique' (s, i, 2) y v hy hvn] at hb
+    exact hb.symm
+  have hne0 : ∀ w, ¬ v = w → ¬ Gzip.Old.field_spec s.val i 2 w := fun w hw hf =>
+    hw (Gzip.Proofs.Decode.Decoding.field_unique _ _ _ _ _ hv hf)
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro sel hsel
+    obtain ⟨y, hy⟩ := hsel.2 (s, i, 2) ⟨v, hvn⟩
+    leaf_ok [hy]
+  · intro sel hsel b0 hb0 hb0t sel2 hsel2
+    have hv0 : v = 0 := by have := hfield sel hsel b0 hb0; rw [hb0t] at this; simpa using this.symm
+    subst hv0
+    have hst := h'.2.1 hv
+    obtain ⟨y, hy⟩ := hsel2.2 (s, i + 2, prev, out) ⟨j, (stored_spec_iff _ _ _ _ _).2 hst⟩
+    leaf_ok [hy]
+  · intro sel hsel b0 hb0 hb0f sel2 hsel2
+    obtain ⟨y, hy⟩ := hsel2.2 (s, i, 2) ⟨v, hvn⟩
+    leaf_ok [hy]
+  · intro sel hsel b0 hb0 hb0f sel2 hsel2 b1 hb1 hb1t s3 hs3 s4 hs4 s5 hs5
+    have hv0 : ¬ v = 0 := by have := hfield sel hsel b0 hb0; rw [hb0f] at this; simpa using this.symm
+    have hv1 : v = 1 := by have := hfield2 sel2 hsel2 b1 hb1; rw [hb1t] at this; simpa using this.symm
+    subst hv1
+    obtain ⟨l0, hl0, l1, hl1, hsym⟩ := (h'.2.2 (hne0 0 hv0)).1 hv
+    have hb0' : l0.length ≤ Usize.max := by have := hl0.2.1; have := usize_ge_2_30; omega
+    have hb1' : l1.length ≤ Usize.max := by have := hl1.2.1; have := usize_ge_2_30; omega
+    have hfl : fixedlit_spec (alloc.vec.Vec.from l0 hb0') := (fixedlit_spec_iff _).2 (by rw [alloc.vec.Vec.from_val]; exact hl0)
+    have hfd : fixeddist_spec (alloc.vec.Vec.from l1 hb1') := (fixeddist_spec_iff _).2 (by rw [alloc.vec.Vec.from_val]; exact hl1)
+    obtain ⟨yl, hyl⟩ := hs4.2 () ⟨_, hfl⟩
+    have := fixedlit_unique' () _ _ (hs4.1 _ _ hyl) hfl
+    subst this
+    obtain ⟨yd, hyd⟩ := hs5.2 () ⟨_, hfd⟩
+    have := fixeddist_unique' () _ _ (hs5.1 _ _ hyd) hfd
+    subst this
+    have hsn : symbols_spec s (i + 2) (alloc.vec.Vec.from l0 hb0').deref (alloc.vec.Vec.from l1 hb1').deref prev out j :=
+      (symbols_spec_iff _ _ _ _ _ _ _).2 (by simpa only [deref_val, alloc.vec.Vec.from_val] using hsym)
+    obtain ⟨ys, hys⟩ := hs3.2 (s, i + 2, (alloc.vec.Vec.from l0 hb0').deref, (alloc.vec.Vec.from l1 hb1').deref, prev, out) ⟨j, hsn⟩
+    leaf_ok [hyl, hyd, hys]
+  · intro sel hsel b0 hb0 hb0f sel2 hsel2 b1 hb1 hb1f s3 hs3
+    obtain ⟨y, hy⟩ := hs3.2 (s, i, 2) ⟨v, hvn⟩
+    leaf_ok [hy]
+  · rintro sel hsel b0 hb0 hb0f sel2 hsel2 b1 hb1 hb1f - lit dist k ⟨⟨st, hst, hl5⟩, -⟩ s4 hs4
+    leaf_hyp [sel_ok_iff hst tables_unique'] at hl5
+    obtain ⟨y, hy⟩ := hs4.2 (s, i + 2, lit, dist) ⟨k, hl5⟩
+    leaf_ok [hy]
+  · rintro sel hsel b0 hb0 hb0f sel2 hsel2 b1 hb1 hb1f - lit dist k ⟨-, ⟨ss, hss, hl6⟩⟩ - s4 hs4
+    leaf_hyp [sel_ok_iff hss symbols_unique'] at hl6
+    obtain ⟨y, hy⟩ := hs4.2 (s, k, lit, dist, prev, out) ⟨j, hl6⟩
+    leaf_ok [hy]
+
+theorem blocks.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (prev : Aeneas.Std.Slice U8) (out : Aeneas.Std.Slice U8) (j : ℤ),
+      blocks_spec s i prev out j →
+      (∀ sel_bit : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => bit_spec a_.1 a_.2 v_) sel_bit → ∃ r_, (Gzip.spec.djinn_leaf_blocks_1 ⟨fun _ a0 a1 => sel_bit (a0, a1)⟩ () s i prev out j) = ok r_) ∧
+      (∀ sel_bit : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => bit_spec a_.1 a_.2 v_) sel_bit → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_blocks_1 ⟨fun _ a0 a1 => sel_bit (a0, a1)⟩ () s i prev out j) = ok b_0 → b_0 = true → ∀ mid : (Aeneas.Std.Slice U8), ∀ k : ℤ, ((∃ (sel_block : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => block_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_block ∧ (Gzip.spec.djinn_leaf_blocks_2 ⟨fun _ a0 a1 a2 a3 => sel_block (a0, a1, a2, a3)⟩ () s i prev out j mid k) = ok true) ∧ (Gzip.spec.djinn_leaf_blocks_3 s i prev out j mid k) = ok true ∧ (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 s i prev out), blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_blocks_4 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s i prev out j mid k) = ok true)) → ∀ sel_block : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => block_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_block → ∃ r_, (Gzip.spec.djinn_leaf_blocks_2 ⟨fun _ a0 a1 a2 a3 => sel_block (a0, a1, a2, a3)⟩ () s i prev out j mid k) = ok r_) ∧
+      (∀ sel_bit : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => bit_spec a_.1 a_.2 v_) sel_bit → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_blocks_1 ⟨fun _ a0 a1 => sel_bit (a0, a1)⟩ () s i prev out j) = ok b_0 → b_0 = true → ∀ mid : (Aeneas.Std.Slice U8), ∀ k : ℤ, ((∃ (sel_block : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => block_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_block ∧ (Gzip.spec.djinn_leaf_blocks_2 ⟨fun _ a0 a1 a2 a3 => sel_block (a0, a1, a2, a3)⟩ () s i prev out j mid k) = ok true) ∧ (Gzip.spec.djinn_leaf_blocks_3 s i prev out j mid k) = ok true ∧ (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 s i prev out), blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_blocks_4 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s i prev out j mid k) = ok true)) → (∃ (sel_block : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => block_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_block ∧ (Gzip.spec.djinn_leaf_blocks_2 ⟨fun _ a0 a1 a2 a3 => sel_block (a0, a1, a2, a3)⟩ () s i prev out j mid k) = ok true) → (Gzip.spec.djinn_leaf_blocks_3 s i prev out j mid k) = ok true → ∀ sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 a_.1 a_.2.1 a_.2.2.1 a_.2.2.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_blocks_0 s i prev out), blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks → ∃ r_, (Gzip.spec.djinn_leaf_blocks_4 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s i prev out j mid k) = ok r_) ∧
+      (∀ sel_bit : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => bit_spec a_.1 a_.2 v_) sel_bit → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_blocks_1 ⟨fun _ a0 a1 => sel_bit (a0, a1)⟩ () s i prev out j) = ok b_0 → b_0 = false → ∀ sel_block : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => block_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_block → ∃ r_, (Gzip.spec.djinn_leaf_blocks_5 ⟨fun _ a0 a1 a2 a3 => sel_block (a0, a1, a2, a3)⟩ () s i prev out j) = ok r_) := by
+
+  intro s i prev out j h
+  have hi := blocks_nonneg s i prev out j h
+  have h' := (blocks_spec_iff s i prev out j hi).1 h
+  rw [Gzip.Old.blocks_spec] at h'
+  obtain ⟨vb, hvb⟩ := blocks_bit s i prev out j h
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro sel hsel
+    obtain ⟨y, hy⟩ := hsel.2 (s, i) ⟨vb, hvb⟩
+    leaf_ok [hy]
+  · rintro sel hsel b0 hb0 hb0t mid k ⟨⟨sb, hsb, hl2⟩, -, -⟩ sel2 hsel2
+    leaf_hyp [sel_ok_iff hsb block_unique'] at hl2
+    obtain ⟨y, hy⟩ := hsel2.2 (s, i + 1, prev, mid) ⟨k, hl2⟩
+    leaf_ok [hy]
+  · rintro sel hsel b0 hb0 hb0t mid k ⟨-, -, ⟨sb, hsb, hl4⟩⟩ - hl3 sel2 hsel2
+    leaf_hyp [] at hl3
+    leaf_hyp [sel_ok_iff hsb (blocks_meas_unique s i prev out)] at hl4
+    obtain ⟨hm, hb⟩ := hl4
+    obtain ⟨y, hy⟩ := hsel2.2 (s, k, mid, out) ⟨j, ⟨by simpa only [djinn_leaves, bind_ok, IScalar.ofInt_val_eq, measure_ok] using hm, hb⟩⟩
+    leaf_ok [hy]
+  · intro sel hsel b0 hb0 hb0f sel2 hsel2
+    leaf_hyp [sel_ok_iff hsel bit_unique'] at hb0
+    obtain ⟨y, hy, hb⟩ := hb0
+    rw [hb0f] at hb
+    have hy0 : ¬ y = 0 := by simpa using hb
+    have hyo := (bit_spec_iff _ _ _).1 hy
+    have hnb : ¬ Gzip.Old.bit_spec s.val i 0 := fun h0 => hy0 (Gzip.Proofs.Decode.Decoding.bit_unique _ _ _ _ hyo h0)
+    have hbl := (h'.2 trivial).2 hnb
+    obtain ⟨z, hz⟩ := hsel2.2 (s, i + 1, prev, out) ⟨j, (block_spec_iff _ _ _ _ _).2 hbl⟩
+    leaf_ok [hz]
+
+theorem xor.ens_0 :
+    ∀ (a : ℤ) (b : ℤ) (c : ℤ),
+      xor_spec a b c → (Gzip.spec.djinn_leaf_xor_5 a b c) = ok true := by
+
+  intro a b c h
+  have := xor_nonneg_old a b c ((xor_spec_iff a b c).1 h)
+  leaf_ok [this]
+
+theorem xor.wf :
+    ∀ (a : ℤ) (b : ℤ) (c : ℤ),
+      xor_spec a b c →
+      ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_xor_2 a b c) = ok b_0 → b_0 = false → ∀ sel_xor : ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_xor_0 a_.1 a_.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_xor_0 a b), xor_spec a_.1 a_.2 v_) sel_xor → ∃ r_, (Gzip.spec.djinn_leaf_xor_4 ⟨fun _ a0 a1 => sel_xor (a0, a1)⟩ () a b c) = ok r_ := by
+
+  intro a b c h b0 hb0 hb0f sel hsel
+  have h' := (xor_spec_iff a b c).1 h
+  rw [Gzip.Old.xor_spec] at h'
+  have hab : 0 ≤ a ∧ 0 ≤ b := h'.1
+  leaf_bool at hb0
+  subst hb0
+  have hz : ¬ (a = 0 ∧ b = 0) := by simpa using hb0f
+  obtain ⟨v0, hv0, -⟩ := (h'.2 hab).2 hz
+  obtain ⟨y0, hy0⟩ := hsel.2 (a / 2, b / 2) ⟨v0, ⟨by meas, (xor_spec_iff _ _ _).2 hv0⟩⟩
+  leaf_ok [hy0]
+
+theorem crcbit.ens_0 :
+    ∀ (c : ℤ) (d : ℤ),
+      crcbit_spec c d → (Gzip.spec.djinn_leaf_crcbit_4 c d) = ok true := by
+
+  intro c d h
+  have := crcbit_nonneg_old c d ((crcbit_spec_iff c d).1 h)
+  leaf_ok [this]
+
+theorem crcbit.wf :
+    ∀ (c : ℤ) (d : ℤ),
+      crcbit_spec c d →
+      (∃ r_, (Gzip.spec.djinn_leaf_crcbit_1 c d) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_crcbit_1 c d) = ok b_0 → b_0 = true → ∀ sel_xor : ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => xor_spec a_.1 a_.2 v_) sel_xor → ∃ r_, (Gzip.spec.djinn_leaf_crcbit_2 ⟨fun _ a0 a1 => sel_xor (a0, a1)⟩ () c d) = ok r_) ∧
+      (∀ b_0 : Bool, (Gzip.spec.djinn_leaf_crcbit_1 c d) = ok b_0 → b_0 = false → ∃ r_, (Gzip.spec.djinn_leaf_crcbit_3 c d) = ok r_) := by
+
+  intro c d h
+  have h' := (crcbit_spec_iff c d).1 h
+  obtain ⟨hc, ht, hf⟩ := h'
+  simp only [Gzip.Old.crcbit_pre] at hc
+  refine ⟨?_, ?_, ?_⟩
+  · leaf_ok
+  · intro b0 hb0 hb0t sel hsel
+    leaf_bool at hb0
+    subst hb0
+    have hp : c % 2 = 1 := by simpa using hb0t
+    obtain ⟨y0, hy0⟩ := hsel.2 (c / 2, 3988292384) ⟨d, (xor_spec_iff _ _ _).2 (ht hp)⟩
+    leaf_ok [hy0]
+  · intro b0 hb0 hb0f
+    leaf_ok
+
+theorem crcbits.ens_0 :
+    ∀ (c : ℤ) (n : ℤ) (d : ℤ),
+      crcbits_spec c n d → (Gzip.spec.djinn_leaf_crcbits_5 c n d) = ok true := by
+
+  intro c n d h
+  have := crcbits_nonneg_old c n d ((crcbits_spec_iff c n d).1 h)
+  leaf_ok [this]
+
+theorem crcbits.wf :
+    ∀ (c : ℤ) (n : ℤ) (d : ℤ),
+      crcbits_spec c n d →
+      ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_crcbits_2 c n d) = ok b_0 → b_0 = false → ∀ sel_crcbit : ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => crcbit_spec a_ v_) sel_crcbit → ∀ sel_crcbits : ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_crcbits_0 a_.1 a_.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_crcbits_0 c n), crcbits_spec a_.1 a_.2 v_) sel_crcbits → ∃ r_, (Gzip.spec.djinn_leaf_crcbits_4 ⟨fun _ a0 => sel_crcbit (a0)⟩ ⟨fun _ a0 a1 => sel_crcbits (a0, a1)⟩ () () c n d) = ok r_ := by
+
+  intro c n d h b0 hb0 hb0f s1 hs1 s2 hs2
+  have h' := (crcbits_spec_iff c n d).1 h
+  rw [Gzip.Old.crcbits_spec] at h'
+  have hcn : 0 ≤ c ∧ 0 ≤ n := h'.1
+  leaf_bool at hb0
+  subst hb0
+  have hn0 : ¬ n = 0 := by simpa using hb0f
+  obtain ⟨v0, hv0, hd⟩ := (h'.2 hcn).2 hn0
+  obtain ⟨y0, hy0⟩ := hs2.2 (c, n - 1) ⟨v0, ⟨by meas, (crcbits_spec_iff _ _ _).2 hv0⟩⟩
+  have hy0v : y0 = v0 := crcbits_unique' _ _ _ (hs2.1 _ _ hy0).2 ((crcbits_spec_iff _ _ _).2 hv0)
+  subst hy0v
+  obtain ⟨y1, hy1⟩ := hs1.2 y0 ⟨d, (crcbit_spec_iff _ _).2 hd⟩
+  leaf_ok [hy0, hy1]
+
+theorem crcreg.ens_0 :
+    ∀ (data : Aeneas.Std.Slice U8) (n : ℤ) (c : ℤ),
+      crcreg_spec data n c → (Gzip.spec.djinn_leaf_crcreg_5 data n c) = ok true := by
+
+  intro data n c h
+  have := crcreg_nonneg_old data.val n c ((crcreg_spec_iff data n c).1 h)
+  leaf_ok [this]
 
 theorem crcreg.wf :
-    ∀ (data : List U8) (n : ℤ) (c : ℤ),
+    ∀ (data : Aeneas.Std.Slice U8) (n : ℤ) (c : ℤ),
       crcreg_spec data n c →
-      (¬(n = 0) → (crcreg_pre data (n - 1))) ∧
-      (¬(n = 0) → ∀ v_call0 : ℤ, crcreg_spec data (n - 1) v_call0 → (0 ≤ (n - 1) ∧ (n - 1) < (data.length : ℤ)) ∧ (xor_pre v_call0 ((data[(n - 1).toNat]!).val : ℤ))) ∧
-      (¬(n = 0) → ∀ v_call0 : ℤ, crcreg_spec data (n - 1) v_call0 → ∀ v_call1 : ℤ, xor_spec v_call0 ((data[(n - 1).toNat]!).val : ℤ) v_call1 → (crcbits_pre v_call1 8)) := by
-  intro data n c h
-  rw [crcreg_spec] at h
-  have hn : 0 ≤ n ∧ n ≤ (data.length : ℤ) := h.1
-  simp only [crcreg_pre, xor_pre, crcbits_pre]
-  refine ⟨by intros; omega, ?_, ?_⟩
-  · intro hz v hv
-    have hpos := crcreg.ens_0 data (n - 1) v hv
-    split_conjs <;> omega
-  · intro hz v hv x hx
-    have hpos := xor.ens_0 v _ x hx
-    omega
+      ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_crcreg_2 data n c) = ok b_0 → b_0 = false → ∀ sel_crcbits : ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => crcbits_spec a_.1 a_.2 v_) sel_crcbits → ∀ sel_xor : ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => xor_spec a_.1 a_.2 v_) sel_xor → ∀ sel_crcreg : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => ∃ _ : Djinn.Vocab.measure (Gzip.spec.djinn_leaf_crcreg_0 a_.1 a_.2) < Djinn.Vocab.measure (Gzip.spec.djinn_leaf_crcreg_0 data n), crcreg_spec a_.1 a_.2 v_) sel_crcreg → ∃ r_, (Gzip.spec.djinn_leaf_crcreg_4 ⟨fun _ a0 a1 => sel_crcbits (a0, a1)⟩ ⟨fun _ a0 a1 => sel_xor (a0, a1)⟩ ⟨fun _ a0 a1 => sel_crcreg (a0, a1)⟩ () () () data n c) = ok r_ := by
 
-/-! ## crc32 -/
-
-
-theorem xor_unique (a b x y : ℤ) (hx : xor_spec a b x) (hy : xor_spec a b y) : x = y := by
-  rw [xor_spec] at hx hy
-  have hp : 0 ≤ a ∧ 0 ≤ b := hx.1
-  have hxx := hx.2 hp
-  have hyy := hy.2 hp
-  by_cases hz : a = 0 ∧ b = 0
-  · exact (hxx.1 hz).trans (hyy.1 hz).symm
-  · obtain ⟨v, hv, he⟩ := hxx.2 hz
-    obtain ⟨w, hw, hf⟩ := hyy.2 hz
-    have := xor_unique (a / 2) (b / 2) v w hv hw
-    omega
-termination_by (a + b).toNat
-decreasing_by simp_wf; simp only [xor_pre] at *; omega
-
-theorem crcbit_unique (c x y : ℤ) (hx : crcbit_spec c x) (hy : crcbit_spec c y) : x = y := by
-  by_cases hp : c % 2 = 1
-  · exact xor_unique _ _ _ _ (hx.2.1 hp) (hy.2.1 hp)
-  · exact (hx.2.2 hp).trans (hy.2.2 hp).symm
-
-theorem crcbits_unique (c n x y : ℤ) (hx : crcbits_spec c n x) (hy : crcbits_spec c n y) : x = y := by
-  rw [crcbits_spec] at hx hy
-  have hp : 0 ≤ c ∧ 0 ≤ n := hx.1
-  have hxx := hx.2 hp
-  have hyy := hy.2 hp
-  by_cases hz : n = 0
-  · exact (hxx.1 hz).trans (hyy.1 hz).symm
-  · obtain ⟨v, hv, he⟩ := hxx.2 hz
-    obtain ⟨w, hw, hf⟩ := hyy.2 hz
-    have h := crcbits_unique c (n - 1) v w hv hw
-    subst w
-    exact crcbit_unique _ _ _ he hf
-termination_by n.toNat
-decreasing_by simp_wf; simp only [crcbits_pre] at *; omega
-
-theorem crcreg_unique (data : List U8) (n x y : ℤ)
-    (hx : crcreg_spec data n x) (hy : crcreg_spec data n y) : x = y := by
-  rw [crcreg_spec] at hx hy
-  have hp : 0 ≤ n ∧ n ≤ (data.length : ℤ) := hx.1
-  have hxx := hx.2 hp
-  have hyy := hy.2 hp
-  by_cases hz : n = 0
-  · exact (hxx.1 hz).trans (hyy.1 hz).symm
-  · obtain ⟨v, hv, q, hq, he⟩ := hxx.2 hz
-    obtain ⟨w, hw, r, hr, hf⟩ := hyy.2 hz
-    have h := crcreg_unique data (n - 1) v w hv hw
-    subst w
-    have h := xor_unique _ _ _ _ hq hr
-    subst r
-    exact crcbits_unique _ _ _ _ he hf
-termination_by n.toNat
-decreasing_by simp_wf; simp only [crcreg_pre] at *; omega
+  intro data n c h b0 hb0 hb0f s1 hs1 s2 hs2 s3 hs3
+  have h' := (crcreg_spec_iff data n c).1 h
+  rw [Gzip.Old.crcreg_spec] at h'
+  have hn : 0 ≤ n ∧ n ≤ (data.val.length : ℤ) := h'.1
+  leaf_bool at hb0
+  subst hb0
+  have hn0 : ¬ n = 0 := by simpa using hb0f
+  obtain ⟨v0, hv0, v1, hv1, hc⟩ := (h'.2 hn).2 hn0
+  have hb : (n - 1).toNat < data.val.length := by omega
+  rw [getElem!_pos data.val (n - 1).toNat hb] at hv1
+  obtain ⟨y0, hy0⟩ := hs3.2 (data, n - 1) ⟨v0, ⟨by meas, (crcreg_spec_iff _ _ _).2 hv0⟩⟩
+  have hy0v : y0 = v0 := crcreg_unique' _ _ _ (hs3.1 _ _ hy0).2 ((crcreg_spec_iff _ _ _).2 hv0)
+  subst hy0v
+  obtain ⟨y1, hy1⟩ := hs2.2 (y0, ((data.val[(n - 1).toNat]'hb).val : ℤ)) ⟨v1, (xor_spec_iff _ _ _).2 hv1⟩
+  have hy1v : y1 = v1 := xor_unique' _ _ _ (hs2.1 _ _ hy1) ((xor_spec_iff _ _ _).2 hv1)
+  subst hy1v
+  obtain ⟨y2, hy2⟩ := hs1.2 (y1, 8) ⟨c, (crcbits_spec_iff _ _ _).2 hc⟩
+  leaf_ok [hy0, hy1, hy2]
 
 theorem crc32.unambiguous :
-    ∀ (data : List U8) (o₁ : U32) (o₂ : U32),
-      crc32_spec data o₁ → crc32_spec data o₂ → o₁ = o₂ := by
-  intro data x y hx hy
-  obtain ⟨_, v, hv, q, hq, he⟩ := hx
-  obtain ⟨_, w, hw, r, hr, hf⟩ := hy
-  have h := crcreg_unique data _ v w hv hw
-  subst w
-  have h := xor_unique _ _ _ _ hq hr
-  scalar_tac
+    ∀ (data : Aeneas.Std.Slice U8) («o₁» : U32) («o₂» : U32),
+      crc32_spec data «o₁» → crc32_spec data «o₂» → o₁ = o₂ := by
+
+  intro data o1 o2 h1 h2
+  exact crc32_unique_old data.val o1 o2 ((crc32_spec_iff _ _).1 h1) ((crc32_spec_iff _ _).1 h2)
 
 theorem crc32.wf :
-    ∀ (data : List U8) (c : U32),
+    ∀ (data : Aeneas.Std.Slice U8) (c : U32),
       crc32_spec data c →
-      ((crcreg_pre data (data.length : ℤ))) ∧
-      (∀ v_call0 : ℤ, crcreg_spec data (data.length : ℤ) v_call0 → (xor_pre v_call0 4294967295)) := by
-  intro data c h
-  simp only [crcreg_pre, xor_pre]
-  exact ⟨by omega, fun v hv => ⟨crcreg.ens_0 data _ v hv, by norm_num⟩⟩
+      ∀ sel_xor : ℤ × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => xor_spec a_.1 a_.2 v_) sel_xor → ∀ sel_crcreg : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => crcreg_spec a_.1 a_.2 v_) sel_crcreg → ∃ r_, (Gzip.spec.djinn_leaf_crc32_0 ⟨fun _ a0 a1 => sel_xor (a0, a1)⟩ ⟨fun _ a0 a1 => sel_crcreg (a0, a1)⟩ () () data c) = ok r_ := by
+
+  intro data c h s1 hs1 s2 hs2
+  obtain ⟨-, v0, hv0, v1, hv1, -⟩ := (crc32_spec_iff data c).1 h
+  obtain ⟨y0, hy0⟩ := hs2.2 (data, (data.val.length : ℤ)) ⟨v0, (crcreg_spec_iff _ _ _).2 hv0⟩
+  have hy0v : y0 = v0 := crcreg_unique' _ _ _ (hs2.1 _ _ hy0) ((crcreg_spec_iff _ _ _).2 hv0)
+  subst hy0v
+  obtain ⟨y1, hy1⟩ := hs1.2 (y0, 4294967295) ⟨v1, (xor_spec_iff _ _ _).2 hv1⟩
+  leaf_ok [hy0, hy1]
 
 theorem crc32.impl_correct :
-    ∀ (data : Aeneas.Std.Slice U8), crc32_pre data.val →
-      Gzip.spec.crc32 data ⦃ c => crc32_spec data.val c ⦄ := by
+    ∀ (data : Aeneas.Std.Slice U8), crc32_pre data →
+      Gzip.spec.crc32 data ⦃ c => crc32_spec data c ⦄ := by
+
   intro data _
   unfold Gzip.spec.crc32
-  exact Crc.correct data
-
-/-! ## flag -/
+  apply WP.spec_mono (Gzip.Proofs.Crc.correct data)
+  intro c hc
+  exact (crc32_spec_iff _ _).2 hc
 
 theorem flag.wf :
     ∀ (f : ℤ) (k : ℤ) (b : Bool),
       flag_spec f k b →
-      (0 ≤ k) ∧ ((2 ^ (k).toNat) ≠ 0) ∧ (2 ≠ 0) := by
-  intro f k b h
-  exact ⟨h.1, pow_ne_zero _ (by norm_num), by norm_num⟩
+      ∃ r_, (Gzip.spec.djinn_leaf_flag_1 f k b) = ok r_ := by
 
-/-! ## zero -/
+  intro f k b h
+  have h' := (flag_spec_iff f k b).1 h
+  have hk : 0 ≤ k := h'.1
+  leaf_ok
 
 theorem zero.wf :
-    ∀ (s : List U8) (i : ℤ) (z : ℤ),
+    ∀ (s : Aeneas.Std.Slice U8) (i : ℤ) (z : ℤ),
       zero_spec s i z →
-      ((0 ≤ z ∧ z < (s.length : ℤ))) ∧
-      (∀ k : ℤ, i ≤ k → k < z → (0 ≤ k ∧ k < (s.length : ℤ))) := by
-  intro s i z h
-  obtain ⟨_, hi, _⟩ := h
-  split_conjs <;> intros <;> omega
+      ((Gzip.spec.djinn_leaf_zero_0 s i z) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_zero_1 s i z) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_zero_0 s i z) = ok true → (Gzip.spec.djinn_leaf_zero_1 s i z) = ok true → ∀ k : ℤ, i ≤ k → k < z → ∃ r_, (Gzip.spec.djinn_leaf_zero_2 s i z k) = ok r_) := by
 
-/-! ## header -/
+  intro s i z h
+  obtain ⟨-, ⟨⟨h0, h1⟩, h2⟩, -, -⟩ := (zero_spec_iff s i z).1 h
+  refine ⟨?_, ?_⟩
+  · intro _
+    leaf_ok
+  · intro _ _ k hk1 hk2
+    leaf_ok
 
 theorem header.wf :
-    ∀ (s : List U8) (n : ℤ),
+    ∀ (s : Aeneas.Std.Slice U8) (n : ℤ),
       header_spec s n →
-      ((0 < (s.length : ℤ))) ∧
-      (((s[0]!).val : ℤ) = 31 → (1 < (s.length : ℤ))) ∧
-      ((((s[0]!).val : ℤ) = 31 ∧ ((s[1]!).val : ℤ) = 139) → (2 < (s.length : ℤ))) ∧
-      ((3 < (s.length : ℤ))) ∧
-      (∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, (((flag_spec ((s[3]!).val : ℤ) 2 true → (∃ v_call0 : ℤ, u16le_spec s 10 v_call0 ∧ a = (12 + v_call0))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 2 true) → a = 10)) ∧ ((flag_spec ((s[3]!).val : ℤ) 3 true → (∃ v_call1 : ℤ, zero_spec s a v_call1 ∧ b = (v_call1 + 1))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 3 true) → b = a)) ∧ ((flag_spec ((s[3]!).val : ℤ) 4 true → (∃ v_call2 : ℤ, zero_spec s b v_call2 ∧ c = (v_call2 + 1))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 4 true) → c = b)) ∧ ((flag_spec ((s[3]!).val : ℤ) 1 true → n = (c + 2)) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 1 true) → n = c)) ∧ n ≤ (s.length : ℤ)) → (3 < (s.length : ℤ)) ∧ (flag_pre ((s[3]!).val : ℤ) 2)) ∧
-      (∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, (((flag_spec ((s[3]!).val : ℤ) 2 true → (∃ v_call0 : ℤ, u16le_spec s 10 v_call0 ∧ a = (12 + v_call0))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 2 true) → a = 10)) ∧ ((flag_spec ((s[3]!).val : ℤ) 3 true → (∃ v_call1 : ℤ, zero_spec s a v_call1 ∧ b = (v_call1 + 1))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 3 true) → b = a)) ∧ ((flag_spec ((s[3]!).val : ℤ) 4 true → (∃ v_call2 : ℤ, zero_spec s b v_call2 ∧ c = (v_call2 + 1))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 4 true) → c = b)) ∧ ((flag_spec ((s[3]!).val : ℤ) 1 true → n = (c + 2)) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 1 true) → n = c)) ∧ n ≤ (s.length : ℤ)) → (3 < (s.length : ℤ)) ∧ (flag_pre ((s[3]!).val : ℤ) 3)) ∧
-      (∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, (((flag_spec ((s[3]!).val : ℤ) 2 true → (∃ v_call0 : ℤ, u16le_spec s 10 v_call0 ∧ a = (12 + v_call0))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 2 true) → a = 10)) ∧ ((flag_spec ((s[3]!).val : ℤ) 3 true → (∃ v_call1 : ℤ, zero_spec s a v_call1 ∧ b = (v_call1 + 1))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 3 true) → b = a)) ∧ ((flag_spec ((s[3]!).val : ℤ) 4 true → (∃ v_call2 : ℤ, zero_spec s b v_call2 ∧ c = (v_call2 + 1))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 4 true) → c = b)) ∧ ((flag_spec ((s[3]!).val : ℤ) 1 true → n = (c + 2)) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 1 true) → n = c)) ∧ n ≤ (s.length : ℤ)) → (3 < (s.length : ℤ)) ∧ (flag_pre ((s[3]!).val : ℤ) 4)) ∧
-      (∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, (((flag_spec ((s[3]!).val : ℤ) 2 true → (∃ v_call0 : ℤ, u16le_spec s 10 v_call0 ∧ a = (12 + v_call0))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 2 true) → a = 10)) ∧ ((flag_spec ((s[3]!).val : ℤ) 3 true → (∃ v_call1 : ℤ, zero_spec s a v_call1 ∧ b = (v_call1 + 1))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 3 true) → b = a)) ∧ ((flag_spec ((s[3]!).val : ℤ) 4 true → (∃ v_call2 : ℤ, zero_spec s b v_call2 ∧ c = (v_call2 + 1))) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 4 true) → c = b)) ∧ ((flag_spec ((s[3]!).val : ℤ) 1 true → n = (c + 2)) ∧ (¬(flag_spec ((s[3]!).val : ℤ) 1 true) → n = c)) ∧ n ≤ (s.length : ℤ)) → (3 < (s.length : ℤ)) ∧ (flag_pre ((s[3]!).val : ℤ) 1)) := by
-  intro s n h
-  have hn := h.2.1
-  simp only [flag_pre]
-  split_conjs <;> intros <;> omega
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_header_1 s n) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → (Gzip.spec.djinn_leaf_header_1 s n) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_header_2 s n) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → (Gzip.spec.djinn_leaf_header_1 s n) = ok true → (Gzip.spec.djinn_leaf_header_2 s n) = ok true → ∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, ((∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_2 : Bool), (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 ∧ ((b_2 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_2 = false → (Gzip.spec.djinn_leaf_header_11 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_header_12 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_3 ∧ ((b_3 = true → (Gzip.spec.djinn_leaf_header_13 s n a b c) = ok true) ∧ (b_3 = false → (Gzip.spec.djinn_leaf_header_14 s n a b c) = ok true)))) ∧ (Gzip.spec.djinn_leaf_header_15 s n a b c) = ok true) → ∀ sel_flag : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag → ∃ r_, (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → (Gzip.spec.djinn_leaf_header_1 s n) = ok true → (Gzip.spec.djinn_leaf_header_2 s n) = ok true → ∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, ((∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_2 : Bool), (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 ∧ ((b_2 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_2 = false → (Gzip.spec.djinn_leaf_header_11 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_header_12 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_3 ∧ ((b_3 = true → (Gzip.spec.djinn_leaf_header_13 s n a b c) = ok true) ∧ (b_3 = false → (Gzip.spec.djinn_leaf_header_14 s n a b c) = ok true)))) ∧ (Gzip.spec.djinn_leaf_header_15 s n a b c) = ok true) → ∀ sel_flag : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag → ∀ b_0 : Bool, (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 → b_0 = true → ∀ sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le → ∃ r_, (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → (Gzip.spec.djinn_leaf_header_1 s n) = ok true → (Gzip.spec.djinn_leaf_header_2 s n) = ok true → ∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, ((∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_2 : Bool), (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 ∧ ((b_2 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_2 = false → (Gzip.spec.djinn_leaf_header_11 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_header_12 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_3 ∧ ((b_3 = true → (Gzip.spec.djinn_leaf_header_13 s n a b c) = ok true) ∧ (b_3 = false → (Gzip.spec.djinn_leaf_header_14 s n a b c) = ok true)))) ∧ (Gzip.spec.djinn_leaf_header_15 s n a b c) = ok true) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) → ∀ sel_flag : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag → ∃ r_, (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → (Gzip.spec.djinn_leaf_header_1 s n) = ok true → (Gzip.spec.djinn_leaf_header_2 s n) = ok true → ∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, ((∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_2 : Bool), (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 ∧ ((b_2 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_2 = false → (Gzip.spec.djinn_leaf_header_11 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_header_12 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_3 ∧ ((b_3 = true → (Gzip.spec.djinn_leaf_header_13 s n a b c) = ok true) ∧ (b_3 = false → (Gzip.spec.djinn_leaf_header_14 s n a b c) = ok true)))) ∧ (Gzip.spec.djinn_leaf_header_15 s n a b c) = ok true) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) → ∀ sel_flag : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 → b_1 = true → ∀ sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero → ∃ r_, (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → (Gzip.spec.djinn_leaf_header_1 s n) = ok true → (Gzip.spec.djinn_leaf_header_2 s n) = ok true → ∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, ((∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_2 : Bool), (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 ∧ ((b_2 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_2 = false → (Gzip.spec.djinn_leaf_header_11 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_header_12 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_3 ∧ ((b_3 = true → (Gzip.spec.djinn_leaf_header_13 s n a b c) = ok true) ∧ (b_3 = false → (Gzip.spec.djinn_leaf_header_14 s n a b c) = ok true)))) ∧ (Gzip.spec.djinn_leaf_header_15 s n a b c) = ok true) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) → ∀ sel_flag : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag → ∃ r_, (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → (Gzip.spec.djinn_leaf_header_1 s n) = ok true → (Gzip.spec.djinn_leaf_header_2 s n) = ok true → ∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, ((∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_2 : Bool), (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 ∧ ((b_2 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_2 = false → (Gzip.spec.djinn_leaf_header_11 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_header_12 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_3 ∧ ((b_3 = true → (Gzip.spec.djinn_leaf_header_13 s n a b c) = ok true) ∧ (b_3 = false → (Gzip.spec.djinn_leaf_header_14 s n a b c) = ok true)))) ∧ (Gzip.spec.djinn_leaf_header_15 s n a b c) = ok true) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) → ∀ sel_flag : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag → ∀ b_2 : Bool, (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 → b_2 = true → ∀ sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero → ∃ r_, (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok r_) ∧
+      ((Gzip.spec.djinn_leaf_header_0 s n) = ok true → (Gzip.spec.djinn_leaf_header_1 s n) = ok true → (Gzip.spec.djinn_leaf_header_2 s n) = ok true → ∀ a : ℤ, ∀ b : ℤ, ∀ c : ℤ, ((∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_2 : Bool), (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 ∧ ((b_2 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_2 = false → (Gzip.spec.djinn_leaf_header_11 s n a b c) = ok true)))) ∧ (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_3 : Bool), (Gzip.spec.djinn_leaf_header_12 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_3 ∧ ((b_3 = true → (Gzip.spec.djinn_leaf_header_13 s n a b c) = ok true) ∧ (b_3 = false → (Gzip.spec.djinn_leaf_header_14 s n a b c) = ok true)))) ∧ (Gzip.spec.djinn_leaf_header_15 s n a b c) = ok true) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_0 : Bool), (Gzip.spec.djinn_leaf_header_3 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_0 ∧ ((b_0 = true → (∃ (sel_u16le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u16le_spec a_.1 a_.2 v_) sel_u16le ∧ (Gzip.spec.djinn_leaf_header_4 ⟨fun _ a0 a1 => sel_u16le (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_0 = false → (Gzip.spec.djinn_leaf_header_5 s n a b c) = ok true)))) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_1 : Bool), (Gzip.spec.djinn_leaf_header_6 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_1 ∧ ((b_1 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_7 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_1 = false → (Gzip.spec.djinn_leaf_header_8 s n a b c) = ok true)))) → (∃ (sel_flag : ℤ × ℤ → Result Bool), Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag ∧ (∃ (b_2 : Bool), (Gzip.spec.djinn_leaf_header_9 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok b_2 ∧ ((b_2 = true → (∃ (sel_zero : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => zero_spec a_.1 a_.2 v_) sel_zero ∧ (Gzip.spec.djinn_leaf_header_10 ⟨fun _ a0 a1 => sel_zero (a0, a1)⟩ () s n a b c) = ok true)) ∧ (b_2 = false → (Gzip.spec.djinn_leaf_header_11 s n a b c) = ok true)))) → ∀ sel_flag : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => flag_spec a_.1 a_.2 v_) sel_flag → ∃ r_, (Gzip.spec.djinn_leaf_header_12 ⟨fun _ a0 a1 => sel_flag (a0, a1)⟩ () s n a b c) = ok r_) := by
 
-/-! ## member -/
+  intro s n h
+  have h' := (header_spec_iff s n).1 h
+  have hlen : 10 ≤ s.val.length := by have := h'.2.1; omega
+  have h3 : 3 < s.val.length := by omega
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro _
+    leaf_ok!
+  · intro _ _
+    leaf_ok
+  · intro _ _ _ a b c _ sel hsel
+    obtain ⟨fb, hfb⟩ := flag_exists_old (((s.val[3]'h3).val : ℕ) : ℤ) 2 (by norm_num)
+    obtain ⟨y, hy⟩ := hsel.2 (_, 2) ⟨fb, (flag_spec_iff _ _ _).2 hfb⟩
+    leaf_ok [hy]
+  · rintro _ _ _ a b c ⟨⟨sf, hsf, b0', hb0', hu, -⟩, -⟩ sel hsel b0 hb0 hb0t su hsu
+    leaf_hyp [sel_ok_iff hsf flag_unique'] at hb0'
+    leaf_hyp [sel_ok_iff hsel flag_unique'] at hb0
+    have := flag_unique' (_, _) _ _ hb0' hb0
+    subst this
+    obtain ⟨su', hsu', hl4⟩ := hu hb0t
+    leaf_hyp [sel_ok_iff hsu' u16le_unique'] at hl4
+    obtain ⟨y, hy, -⟩ := hl4
+    obtain ⟨z, hz⟩ := hsu.2 (s, 10) ⟨y, hy⟩
+    leaf_ok [hz]
+  · intro _ _ _ a b c _ _ sel hsel
+    obtain ⟨fb, hfb⟩ := flag_exists_old (((s.val[3]'h3).val : ℕ) : ℤ) 3 (by norm_num)
+    obtain ⟨y, hy⟩ := hsel.2 (_, 3) ⟨fb, (flag_spec_iff _ _ _).2 hfb⟩
+    leaf_ok [hy]
+  · rintro _ _ _ a b c ⟨-, ⟨sf, hsf, b1', hb1', hu, -⟩, -⟩ - sel hsel b1 hb1 hb1t sz hsz
+    leaf_hyp [sel_ok_iff hsf flag_unique'] at hb1'
+    leaf_hyp [sel_ok_iff hsel flag_unique'] at hb1
+    have := flag_unique' (_, _) _ _ hb1' hb1
+    subst this
+    obtain ⟨sz', hsz', hl7⟩ := hu hb1t
+    leaf_hyp [sel_ok_iff hsz' zero_unique'] at hl7
+    obtain ⟨y, hy, -⟩ := hl7
+    obtain ⟨z, hz⟩ := hsz.2 (s, a) ⟨y, hy⟩
+    leaf_ok [hz]
+  · intro _ _ _ a b c _ _ _ sel hsel
+    obtain ⟨fb, hfb⟩ := flag_exists_old (((s.val[3]'h3).val : ℕ) : ℤ) 4 (by norm_num)
+    obtain ⟨y, hy⟩ := hsel.2 (_, 4) ⟨fb, (flag_spec_iff _ _ _).2 hfb⟩
+    leaf_ok [hy]
+  · rintro _ _ _ a b c ⟨-, -, ⟨sf, hsf, b2', hb2', hu, -⟩, -⟩ - - sel hsel b2 hb2 hb2t sz hsz
+    leaf_hyp [sel_ok_iff hsf flag_unique'] at hb2'
+    leaf_hyp [sel_ok_iff hsel flag_unique'] at hb2
+    have := flag_unique' (_, _) _ _ hb2' hb2
+    subst this
+    obtain ⟨sz', hsz', hl10⟩ := hu hb2t
+    leaf_hyp [sel_ok_iff hsz' zero_unique'] at hl10
+    obtain ⟨y, hy, -⟩ := hl10
+    obtain ⟨z, hz⟩ := hsz.2 (s, b) ⟨y, hy⟩
+    leaf_ok [hz]
+  · intro _ _ _ a b c _ _ _ _ sel hsel
+    obtain ⟨fb, hfb⟩ := flag_exists_old (((s.val[3]'h3).val : ℕ) : ℤ) 1 (by norm_num)
+    obtain ⟨y, hy⟩ := hsel.2 (_, 1) ⟨fb, (flag_spec_iff _ _ _).2 hfb⟩
+    leaf_ok [hy]
 
 theorem member.wf :
-    ∀ (s : List U8) (out : List U8),
+    ∀ (s : Aeneas.Std.Slice U8) (out : alloc.vec.Vec U8),
       member_spec s out →
-      (∀ h : ℤ, ∀ j : ℤ, ∀ t : ℤ, (header_spec s h ∧ blocks_spec s (8 * h) ([] : List U8) out j ∧ t = ((j + 7) / 8) ∧ (s.length : ℤ) = (t + 8) ∧ (∃ v_call0 : U32, crc32_spec out v_call0 ∧ (∃ v_out1 : ℤ, u32le_spec s t v_out1 ∧ v_out1 = (v_call0.val : ℤ))) ∧ u32le_spec s (t + 4) ((out.length : ℤ) % 4294967296)) → (8 ≠ 0)) ∧
-      (∀ h : ℤ, ∀ j : ℤ, ∀ t : ℤ, (header_spec s h ∧ blocks_spec s (8 * h) ([] : List U8) out j ∧ t = ((j + 7) / 8) ∧ (s.length : ℤ) = (t + 8) ∧ (∃ v_call0 : U32, crc32_spec out v_call0 ∧ (∃ v_out1 : ℤ, u32le_spec s t v_out1 ∧ v_out1 = (v_call0.val : ℤ))) ∧ u32le_spec s (t + 4) ((out.length : ℤ) % 4294967296)) → (4294967296 ≠ 0)) := by
-  intros
-  constructor <;> intros <;> norm_num
+      (∀ h : ℤ, ∀ j : ℤ, ∀ t : ℤ, ((∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (Gzip.spec.djinn_leaf_member_2 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (Gzip.spec.djinn_leaf_member_3 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (∃ (sel_crc32 : (Aeneas.Std.Slice U8) → Result U32), Djinn.Vocab.Selects (fun a_ v_ => crc32_spec a_ v_) sel_crc32 ∧ (Gzip.spec.djinn_leaf_member_4 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ ⟨fun _ a0 => sel_crc32 (a0)⟩ () () s (alloc.vec.Vec.deref out) h j t) = ok true)) ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (Gzip.spec.djinn_leaf_member_5 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true)) → ∀ sel_header : (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header → ∃ r_, (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok r_) ∧
+      (∀ h : ℤ, ∀ j : ℤ, ∀ t : ℤ, ((∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (Gzip.spec.djinn_leaf_member_2 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (Gzip.spec.djinn_leaf_member_3 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (∃ (sel_crc32 : (Aeneas.Std.Slice U8) → Result U32), Djinn.Vocab.Selects (fun a_ v_ => crc32_spec a_ v_) sel_crc32 ∧ (Gzip.spec.djinn_leaf_member_4 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ ⟨fun _ a0 => sel_crc32 (a0)⟩ () () s (alloc.vec.Vec.deref out) h j t) = ok true)) ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (Gzip.spec.djinn_leaf_member_5 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true)) → (∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) → ∀ sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks → ∃ r_, (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok r_) ∧
+      (∀ h : ℤ, ∀ j : ℤ, ∀ t : ℤ, ((∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (Gzip.spec.djinn_leaf_member_2 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (Gzip.spec.djinn_leaf_member_3 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (∃ (sel_crc32 : (Aeneas.Std.Slice U8) → Result U32), Djinn.Vocab.Selects (fun a_ v_ => crc32_spec a_ v_) sel_crc32 ∧ (Gzip.spec.djinn_leaf_member_4 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ ⟨fun _ a0 => sel_crc32 (a0)⟩ () () s (alloc.vec.Vec.deref out) h j t) = ok true)) ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (Gzip.spec.djinn_leaf_member_5 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true)) → (∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) → (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) → ∃ r_, (Gzip.spec.djinn_leaf_member_2 s (alloc.vec.Vec.deref out) h j t) = ok r_) ∧
+      (∀ h : ℤ, ∀ j : ℤ, ∀ t : ℤ, ((∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (Gzip.spec.djinn_leaf_member_2 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (Gzip.spec.djinn_leaf_member_3 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (∃ (sel_crc32 : (Aeneas.Std.Slice U8) → Result U32), Djinn.Vocab.Selects (fun a_ v_ => crc32_spec a_ v_) sel_crc32 ∧ (Gzip.spec.djinn_leaf_member_4 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ ⟨fun _ a0 => sel_crc32 (a0)⟩ () () s (alloc.vec.Vec.deref out) h j t) = ok true)) ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (Gzip.spec.djinn_leaf_member_5 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true)) → (∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) → (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) → (Gzip.spec.djinn_leaf_member_2 s (alloc.vec.Vec.deref out) h j t) = ok true → (Gzip.spec.djinn_leaf_member_3 s (alloc.vec.Vec.deref out) h j t) = ok true → ∀ sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le → ∀ sel_crc32 : (Aeneas.Std.Slice U8) → Result U32, Djinn.Vocab.Selects (fun a_ v_ => crc32_spec a_ v_) sel_crc32 → ∃ r_, (Gzip.spec.djinn_leaf_member_4 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ ⟨fun _ a0 => sel_crc32 (a0)⟩ () () s (alloc.vec.Vec.deref out) h j t) = ok r_) ∧
+      (∀ h : ℤ, ∀ j : ℤ, ∀ t : ℤ, ((∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) ∧ (Gzip.spec.djinn_leaf_member_2 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (Gzip.spec.djinn_leaf_member_3 s (alloc.vec.Vec.deref out) h j t) = ok true ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (∃ (sel_crc32 : (Aeneas.Std.Slice U8) → Result U32), Djinn.Vocab.Selects (fun a_ v_ => crc32_spec a_ v_) sel_crc32 ∧ (Gzip.spec.djinn_leaf_member_4 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ ⟨fun _ a0 => sel_crc32 (a0)⟩ () () s (alloc.vec.Vec.deref out) h j t) = ok true)) ∧ (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (Gzip.spec.djinn_leaf_member_5 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true)) → (∃ (sel_header : (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => header_spec a_ v_) sel_header ∧ (Gzip.spec.djinn_leaf_member_0 ⟨fun _ a0 => sel_header (a0)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) → (∃ (sel_blocks : (Aeneas.Std.Slice U8) × ℤ × (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => blocks_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_blocks ∧ (Gzip.spec.djinn_leaf_member_1 ⟨fun _ a0 a1 a2 a3 => sel_blocks (a0, a1, a2, a3)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok true) → (Gzip.spec.djinn_leaf_member_2 s (alloc.vec.Vec.deref out) h j t) = ok true → (Gzip.spec.djinn_leaf_member_3 s (alloc.vec.Vec.deref out) h j t) = ok true → (∃ (sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ), Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le ∧ (∃ (sel_crc32 : (Aeneas.Std.Slice U8) → Result U32), Djinn.Vocab.Selects (fun a_ v_ => crc32_spec a_ v_) sel_crc32 ∧ (Gzip.spec.djinn_leaf_member_4 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ ⟨fun _ a0 => sel_crc32 (a0)⟩ () () s (alloc.vec.Vec.deref out) h j t) = ok true)) → ∀ sel_u32le : (Aeneas.Std.Slice U8) × ℤ → Result ℤ, Djinn.Vocab.Selects (fun a_ v_ => u32le_spec a_.1 a_.2 v_) sel_u32le → ∃ r_, (Gzip.spec.djinn_leaf_member_5 ⟨fun _ a0 a1 => sel_u32le (a0, a1)⟩ () s (alloc.vec.Vec.deref out) h j t) = ok r_) := by
 
-/-! ## decompress -/
-
-theorem decompress.wf :
-    ∀ (s : List U8) (r : Option (List U8)),
-      decompress_spec s r →
-      r.isSome = true → (r.isSome = true) := by
-  intros
-  assumption
-
-/-! ## compress -/
-
-theorem compress.unambiguous :
-    ∀ (data : List U8) (level : U8) (o : (List U8) → U8 → List U8) (o₁ : List U8) (o₂ : List U8),
-      compress_body data level o o₁ → compress_body data level o o₂ → o₁ = o₂ := by
-  intro data level o a b ha hb
-  exact ha.2.2.1.trans hb.2.2.1.symm
-
-theorem compress.ens_0 :
-    ∀ (data : List U8) (level : U8) (out : List U8),
-      compress_spec data level out → (∃ v_out1 : Option (List U8), decompress_spec out v_out1 ∧ v_out1 = (some data)) := by
-  intro data level out h
-  obtain ⟨o, hpre, hr, heq, _⟩ := h
-  rw [heq]
-  exact hr
-
-theorem compress.wf :
-    ∀ (data : List U8) (level : U8) (o : (List U8) → U8 → List U8) (out : List U8),
-      compress_body data level o out →
-      ((0 ≤ 0 ∧ 0 ≤ 8 ∧ 8 ≤ (out.length : ℤ))) ∧
-      ((8 < (out.length : ℤ))) ∧
-      ((9 < (out.length : ℤ))) := by
-  intro data level o out h
-  have hn := h.2.2.2.1
-  omega
-
-/-! ## obligations added by a later `translate` (specification changed) -/
-
-theorem compress.impl_correct :
-    ∀ (data : Aeneas.Std.Slice U8) (level : U8), compress_pre data.val level →
-      Gzip.spec.compress data level ⦃ out => compress_spec data.val level out.val ⦄ := by
-  intro data level hp
-  unfold Gzip.spec.compress
-  exact Runtime.correct data level hp
-
-/-! ## decompress (the decoder, merged from example/gzip-decompress) -/
-
-theorem guard_and (p q : Prop) : (p ∧ (p → q)) ↔ p ∧ q := by tauto
-
-theorem xor_decreases (a b : ℤ) (hp : 0 ≤ a ∧ 0 ≤ b) (hz : ¬(a = 0 ∧ b = 0)) :
-    (a / 2 + b / 2).toNat < (a + b).toNat := by omega
+  intro s out h
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rintro hh j t ⟨⟨sh, hsh, hl0⟩, -⟩ sel hsel
+    leaf_hyp [sel_ok_iff hsh header_unique'] at hl0
+    obtain ⟨y, hy⟩ := hsel.2 s ⟨hh, hl0⟩
+    leaf_ok [hy]
+  · rintro hh j t ⟨-, ⟨sb, hsb, hl1⟩, -⟩ - sel hsel
+    leaf_hyp [sel_ok_iff hsb blocks_unique'] at hl1
+    obtain ⟨y, hy⟩ := hsel.2 (s, 8 * hh, (Std.Array.empty U8).to_slice, alloc.vec.Vec.deref out) ⟨j, hl1⟩
+    leaf_ok [hy]
+  · intro hh j t _ _ _
+    leaf_ok
+  · rintro hh j t ⟨-, -, -, -, ⟨su, hsu, sc, hsc, hl4⟩, -⟩ - - - - sel hsel sel2 hsel2
+    leaf_hyp [sel_ok_iff hsu u32le_unique', sel_ok_iff hsc crc32_unique'] at hl4
+    obtain ⟨y, hy, y1, hy1, -⟩ := hl4
+    obtain ⟨z, hz⟩ := hsel.2 (s, t) ⟨y, hy⟩
+    obtain ⟨z1, hz1⟩ := hsel2.2 (alloc.vec.Vec.deref out) ⟨y1, hy1⟩
+    leaf_ok [hz, hz1]
+  · rintro hh j t ⟨-, -, -, -, -, ⟨su, hsu, hl5⟩⟩ - - - - - sel hsel
+    leaf_hyp [sel_ok_iff hsu u32le_unique'] at hl5
+    obtain ⟨z, hz⟩ := hsel.2 (s, t + 4) ⟨_, hl5⟩
+    leaf_ok [hz]
 
 theorem decompress.unambiguous :
-    ∀ (s : List U8) (o₁ : Option (List U8)) (o₂ : Option (List U8)),
-      decompress_spec s o₁ → decompress_spec s o₂ → o₁ = o₂ := by
-  intro s x y hx hy
-  exact Decode.Decoding.decompress_unique_of_member_unique s (Decode.Parsing.member_unique s) x y hx hy
+    ∀ (s : Aeneas.Std.Slice U8) («o₁» : Option (alloc.vec.Vec U8)) («o₂» : Option (alloc.vec.Vec U8)),
+      decompress_spec s «o₁» → decompress_spec s «o₂» → o₁ = o₂ := by
+
+  intro s o1 o2 h1 h2
+  exact decompress_unique' s o1 o2 h1 h2
+
+theorem decompress.wf :
+    ∀ (s : Aeneas.Std.Slice U8) (r : Option (alloc.vec.Vec U8)),
+      decompress_spec s r →
+      (∀ q_0 : Bool, ok (decide (∃ v_, member_spec s v_)) = ok q_0 → ∀ sel_member : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun a_ v_ => member_spec a_ v_) sel_member → ∃ r_, (Gzip.spec.djinn_leaf_decompress_0 ⟨fun _ a0 => sel_member (a0)⟩ () s r q_0) = ok r_) ∧
+      ((∃ (sel_member : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => member_spec a_ v_) sel_member ∧ (∃ (q_0 : Bool), ok (decide (∃ v_, member_spec s v_)) = ok q_0 ∧ (Gzip.spec.djinn_leaf_decompress_0 ⟨fun _ a0 => sel_member (a0)⟩ () s r q_0) = ok true)) → ∀ b_1 : Bool, (Gzip.spec.djinn_leaf_decompress_1 s r) = ok b_1 → b_1 = true → ∀ sel_member : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun a_ v_ => member_spec a_ v_) sel_member → ∃ r_, (Gzip.spec.djinn_leaf_decompress_2 ⟨fun _ a0 => sel_member (a0)⟩ () s r) = ok r_) := by
+
+  intro s r h
+  refine ⟨?_, ?_⟩
+  · intro q0 hq0 sel hsel
+    simp only [ok.injEq] at hq0
+    subst hq0
+    by_cases hex : ∃ v, member_spec s v
+    · obtain ⟨v, hv⟩ := hex
+      obtain ⟨y, hy⟩ := hsel.2 s ⟨v, hv⟩
+      rw [decide_eq_true ⟨v, hv⟩]
+      leaf_ok [hy]
+    · rw [decide_eq_false hex]
+      leaf_ok
+  · rintro ⟨sel', hsel', q0, hq0, hl0⟩ b1 hb1 hb1t sel hsel
+    simp only [ok.injEq] at hq0
+    subst hq0
+    leaf_hyp [] at hb1
+    subst hb1
+    cases r with
+    | none => simp at hb1t
+    | some w =>
+      by_cases hex : ∃ v, member_spec s v
+      · obtain ⟨y, hy⟩ := hsel.2 s hex
+        leaf_ok [hy]
+      · rw [decide_eq_false hex] at hl0
+        leaf_hyp [] at hl0
 
 theorem decompress.impl_correct :
-    ∀ (s : Aeneas.Std.Slice U8), decompress_pre s.val →
-      Gzip.spec.decompress s ⦃ r => decompress_spec s.val r ⦄ := by
+    ∀ (s : Aeneas.Std.Slice U8), decompress_pre s →
+      Gzip.spec.decompress s ⦃ r => decompress_spec s r ⦄ := by
+
   intro s _
   unfold Gzip.spec.decompress
-  apply WP.spec_mono (Decode.DecompressImpl.decompress_correct crc32.unambiguous s)
+  apply WP.spec_mono (Gzip.Proofs.Decode.DecompressImpl.decompress_correct
+    (fun data x y hx hy => crc32_unique_old data x y hx hy) s)
   intro res hr
-  cases res <;> exact Decode.DecompressImpl.dec_post_spec s.val _ hr
+  exact (decompress_spec_iff s res).2 (Gzip.Proofs.Decode.DecompressImpl.dec_post_spec s.val res hr)
+
+theorem compress.unambiguous :
+    ∀ (data : Aeneas.Std.Slice U8) (level : U8) (o : (Aeneas.Std.Slice U8) → U8 → (Aeneas.Std.Slice U8)) («o₁» : alloc.vec.Vec U8) («o₂» : alloc.vec.Vec U8),
+      compress_body data level o «o₁» → compress_body data level o «o₂» → o₁ = o₂ := by
+
+  intro data level o o1 o2 h1 h2
+  have e1 := h1.2.2.1
+  have e2 := h2.2.2.1
+  leaf_hyp [] at e1
+  leaf_hyp [] at e2
+  exact alloc.vec.Vec.ext _ _ (e1.trans e2.symm)
+
+theorem compress.ens_0 :
+    ∀ (data : Aeneas.Std.Slice U8) (level : U8) (out : alloc.vec.Vec U8),
+      compress_spec data level out → (∃ (sel_decompress : (Aeneas.Std.Slice U8) → Result (Option (alloc.vec.Vec U8))), Djinn.Vocab.Selects (fun a_ v_ => decompress_spec a_ v_) sel_decompress ∧ (Gzip.spec.djinn_leaf_compress_7 ⟨fun _ a0 => sel_decompress (a0)⟩ () data level (alloc.vec.Vec.deref out)) = ok true) := by
+
+  intro data level out h
+  obtain ⟨o', hb⟩ := (compress_spec_iff data level out).1 h
+  unfold Gzip.Old.compress_body at hb
+  obtain ⟨-, hdec, hout, -⟩ := hb
+  simp only [exists_eq_right] at hdec
+  rw [← hout] at hdec
+  have hnew : decompress_spec (alloc.vec.Vec.deref out) (some (alloc.vec.Vec.from data.val data.property)) := by
+    rw [decompress_spec_iff]
+    simpa only [Option.map_some, alloc.vec.Vec.from_val, deref_val] using hdec
+  obtain ⟨sel, hsel⟩ := exists_selects (fun (a_ : Aeneas.Std.Slice U8) (v_ : Option (alloc.vec.Vec U8)) => decompress_spec a_ v_)
+  obtain ⟨y, hy⟩ := hsel.2 _ ⟨_, hnew⟩
+  have hyv := decompress_unique' _ _ _ (hsel.1 _ _ hy) hnew
+  subst hyv
+  refine ⟨sel, hsel, ?_⟩
+  leaf_ok [hy, alloc.vec.Vec.from_val]
+
+theorem compress.wf :
+    ∀ (data : Aeneas.Std.Slice U8) (level : U8) (o : (Aeneas.Std.Slice U8) → U8 → (Aeneas.Std.Slice U8)) (out : alloc.vec.Vec U8),
+      compress_body data level o out →
+      (∀ sel_decompress : (Aeneas.Std.Slice U8) → Result (Option (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => decompress_spec a_ v_) sel_decompress → ∃ r_, (Gzip.spec.djinn_leaf_compress_1 ⟨fun _ a0 => sel_decompress (a0)⟩ () data level (alloc.vec.Vec.deref out) (o data level)) = ok r_) ∧
+      ((∃ (sel_decompress : (Aeneas.Std.Slice U8) → Result (Option (alloc.vec.Vec U8))), Djinn.Vocab.Selects (fun a_ v_ => decompress_spec a_ v_) sel_decompress ∧ (Gzip.spec.djinn_leaf_compress_1 ⟨fun _ a0 => sel_decompress (a0)⟩ () data level (alloc.vec.Vec.deref out) (o data level)) = ok true) → (Gzip.spec.djinn_leaf_compress_2 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → (Gzip.spec.djinn_leaf_compress_3 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_compress_4 data level (alloc.vec.Vec.deref out) (o data level)) = ok r_) ∧
+      ((∃ (sel_decompress : (Aeneas.Std.Slice U8) → Result (Option (alloc.vec.Vec U8))), Djinn.Vocab.Selects (fun a_ v_ => decompress_spec a_ v_) sel_decompress ∧ (Gzip.spec.djinn_leaf_compress_1 ⟨fun _ a0 => sel_decompress (a0)⟩ () data level (alloc.vec.Vec.deref out) (o data level)) = ok true) → (Gzip.spec.djinn_leaf_compress_2 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → (Gzip.spec.djinn_leaf_compress_3 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → (Gzip.spec.djinn_leaf_compress_4 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_compress_5 data level (alloc.vec.Vec.deref out) (o data level)) = ok r_) ∧
+      ((∃ (sel_decompress : (Aeneas.Std.Slice U8) → Result (Option (alloc.vec.Vec U8))), Djinn.Vocab.Selects (fun a_ v_ => decompress_spec a_ v_) sel_decompress ∧ (Gzip.spec.djinn_leaf_compress_1 ⟨fun _ a0 => sel_decompress (a0)⟩ () data level (alloc.vec.Vec.deref out) (o data level)) = ok true) → (Gzip.spec.djinn_leaf_compress_2 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → (Gzip.spec.djinn_leaf_compress_3 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → (Gzip.spec.djinn_leaf_compress_4 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → (Gzip.spec.djinn_leaf_compress_5 data level (alloc.vec.Vec.deref out) (o data level)) = ok true → ∃ r_, (Gzip.spec.djinn_leaf_compress_6 data level (alloc.vec.Vec.deref out) (o data level)) = ok r_) ∧
+      (∀ sel_decompress : (Aeneas.Std.Slice U8) → Result (Option (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => decompress_spec a_ v_) sel_decompress → ∃ r_, (Gzip.spec.djinn_leaf_compress_7 ⟨fun _ a0 => sel_decompress (a0)⟩ () data level (alloc.vec.Vec.deref out)) = ok r_) := by
+
+  intro data level o out h
+  have hb := h
+  obtain ⟨-, ⟨sel', hsel', hl1⟩, hl2, hl3, -⟩ := hb
+  leaf_hyp [sel_ok_iff hsel' decompress_unique'] at hl1
+  obtain ⟨y', hy', hys, y1, hy1, hyd⟩ := hl1
+  leaf_hyp [] at hl2
+  leaf_hyp [] at hl3
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro sel hsel
+    obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp hys
+    subst hw
+    obtain ⟨z, hz⟩ := hsel.2 (o data level) ⟨some w, hy'⟩
+    have hzy := decompress_unique' _ _ _ (hsel.1 _ _ hz) hy'
+    subst hzy
+    leaf_ok [hz]
+  · intro _ _ _
+    leaf_ok
+  · intro _ _ _ _
+    leaf_ok!
+  · intro _ _ _ _ _
+    leaf_ok
+  · intro sel hsel
+    obtain ⟨w, hw0⟩ := Option.isSome_iff_exists.mp hys
+    subst hw0
+    simp only [ok.injEq] at hy1
+    subst hy1
+    have hw : (alloc.vec.Vec.deref out) = o data level := Slice.ext _ _ (by rw [deref_val]; exact hl2)
+    obtain ⟨z, hz⟩ := hsel.2 (alloc.vec.Vec.deref out) ⟨some w, by rw [hw]; exact hy'⟩
+    have hzy := decompress_unique' _ _ _ (hsel.1 _ _ hz) (by rw [hw]; exact hy')
+    subst hzy
+    leaf_ok [hz]
+
+theorem compress.impl_correct :
+    ∀ (data : Aeneas.Std.Slice U8) (level : U8), compress_pre data level →
+      Gzip.spec.compress data level ⦃ out => compress_spec data level out ⦄ := by
+
+  intro data level hp
+  unfold Gzip.spec.compress
+  have hp' : Gzip.Old.compress_pre data.val level := by
+    unfold compress_pre at hp
+    unfold Gzip.Old.compress_pre
+    leaf_bool at hp
+    simp only [maxout_val_nat, maxout_val, decide_eq_true_eq] at hp
+    omega
+  apply WP.spec_mono (Gzip.Proofs.Runtime.correct data level hp')
+  intro out hout
+  exact (compress_spec_iff _ _ _).2 hout
 
 end Gzip.Proofs

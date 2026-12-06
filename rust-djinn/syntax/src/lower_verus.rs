@@ -21,7 +21,7 @@
 //! `djinn_eq_T` definitions `relations.rs` needs.
 
 use crate::ast::*;
-use crate::lower::{DeclInfo, Lowered};
+use crate::lowered::{DeclInfo, Lowered};
 use crate::types::TypeNames;
 use std::collections::HashMap;
 
@@ -887,6 +887,10 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         tables: l.tables,
         named_types,
         helpers,
+        leaves: Vec::new(),
+        leaf_lean: Vec::new(),
+        rel_traits: Vec::new(),
+        block: d.block.clone(),
     })
 }
 
@@ -1584,7 +1588,7 @@ impl<'a> L<'a> {
                 out.push((v.clone(), f.clone(), nargs, info.outputs()[0].clone()));
                 mk(ExprKind::Var(v))
             }
-            ExprKind::Call(f, _) => return Err(Error::new(span, crate::lower::undeclared_call(f, self.types.ambient_errors.get(f).map(|s| s.as_str())))),
+            ExprKind::Call(f, _) => return Err(Error::new(span, crate::lowered::undeclared_call(f, self.types.ambient_errors.get(f).map(|s| s.as_str())))),
             ExprKind::Bin(op, l, r) => mk(ExprKind::Bin(*op, rec!(l), rec!(r))),
             ExprKind::Not(x) => mk(ExprKind::Not(rec!(x))),
             ExprKind::Neg(x) => mk(ExprKind::Neg(rec!(x))),
@@ -2638,7 +2642,7 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
 pub fn lower_program(prog: &Program, names: &TypeNames) -> Result<Vec<Lowered>> {
     let mut infos = HashMap::new();
     for d in &prog.decls {
-        if infos.insert(d.name.clone(), crate::lower::decl_info(d)).is_some() {
+        if infos.insert(d.name.clone(), crate::lowered::decl_info(d)).is_some() {
             return Err(Error::new(d.name_span, format!("duplicate declaration `{}`", d.name)).in_file(d.file));
         }
     }
@@ -2655,12 +2659,12 @@ pub fn lower_program(prog: &Program, names: &TypeNames) -> Result<Vec<Lowered>> 
 
 #[cfg(test)]
 mod tests {
-    fn lowered(src: &str) -> Vec<crate::lower::Lowered> {
+    fn lowered(src: &str) -> Vec<crate::lowered::Lowered> {
         let p = crate::parse_program(src).unwrap();
         super::lower_program(&p, &crate::types::TypeNames::new()).unwrap()
     }
 
-    fn find<'a>(l: &'a [crate::lower::Lowered], n: &str) -> &'a crate::lower::Lowered {
+    fn find<'a>(l: &'a [crate::lowered::Lowered], n: &str) -> &'a crate::lowered::Lowered {
         l.iter().find(|d| d.name == n).unwrap()
     }
 

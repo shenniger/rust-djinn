@@ -26,7 +26,151 @@ theorem Aeneas.Std.WP.spec_equiv_exists {α : Type _} (m : Result α) (P : WP.Po
   · rintro ⟨y, rfl, hp⟩
     exact (WP.spec_ok y).mpr hp
 
+/-- The simp set of the leaves and of the ghost models: `simp [f_spec, djinn_leaves]`
+    unfolds a relation to the proposition its constraints state. `Spec.lean` tags the
+    leaves, `Code/FunsExternal.lean` the ghost models. -/
+register_simp_attr djinn_leaves
+
 namespace Djinn.Vocab
+
+/-! ## The leaves' structure (see `djinn_syntax::spec`) -/
+
+/-- `sel` is a selection function of the relation `R`: whatever it returns
+    is admitted by `R`, and it returns something wherever `R` admits
+    something. A call of a relation inside a leaf is read through one. -/
+def Selects {A O : Type} (R : A → O → Prop) (sel : A → Result O) : Prop :=
+  (∀ a v, sel a = ok v → R a v) ∧ (∀ a, (∃ v, R a v) → ∃ v, sel a = ok v)
+
+/-- A `#[decreases]` measure: the value of its leaf as a natural number
+    (a failed measure is 0, so a recursive call under it is never selected). -/
+def measure (r : Result ℤ) : ℕ := match r.match with | .ok v => v.toNat | _ => 0
+
+/-- `s.iter().filter(|y| p).count()`: fails if `p` fails on an element. -/
+def countM {α : Type} (p : α → Result Bool) (l : List α) : Result ℤ := do
+  let bs ← l.mapM p
+  ok (bs.count true : ℤ)
+
+/-- `s.iter().all(|y| p)`: every element, no short circuit (a failing `p` fails). -/
+def allM {α : Type} (p : α → Result Bool) (l : List α) : Result Bool := do
+  let bs ← l.mapM p
+  ok (bs.all id)
+
+/-- `s.iter().any(|y| p)`. -/
+def anyM {α : Type} (p : α → Result Bool) (l : List α) : Result Bool := do
+  let bs ← l.mapM p
+  ok (bs.any id)
+
+/-- `s.iter().filter(|y| p).sum()`. -/
+def filterSumM {α : Type} (p : α → Result Bool) (f : α → ℤ) (l : List α) : Result ℤ := do
+  let bs ← l.mapM p
+  ok ((((l.zip bs).filter (·.2)).map (fun x => f x.1)).sum)
+
+/-- `s.iter().map(|y| e).sum()`. -/
+def mapSumM {α : Type} (f : α → Result ℤ) (l : List α) : Result ℤ := do
+  let vs ← l.mapM f
+  ok vs.sum
+
+/-- `(a..b).filter(|y| p).map(|y| e).sum()`. -/
+def rangeSumM (lo hi : ℤ) (p : ℤ → Result Bool) (f : ℤ → Result ℤ) : Result ℤ := do
+  let xs := (List.range (hi - lo).toNat).map (fun k => lo + k)
+  let bs ← xs.mapM p
+  let vs ← ((xs.zip bs).filter (·.2)).mapM (fun x => f x.1)
+  ok vs.sum
+
+/-- `s.windows(2).all(|w| p)`. -/
+def windows2AllM {α : Type} (p : α → α → Result Bool) (l : List α) : Result Bool := do
+  let bs ← (l.zip l.tail).mapM (fun x => p x.1 x.2)
+  ok (bs.all id)
+
+/-- A monadic map that never fails is a map. -/
+theorem mapM_ok {α β : Type} (p : α → Result β) (q : α → β) (h : ∀ y, p y = ok (q y)) :
+    ∀ l : List α, l.mapM p = ok (l.map q)
+  | [] => rfl
+  | y :: ys => by simp [List.mapM_cons, h, mapM_ok p q h ys, bind_tc_eq, pure_tc_eq]
+
+theorem countM_ok {α : Type} (p : α → Result Bool) (q : α → Bool) (h : ∀ y, p y = ok (q y)) (l : List α) :
+    countM p l = ok (l.countP q : ℤ) := by
+  simp [countM, mapM_ok p q h, List.count_eq_countP, List.countP_map, Function.comp_def]
+
+theorem allM_ok {α : Type} (p : α → Result Bool) (q : α → Bool) (h : ∀ y, p y = ok (q y)) (l : List α) :
+    allM p l = ok (l.all q) := by
+  simp [allM, mapM_ok p q h, List.all_map]
+
+theorem anyM_ok {α : Type} (p : α → Result Bool) (q : α → Bool) (h : ∀ y, p y = ok (q y)) (l : List α) :
+    anyM p l = ok (l.any q) := by
+  simp [anyM, mapM_ok p q h, List.any_map]
+
+/-- The same, for a predicate already in the form `fun y => ok (q y)` (after `simp [djinn_leaves]`). -/
+theorem countM_ok' {α : Type} (q : α → Bool) (l : List α) : countM (fun y => ok (q y)) l = ok (l.countP q : ℤ) :=
+  countM_ok _ q (fun _ => rfl) l
+
+theorem allM_ok' {α : Type} (q : α → Bool) (l : List α) : allM (fun y => ok (q y)) l = ok (l.all q) :=
+  allM_ok _ q (fun _ => rfl) l
+
+theorem anyM_ok' {α : Type} (q : α → Bool) (l : List α) : anyM (fun y => ok (q y)) l = ok (l.any q) :=
+  anyM_ok _ q (fun _ => rfl) l
+
+/-! ## Reasoning about leaves: binds and selection functions -/
+
+/-- A leaf's `do` block, split at a bind (`Aeneas.Std.bind`, what `bind_tc_eq` normalizes to). -/
+theorem bind_ok_iff' {α β : Type} (x : Result α) (f : α → Result β) (v : β) :
+    (Aeneas.Std.bind x f = ok v) ↔ ∃ y, x = ok y ∧ f y = ok v := by
+  cases x <;> simp
+
+/-- The same for the typeclass bind of a `do` block: `simp [djinn_leaves, bind_tc_eq, bind_ok_iff, bind_ok_iff']`. -/
+theorem bind_ok_iff {α β : Type} (x : Result α) (f : α → Result β) (v : β) :
+    (x >>= f = ok v) ↔ ∃ y, x = ok y ∧ f y = ok v :=
+  bind_ok_iff' x f v
+
+open scoped Classical in
+/-- Every relation has a selection function. -/
+theorem exists_selects {A O : Type} (R : A → O → Prop) : ∃ sel, Selects R sel :=
+  ⟨fun a => if h : ∃ w, R a w then ok (Classical.choose h) else fail .panic, by
+    constructor
+    · intro a v hs
+      dsimp only at hs
+      split at hs
+      · rename_i h'; simp at hs; subst hs; exact Classical.choose_spec h'
+      · simp at hs
+    · intro a h'; exact ⟨Classical.choose h', by simp [h']⟩⟩
+
+/-- A statement that does not use its selection function. -/
+theorem exists_sel_const {A O : Type} (R : A → O → Prop) (Q : Prop) :
+    (∃ sel, Selects R sel ∧ Q) ↔ Q := by
+  constructor
+  · rintro ⟨_, _, h⟩; exact h
+  · intro h; obtain ⟨sel, hs⟩ := exists_selects R; exact ⟨sel, hs, h⟩
+
+open scoped Classical in
+/-- A single call `g(a) == v`, read through some selection function, is the relation itself. -/
+theorem exists_sel_iff {A O : Type} (R : A → O → Prop) (a : A) (v : O) :
+    (∃ sel, Selects R sel ∧ sel a = ok v) ↔ R a v := by
+  constructor
+  · rintro ⟨sel, ⟨h1, _⟩, h⟩; exact h1 a v h
+  · intro h
+    refine ⟨fun a' => if a' = a then ok v else if h' : ∃ w, R a' w then ok (Classical.choose h') else fail .panic, ⟨?_, ?_⟩, by simp⟩
+    · intro a' v' hs
+      by_cases ha : a' = a
+      · subst ha; simp at hs; subst hs; exact h
+      · simp only [ha, if_false] at hs
+        split at hs
+        · rename_i h'; simp at hs; subst hs; exact Classical.choose_spec h'
+        · simp at hs
+    · intro a' h'
+      by_cases ha : a' = a
+      · exact ⟨v, by simp [ha]⟩
+      · exact ⟨Classical.choose h', by simp [ha, h']⟩
+
+/-- A single call whose value `Q` constrains: some admitted output satisfies `Q`. -/
+theorem exists_sel_call_iff {A O : Type} (R : A → O → Prop) (a : A) (Q : O → Prop) :
+    (∃ sel, Selects R sel ∧ ∃ v, sel a = ok v ∧ Q v) ↔ ∃ v, R a v ∧ Q v := by
+  constructor
+  · rintro ⟨sel, hsel, v, hv, hq⟩; exact ⟨v, hsel.1 a v hv, hq⟩
+  · rintro ⟨v, hr, hq⟩
+    obtain ⟨sel, hsel, hs⟩ := (exists_sel_iff R a v).2 hr
+    exact ⟨sel, hsel, v, hs, hq⟩
+
+/-! ## Views and models of `String` and `HashMap` -/
 
 /-- The target is 64-bit: `usize`/`isize` have 64 bits. Lean leaves `System.Platform.numBits` opaque (32 or 64), so
     this is an axiom, the one the audit allows besides Lean's three (user, 2026-11-07: the drop-ins replace x86_64

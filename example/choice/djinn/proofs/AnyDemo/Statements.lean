@@ -5,8 +5,9 @@ import AnyDemo.Spec
 import AnyDemo.Code.Funs
 import AnyDemo.Vocab
 
-open Aeneas Std
+open Aeneas Std Result
 open AnyDemo.Spec
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 
@@ -19,22 +20,24 @@ namespace AnyDemo.Obligations
     two outputs may differ only because a choice differs. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 axiom checked_div.unambiguous :
-    ∀ (a : U32) (b : U32) (msg : U32 → U32 → List U8) («o₁» : core.result.Result U32 (List U8)) («o₂» : core.result.Result U32 (List U8)),
+    ∀ (a : U32) (b : U32) (msg : U32 → U32 → String) («o₁» : core.result.Result U32 String) («o₂» : core.result.Result U32 String),
       checked_div_body a b msg «o₁» → checked_div_body a b msg «o₂» → o₁ = o₂
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 axiom checked_div.wf :
-    ∀ (a : U32) (b : U32) (msg : U32 → U32 → List U8) (out : core.result.Result U32 (List U8)),
+    ∀ (a : U32) (b : U32) (msg : U32 → U32 → String) (out : core.result.Result U32 String),
       checked_div_body a b msg out →
-      ¬((b.val : ℤ) = 0) → ∀ q : U32, ((q.val : ℤ) = ((a.val : ℤ) / (b.val : ℤ)) ∧ out = (.Ok q)) → ((b.val : ℤ) ≠ 0)
+      (∀ b_0 : Bool, (AnyDemo.spec.djinn_leaf_checked_div_0 a b out) = ok b_0 → b_0 = true → (AnyDemo.spec.djinn_leaf_checked_div_1 a b out (msg a b)) = ok true → ∃ r_, (AnyDemo.spec.djinn_leaf_checked_div_2 a b out (msg a b)) = ok r_) ∧
+      (∀ b_0 : Bool, (AnyDemo.spec.djinn_leaf_checked_div_0 a b out) = ok b_0 → b_0 = false → ∀ q : U32, ((AnyDemo.spec.djinn_leaf_checked_div_3 a b out q) = ok true ∧ (AnyDemo.spec.djinn_leaf_checked_div_4 a b out q) = ok true) → ∃ r_, (AnyDemo.spec.djinn_leaf_checked_div_3 a b out q) = ok r_) ∧
+      (∀ b_0 : Bool, (AnyDemo.spec.djinn_leaf_checked_div_0 a b out) = ok b_0 → b_0 = false → ∀ q : U32, ((AnyDemo.spec.djinn_leaf_checked_div_3 a b out q) = ok true ∧ (AnyDemo.spec.djinn_leaf_checked_div_4 a b out q) = ok true) → (AnyDemo.spec.djinn_leaf_checked_div_3 a b out q) = ok true → ∃ r_, (AnyDemo.spec.djinn_leaf_checked_div_4 a b out q) = ok r_)
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 axiom checked_div.impl_correct :
     ∀ (a : U32) (b : U32), checked_div_pre a b →
-      AnyDemo.spec.checked_div a b ⦃ out => checked_div_spec a b (match out with | .Ok y => .Ok y | .Err y => .Err ((Djinn.Vocab.bytes y))) ⦄
+      AnyDemo.spec.checked_div a b ⦃ out => checked_div_spec a b out ⦄
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
@@ -48,20 +51,22 @@ axiom checked_div.exists :
     two outputs may differ only because a choice differs. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 axiom safe_div.unambiguous :
-    ∀ (a : U32) (b : U32) (checked_div_msg : U32 → U32 → U32 → U32 → List U8) (checked_div_msg_1 : U32 → U32 → U32 → U32 → List U8) («o₁» : U32) («o₂» : U32),
+    ∀ (a : U32) (b : U32) (checked_div_msg : U32 → U32 → U32 → U32 → String) (checked_div_msg_1 : U32 → U32 → U32 → U32 → String) («o₁» : U32) («o₂» : U32),
       safe_div_body a b checked_div_msg checked_div_msg_1 «o₁» → safe_div_body a b checked_div_msg checked_div_msg_1 «o₂» → o₁ = o₂
 
 /-- GUARANTEE: `ensures` clause 0 follows from the relation itself. -/
 axiom safe_div.ens_0 :
     ∀ (a : U32) (b : U32) (out : U32),
-      safe_div_spec a b out → ((b.val : ℤ) ≠ 0 → (out.val : ℤ) = ((a.val : ℤ) / (b.val : ℤ)))
+      safe_div_spec a b out → (AnyDemo.spec.djinn_leaf_safe_div_4 a b out) = ok true
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 axiom safe_div.wf :
-    ∀ (a : U32) (b : U32) (checked_div_msg : U32 → U32 → U32 → U32 → List U8) (checked_div_msg_1 : U32 → U32 → U32 → U32 → List U8) (out : U32),
+    ∀ (a : U32) (b : U32) (checked_div_msg : U32 → U32 → U32 → U32 → String) (checked_div_msg_1 : U32 → U32 → U32 → U32 → String) (out : U32),
       safe_div_body a b checked_div_msg checked_div_msg_1 out →
-      (b.val : ℤ) ≠ 0 → ((b.val : ℤ) ≠ 0)
+      (∀ b_0 : Bool, (AnyDemo.spec.djinn_leaf_safe_div_0 a b out) = ok b_0 → b_0 = true → ∀ m : String, (∃ (sel_checked_div : U32 × U32 → Result (core.result.Result U32 String)), Djinn.Vocab.Selects (fun a_ v_ => checked_div_body a_.1 a_.2 (checked_div_msg a b) v_) sel_checked_div ∧ (AnyDemo.spec.djinn_leaf_safe_div_1 ⟨fun _ a0 a1 => sel_checked_div (a0, a1)⟩ () a b out m) = ok true) → ∀ sel_checked_div : U32 × U32 → Result (core.result.Result U32 String), Djinn.Vocab.Selects (fun a_ v_ => checked_div_body a_.1 a_.2 (checked_div_msg a b) v_) sel_checked_div → ∃ r_, (AnyDemo.spec.djinn_leaf_safe_div_1 ⟨fun _ a0 a1 => sel_checked_div (a0, a1)⟩ () a b out m) = ok r_) ∧
+      (∀ b_0 : Bool, (AnyDemo.spec.djinn_leaf_safe_div_0 a b out) = ok b_0 → b_0 = false → ∀ sel_checked_div : U32 × U32 → Result (core.result.Result U32 String), Djinn.Vocab.Selects (fun a_ v_ => checked_div_body a_.1 a_.2 (checked_div_msg_1 a b) v_) sel_checked_div → ∃ r_, (AnyDemo.spec.djinn_leaf_safe_div_3 ⟨fun _ a0 a1 => sel_checked_div (a0, a1)⟩ () a b out) = ok r_) ∧
+      (∃ r_, (AnyDemo.spec.djinn_leaf_safe_div_4 a b out) = ok r_)
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
@@ -82,28 +87,28 @@ axiom safe_div.exists :
     two outputs may differ only because a choice differs. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 axiom shrink.unambiguous :
-    ∀ (v : List U8) (w : (List U8) → ℤ → U8) («o₁» : List U8) («o₂» : List U8),
+    ∀ (v : Aeneas.Std.Slice U8) (w : (Aeneas.Std.Slice U8) → ℤ → U8) («o₁» : alloc.vec.Vec U8) («o₂» : alloc.vec.Vec U8),
       shrink_body v w «o₁» → shrink_body v w «o₂» → o₁ = o₂
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 axiom shrink.wf :
-    ∀ (v : List U8) (w : (List U8) → ℤ → U8) (out : List U8),
+    ∀ (v : Aeneas.Std.Slice U8) (w : (Aeneas.Std.Slice U8) → ℤ → U8) (out : alloc.vec.Vec U8),
       shrink_body v w out →
-      (∀ i : ℤ, 0 ≤ i → i < (v.length : ℤ) → (0 ≤ i ∧ i < (v.length : ℤ))) ∧
-      (∀ i : ℤ, 0 ≤ i → i < (v.length : ℤ) → (0 ≤ i ∧ i < (out.length : ℤ)))
+      ((AnyDemo.spec.djinn_leaf_shrink_0 v (alloc.vec.Vec.deref out)) = ok true → ∀ v_0 : ℤ, (AnyDemo.spec.djinn_leaf_shrink_1 v (alloc.vec.Vec.deref out)) = ok v_0 → ∀ i : ℤ, (0 : ℤ) ≤ i → i < v_0 → ∃ r_, (AnyDemo.spec.djinn_leaf_shrink_2 v (alloc.vec.Vec.deref out) i (w v i)) = ok r_) ∧
+      ((AnyDemo.spec.djinn_leaf_shrink_0 v (alloc.vec.Vec.deref out)) = ok true → ∀ v_0 : ℤ, (AnyDemo.spec.djinn_leaf_shrink_1 v (alloc.vec.Vec.deref out)) = ok v_0 → ∀ i : ℤ, (0 : ℤ) ≤ i → i < v_0 → (AnyDemo.spec.djinn_leaf_shrink_2 v (alloc.vec.Vec.deref out) i (w v i)) = ok true → ∃ r_, (AnyDemo.spec.djinn_leaf_shrink_3 v (alloc.vec.Vec.deref out) i (w v i)) = ok r_)
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 axiom shrink.impl_correct :
-    ∀ (v : Aeneas.Std.Slice U8), shrink_pre v.val →
-      AnyDemo.spec.shrink v ⦃ out => shrink_spec v.val out.val ⦄
+    ∀ (v : Aeneas.Std.Slice U8), shrink_pre v →
+      AnyDemo.spec.shrink v ⦃ out => shrink_spec v out ⦄
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 axiom shrink.exists :
-    ∀ (v : Aeneas.Std.Slice U8), shrink_pre v.val → ∃ out, shrink_spec v.val out
+    ∀ (v : Aeneas.Std.Slice U8), shrink_pre v → ∃ out, shrink_spec v out
 
 /-! ### pick  (func) -/
 
@@ -140,15 +145,15 @@ axiom pick_twice.unambiguous :
 /-- GUARANTEE: `ensures` clause 0 follows from the relation itself. -/
 axiom pick_twice.ens_0 :
     ∀ (lo : I32) (hi : I32) (out : I32),
-      pick_twice_spec lo hi out → out.val ≥ lo.val
+      pick_twice_spec lo hi out → (AnyDemo.spec.djinn_leaf_pick_twice_4 lo hi out) = ok true
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 axiom pick_twice.wf :
     ∀ (lo : I32) (hi : I32) (pick_k : I32 → I32 → I32 → I32 → I32) (pick_k_1 : I32 → I32 → I32 → I32 → I32) (out : I32),
       pick_twice_body lo hi pick_k pick_k_1 out →
-      (∀ p : I32, ∀ q : I32, (pick_body lo hi (pick_k lo hi) p ∧ pick_body lo hi (pick_k_1 lo hi) q ∧ out.val = ((p.val + q.val) - p.val)) → (pick_pre lo hi)) ∧
-      (∀ p : I32, ∀ q : I32, (pick_body lo hi (pick_k lo hi) p ∧ pick_body lo hi (pick_k_1 lo hi) q ∧ out.val = ((p.val + q.val) - p.val)) → (pick_pre lo hi))
+      (∀ p : I32, ∀ q : I32, ((∃ (sel_pick : I32 × I32 → Result I32), Djinn.Vocab.Selects (fun a_ v_ => pick_body a_.1 a_.2 (pick_k lo hi) v_) sel_pick ∧ (AnyDemo.spec.djinn_leaf_pick_twice_1 ⟨fun _ a0 a1 => sel_pick (a0, a1)⟩ () lo hi out p q) = ok true) ∧ (∃ (sel_pick : I32 × I32 → Result I32), Djinn.Vocab.Selects (fun a_ v_ => pick_body a_.1 a_.2 (pick_k_1 lo hi) v_) sel_pick ∧ (AnyDemo.spec.djinn_leaf_pick_twice_2 ⟨fun _ a0 a1 => sel_pick (a0, a1)⟩ () lo hi out p q) = ok true) ∧ (AnyDemo.spec.djinn_leaf_pick_twice_3 lo hi out p q) = ok true) → ∀ sel_pick : I32 × I32 → Result I32, Djinn.Vocab.Selects (fun a_ v_ => pick_body a_.1 a_.2 (pick_k lo hi) v_) sel_pick → ∃ r_, (AnyDemo.spec.djinn_leaf_pick_twice_1 ⟨fun _ a0 a1 => sel_pick (a0, a1)⟩ () lo hi out p q) = ok r_) ∧
+      (∀ p : I32, ∀ q : I32, ((∃ (sel_pick : I32 × I32 → Result I32), Djinn.Vocab.Selects (fun a_ v_ => pick_body a_.1 a_.2 (pick_k lo hi) v_) sel_pick ∧ (AnyDemo.spec.djinn_leaf_pick_twice_1 ⟨fun _ a0 a1 => sel_pick (a0, a1)⟩ () lo hi out p q) = ok true) ∧ (∃ (sel_pick : I32 × I32 → Result I32), Djinn.Vocab.Selects (fun a_ v_ => pick_body a_.1 a_.2 (pick_k_1 lo hi) v_) sel_pick ∧ (AnyDemo.spec.djinn_leaf_pick_twice_2 ⟨fun _ a0 a1 => sel_pick (a0, a1)⟩ () lo hi out p q) = ok true) ∧ (AnyDemo.spec.djinn_leaf_pick_twice_3 lo hi out p q) = ok true) → (∃ (sel_pick : I32 × I32 → Result I32), Djinn.Vocab.Selects (fun a_ v_ => pick_body a_.1 a_.2 (pick_k lo hi) v_) sel_pick ∧ (AnyDemo.spec.djinn_leaf_pick_twice_1 ⟨fun _ a0 a1 => sel_pick (a0, a1)⟩ () lo hi out p q) = ok true) → ∀ sel_pick : I32 × I32 → Result I32, Djinn.Vocab.Selects (fun a_ v_ => pick_body a_.1 a_.2 (pick_k_1 lo hi) v_) sel_pick → ∃ r_, (AnyDemo.spec.djinn_leaf_pick_twice_2 ⟨fun _ a0 a1 => sel_pick (a0, a1)⟩ () lo hi out p q) = ok r_)
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is

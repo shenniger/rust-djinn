@@ -12,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -25,7 +26,7 @@ noncomputable section
 namespace AnyDemo
 
 /-- [choice::solution::checked_div]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1:0-7:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.checked_div
   (a : Std.U32) (b : Std.U32) :
@@ -41,7 +42,7 @@ def solution.checked_div
        ok (core.result.Result.Ok i)
 
 /-- [choice::solution::safe_div]:
-    Source: 'src/../djinn/solution/mod.rs', lines 9:0-14:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.safe_div (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
   let r ← solution.checked_div a b
@@ -50,7 +51,7 @@ def solution.safe_div (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
   | core.result.Result.Err _ => ok 0#u32
 
 /-- [choice::solution::shrink]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 19:4-22:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.shrink_loop.body
@@ -67,7 +68,7 @@ def solution.shrink_loop.body
   else ok (done out)
 
 /-- [choice::solution::shrink]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 19:4-22:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.shrink_loop
@@ -79,26 +80,26 @@ def solution.shrink_loop
     (out, i)
 
 /-- [choice::solution::shrink]:
-    Source: 'src/../djinn/solution/mod.rs', lines 16:0-24:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[reducible]
 def solution.shrink (v : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   solution.shrink_loop v (alloc.vec.Vec.new Std.U8) 0#usize
 
 /-- [choice::solution::pick]:
-    Source: 'src/../djinn/solution/mod.rs', lines 26:0-28:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.pick (lo : Std.I32) (_hi : Std.I32) : Result Std.I32 := do
   ok lo
 
 /-- [choice::solution::pick_twice]:
-    Source: 'src/../djinn/solution/mod.rs', lines 30:0-32:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.pick_twice (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.pick lo hi
 
 /-- [choice::spec::checked_div]:
-    Source: 'src/spec.rs', lines 5:0-39:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.checked_div
   (a : Std.U32) (b : Std.U32) :
@@ -107,27 +108,305 @@ def spec.checked_div
   solution.checked_div a b
 
 /-- [choice::spec::safe_div]:
-    Source: 'src/spec.rs', lines 5:0-39:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.safe_div (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
   solution.safe_div a b
 
 /-- [choice::spec::shrink]:
-    Source: 'src/spec.rs', lines 5:0-39:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.shrink (v : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   solution.shrink v
 
+/-- [choice::spec::djinn_leaf_checked_div_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_checked_div_0
+  (a : Std.U32) (b : Std.U32) (out : core.result.Result Std.U32 String) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_checked_div.Z.of_u32 b
+  let z1 ← spec.djinn_ghost_checked_div.Z.lit 0#i128
+  spec.djinn_ghost_checked_div.Z.eq z z1
+
+/-- [choice::spec::djinn_leaf_checked_div_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_checked_div_1
+  (a : Std.U32) (b : Std.U32) (out : core.result.Result Std.U32 String)
+  (msg : String) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_checked_div.str_len msg
+  let z1 ← spec.djinn_ghost_checked_div.Z.lit 10#i128
+  spec.djinn_ghost_checked_div.Z.ge z z1
+
+/-- [choice::spec::djinn_leaf_checked_div_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_checked_div_2
+  (a : Std.U32) (b : Std.U32) (out : core.result.Result Std.U32 String)
+  (msg : String) :
+  Result Bool
+  := do
+  let b1 ← spec.djinn_ghost_checked_div.is_err out
+  if b1
+  then
+    let s ← spec.djinn_ghost_checked_div.unwrap_err out
+    spec.djinn_ghost_checked_div.eq s msg
+  else ok false
+
+/-- [choice::spec::djinn_leaf_checked_div_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_checked_div_3
+  (a : Std.U32) (b : Std.U32) (out : core.result.Result Std.U32 String)
+  (q : Std.U32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_checked_div.Z.of_u32 q
+  let z1 ← spec.djinn_ghost_checked_div.Z.of_u32 a
+  let z2 ← spec.djinn_ghost_checked_div.Z.of_u32 b
+  let z3 ← spec.djinn_ghost_checked_div.Z.div z1 z2
+  spec.djinn_ghost_checked_div.Z.eq z z3
+
+/-- [choice::spec::djinn_leaf_checked_div_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_checked_div_4
+  (a : Std.U32) (b : Std.U32) (out : core.result.Result Std.U32 String)
+  (q : Std.U32) :
+  Result Bool
+  := do
+  let b1 ← spec.djinn_ghost_checked_div.is_ok out
+  if b1
+  then
+    let i ← spec.djinn_ghost_checked_div.unwrap_ok out
+    let z ← spec.djinn_ghost_checked_div.Z.of_u32 i
+    let z1 ← spec.djinn_ghost_checked_div.Z.of_u32 q
+    spec.djinn_ghost_checked_div.Z.eq z z1
+  else ok false
+
+/-- [choice::spec::djinn_leaf_safe_div_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_safe_div_0
+  (a : Std.U32) (b : Std.U32) (out : Std.U32) : Result Bool := do
+  let z ← spec.djinn_ghost_checked_div.Z.of_u32 b
+  let z1 ← spec.djinn_ghost_checked_div.Z.lit 0#i128
+  spec.djinn_ghost_checked_div.Z.eq z z1
+
+/-- [choice::spec::djinn_leaf_safe_div_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_safe_div_1
+  {R0 : Type _} (DjinnRel_checked_div_checked_divInst :
+  spec.DjinnRel_checked_div_checked_div R0) (__d0 : R0) (a : Std.U32)
+  (b : Std.U32) (out : Std.U32) (m : String) :
+  Result Bool
+  := do
+  let r ← DjinnRel_checked_div_checked_divInst.call __d0 a b
+  let b1 ← spec.djinn_ghost_checked_div.is_err r
+  if b1
+  then
+    let s ← spec.djinn_ghost_checked_div.unwrap_err r
+    spec.djinn_ghost_checked_div.eq s m
+  else ok false
+
+/-- [choice::spec::djinn_leaf_safe_div_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_safe_div_2
+  (a : Std.U32) (b : Std.U32) (out : Std.U32) : Result Bool := do
+  let z ← spec.djinn_ghost_checked_div.Z.of_u32 out
+  let z1 ← spec.djinn_ghost_checked_div.Z.lit 0#i128
+  spec.djinn_ghost_checked_div.Z.eq z z1
+
+/-- [choice::spec::djinn_leaf_safe_div_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_safe_div_3
+  {R0 : Type _} (DjinnRel_checked_div_checked_divInst :
+  spec.DjinnRel_checked_div_checked_div R0) (__d0 : R0) (a : Std.U32)
+  (b : Std.U32) (out : Std.U32) :
+  Result Bool
+  := do
+  let r ← DjinnRel_checked_div_checked_divInst.call __d0 a b
+  let b1 ← spec.djinn_ghost_checked_div.is_ok r
+  if b1
+  then
+    let i ← spec.djinn_ghost_checked_div.unwrap_ok r
+    let z ← spec.djinn_ghost_checked_div.Z.of_u32 i
+    let z1 ← spec.djinn_ghost_checked_div.Z.of_u32 out
+    spec.djinn_ghost_checked_div.Z.eq z z1
+  else ok false
+
+/-- [choice::spec::djinn_leaf_safe_div_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_safe_div_4
+  (a : Std.U32) (b : Std.U32) (out : Std.U32) : Result Bool := do
+  let z ← spec.djinn_ghost_checked_div.Z.of_u32 b
+  let z1 ← spec.djinn_ghost_checked_div.Z.lit 0#i128
+  let b1 ← spec.djinn_ghost_checked_div.Z.eq z z1
+  if b1
+  then ok true
+  else
+    let z2 ← spec.djinn_ghost_checked_div.Z.of_u32 out
+    let z3 ← spec.djinn_ghost_checked_div.Z.of_u32 a
+    let z4 ← spec.djinn_ghost_checked_div.Z.div z3 z
+    spec.djinn_ghost_checked_div.Z.eq z2 z4
+
+/-- [choice::spec::djinn_leaf_shrink_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_shrink_0
+  (v : Slice Std.U8) (out : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_checked_div.len out
+  let z1 ← spec.djinn_ghost_checked_div.len v
+  spec.djinn_ghost_checked_div.Z.eq z z1
+
+/-- [choice::spec::djinn_leaf_shrink_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_shrink_1
+  (v : Slice Std.U8) (out : Slice Std.U8) :
+  Result spec.djinn_ghost_checked_div.Z
+  := do
+  spec.djinn_ghost_checked_div.len v
+
+/-- [choice::spec::djinn_leaf_shrink_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_shrink_2
+  (v : Slice Std.U8) (out : Slice Std.U8) (i : spec.djinn_ghost_checked_div.Z)
+  (w : Std.U8) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_checked_div.Z.of_u8 w
+  let i1 ← spec.djinn_ghost_checked_div.at v i
+  let z1 ← spec.djinn_ghost_checked_div.Z.of_u8 i1
+  spec.djinn_ghost_checked_div.Z.le z z1
+
+/-- [choice::spec::djinn_leaf_shrink_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_shrink_3
+  (v : Slice Std.U8) (out : Slice Std.U8) (i : spec.djinn_ghost_checked_div.Z)
+  (w : Std.U8) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_checked_div.at out i
+  let z ← spec.djinn_ghost_checked_div.Z.of_u8 i1
+  let z1 ← spec.djinn_ghost_checked_div.Z.of_u8 w
+  spec.djinn_ghost_checked_div.Z.eq z z1
+
 /-- [choice::spec::pick]:
-    Source: 'src/spec.rs', lines 41:0-61:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.pick (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.pick lo hi
 
 /-- [choice::spec::pick_twice]:
-    Source: 'src/spec.rs', lines 41:0-61:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.pick_twice (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.pick_twice lo hi
+
+/-- [choice::spec::djinn_leaf_pick_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_pick_0 (lo : Std.I32) (hi : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_pick.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_pick.Z.of_i32 hi
+  spec.djinn_ghost_pick.Z.le z z1
+
+/-- [choice::spec::djinn_leaf_pick_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_pick_1
+  (lo : Std.I32) (hi : Std.I32) (out : Std.I32) (k : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_pick.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_pick.Z.of_i32 k
+  let b ← spec.djinn_ghost_pick.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_pick.Z.of_i32 hi
+    spec.djinn_ghost_pick.Z.le z1 z2
+  else ok false
+
+/-- [choice::spec::djinn_leaf_pick_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_pick_2
+  (lo : Std.I32) (hi : Std.I32) (out : Std.I32) (k : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_pick.Z.of_i32 out
+  let z1 ← spec.djinn_ghost_pick.Z.of_i32 k
+  spec.djinn_ghost_pick.Z.eq z z1
+
+/-- [choice::spec::djinn_leaf_pick_twice_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_pick_twice_0
+  (lo : Std.I32) (hi : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_pick.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_pick.Z.of_i32 hi
+  spec.djinn_ghost_pick.Z.le z z1
+
+/-- [choice::spec::djinn_leaf_pick_twice_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_pick_twice_1
+  {R0 : Type _} (DjinnRel_pick_pickInst : spec.DjinnRel_pick_pick R0)
+  (__d0 : R0) (lo : Std.I32) (hi : Std.I32) (out : Std.I32) (p : Std.I32)
+  (q : Std.I32) :
+  Result Bool
+  := do
+  let i ← DjinnRel_pick_pickInst.call __d0 lo hi
+  let z ← spec.djinn_ghost_pick.Z.of_i32 i
+  let z1 ← spec.djinn_ghost_pick.Z.of_i32 p
+  spec.djinn_ghost_pick.Z.eq z z1
+
+/-- [choice::spec::djinn_leaf_pick_twice_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_pick_twice_2
+  {R0 : Type _} (DjinnRel_pick_pickInst : spec.DjinnRel_pick_pick R0)
+  (__d0 : R0) (lo : Std.I32) (hi : Std.I32) (out : Std.I32) (p : Std.I32)
+  (q : Std.I32) :
+  Result Bool
+  := do
+  let i ← DjinnRel_pick_pickInst.call __d0 lo hi
+  let z ← spec.djinn_ghost_pick.Z.of_i32 i
+  let z1 ← spec.djinn_ghost_pick.Z.of_i32 q
+  spec.djinn_ghost_pick.Z.eq z z1
+
+/-- [choice::spec::djinn_leaf_pick_twice_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_pick_twice_3
+  (lo : Std.I32) (hi : Std.I32) (out : Std.I32) (p : Std.I32) (q : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_pick.Z.of_i32 out
+  let z1 ← spec.djinn_ghost_pick.Z.of_i32 p
+  let z2 ← spec.djinn_ghost_pick.Z.of_i32 q
+  let z3 ← spec.djinn_ghost_pick.Z.add z1 z2
+  let z4 ← spec.djinn_ghost_pick.Z.sub z3 z1
+  spec.djinn_ghost_pick.Z.eq z z4
+
+/-- [choice::spec::djinn_leaf_pick_twice_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_pick_twice_4
+  (lo : Std.I32) (hi : Std.I32) (out : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_pick.Z.of_i32 out
+  let z1 ← spec.djinn_ghost_pick.Z.of_i32 lo
+  spec.djinn_ghost_pick.Z.ge z z1
 
 end AnyDemo

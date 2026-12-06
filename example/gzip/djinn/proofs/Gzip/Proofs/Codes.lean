@@ -2,7 +2,7 @@ import Gzip.Proofs.Bits
 import Gzip.Proofs.Huffman
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.Proofs.Writer Gzip.Proofs.Huffman
+open Gzip.Old Gzip.Proofs.Writer Gzip.Proofs.Huffman
 
 namespace Gzip.Proofs.Codes
 

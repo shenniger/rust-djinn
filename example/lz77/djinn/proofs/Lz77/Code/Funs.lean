@@ -3,6 +3,7 @@
 module
 public import Aeneas
 public import Lz77.Code.Types
+public import Lz77.Code.FunsExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -11,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -18,10 +20,13 @@ set_option maxHeartbeats 1000000
 /- You can set the `maxRecDepth` value with the `-max-recdepth` CLI option -/
 set_option maxRecDepth 2048
 
+/- You can remove the following line by using the CLI option `-all-computable`: -/
+noncomputable section
+
 namespace Lz77
 
 /-- [lz77::solution::toklen]:
-    Source: 'src/../djinn/solution/mod.rs', lines 5:0-10:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.toklen (t : spec.Token) : Result Std.U32 := do
   match t with
@@ -29,7 +34,7 @@ def solution.toklen (t : spec.Token) : Result Std.U32 := do
   | spec.Token.Match _ len => ok len
 
 /-- [lz77::solution::match_bytes]:
-    Source: 'src/../djinn/solution/mod.rs', lines 13:0-21:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.match_bytes
   (s : Slice Std.U8) (pos : Std.Usize) (dist : Std.Usize) (len : Std.Usize) :
   Result Bool
@@ -49,7 +54,7 @@ def solution.match_bytes
 partial_fixpoint
 
 /-- [lz77::solution::suffix_cost]:
-    Source: 'src/../djinn/solution/mod.rs', lines 24:0-26:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.suffix_cost
   (costs : Slice Std.Usize) (n : Std.Usize) : Result Std.Usize := do
   if n = 0#usize
@@ -58,7 +63,7 @@ def solution.suffix_cost
        Slice.index_usize costs i
 
 /-- [lz77::solution::best_at]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 36:8-48:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.best_at_loop0_loop0.body
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize)
@@ -101,7 +106,7 @@ def solution.best_at_loop0_loop0.body
   else ok (done (best_cost, best, best_len))
 
 /-- [lz77::solution::best_at]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 36:8-48:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.best_at_loop0_loop0
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize)
@@ -116,7 +121,7 @@ def solution.best_at_loop0_loop0
     (best_cost, best, best_len, dist)
 
 /-- [lz77::solution::best_at]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 34:4-50:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.best_at_loop0.body
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize)
@@ -138,7 +143,7 @@ def solution.best_at_loop0.body
   else ok (done (best_cost, best))
 
 /-- [lz77::solution::best_at]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 34:4-50:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.best_at_loop0
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize)
@@ -152,7 +157,7 @@ def solution.best_at_loop0
     (best_cost, best, best_len, len)
 
 /-- [lz77::solution::best_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 28:0-52:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.best_at
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize) :
   Result (Std.Usize × spec.Token)
@@ -167,7 +172,7 @@ def solution.best_at
     1#usize 3#usize
 
 /-- [lz77::solution::compress]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 58:4-63:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.compress_loop0.body
@@ -190,7 +195,7 @@ def solution.compress_loop0.body
   else ok (done choices)
 
 /-- [lz77::solution::compress]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 58:4-63:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.compress_loop0
@@ -204,7 +209,7 @@ def solution.compress_loop0
     (costs, choices, n)
 
 /-- [lz77::solution::compress]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 66:4-70:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.compress_loop1.body
@@ -230,7 +235,7 @@ def solution.compress_loop1.body
   else ok (done output)
 
 /-- [lz77::solution::compress]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 66:4-70:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.compress_loop1
@@ -244,7 +249,7 @@ def solution.compress_loop1
     (output, pos)
 
 /-- [lz77::solution::compress]:
-    Source: 'src/../djinn/solution/mod.rs', lines 54:0-72:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.compress
   (s : Slice Std.U8) : Result (alloc.vec.Vec spec.Token) := do
@@ -253,16 +258,932 @@ def solution.compress
       spec.Token) 0#usize
   solution.compress_loop1 s choices (alloc.vec.Vec.new spec.Token) 0#usize
 
+/-- [lz77::spec::WINDOW]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+@[global_simps, irreducible] def spec.WINDOW : Std.U32 := 32768#u32
+
+/-- [lz77::spec::MINLEN]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+@[global_simps, irreducible] def spec.MINLEN : Std.U32 := 3#u32
+
+/-- [lz77::spec::MAXLEN]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+@[global_simps, irreducible] def spec.MAXLEN : Std.U32 := 258#u32
+
 /-- [lz77::spec::toklen]:
-    Source: 'src/spec.rs', lines 34:0-171:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.toklen (t : spec.Token) : Result Std.U32 := do
   solution.toklen t
 
 /-- [lz77::spec::compress]:
-    Source: 'src/spec.rs', lines 34:0-171:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.compress (s : Slice Std.U8) : Result (alloc.vec.Vec spec.Token) := do
   solution.compress s
+
+/-- [lz77::spec::djinn_leaf_copies_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_copies_0
+  (l : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (j : spec.djinn_ghost_copies.Z) (d : spec.djinn_ghost_copies.Z) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  ok l
+
+/-- [lz77::spec::djinn_leaf_copies_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_copies_1
+  (l : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (j : spec.djinn_ghost_copies.Z) (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let b ← spec.djinn_ghost_copies.Z.le z l
+  if b
+  then
+    let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+    let b1 ← spec.djinn_ghost_copies.Z.le z1 d
+    if b1
+    then
+      let b2 ← spec.djinn_ghost_copies.Z.le d j
+      if b2
+      then
+        let z2 ← spec.djinn_ghost_copies.Z.add j l
+        let z3 ← spec.djinn_ghost_copies.len s
+        spec.djinn_ghost_copies.Z.le z2 z3
+      else ok false
+    else ok false
+  else ok false
+
+/-- [lz77::spec::djinn_leaf_copies_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_copies_2
+  {R0 : Type _} (DjinnRel_copies_copiesInst : spec.DjinnRel_copies_copies R0)
+  (__d0 : R0) (l : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (j : spec.djinn_ghost_copies.Z) (d : spec.djinn_ghost_copies.Z) (b : Bool) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let b1 ← spec.djinn_ghost_copies.Z.eq l z
+  let b2 ←
+    if b1
+    then ok true
+    else
+      do
+      let i ← spec.djinn_ghost_copies.at s j
+      let z1 ← spec.djinn_ghost_copies.Z.of_u8 i
+      let z2 ← spec.djinn_ghost_copies.Z.sub j d
+      let i1 ← spec.djinn_ghost_copies.at s z2
+      let z3 ← spec.djinn_ghost_copies.Z.of_u8 i1
+      let b3 ← spec.djinn_ghost_copies.Z.eq z1 z3
+      if b3
+      then
+        let z4 ← spec.djinn_ghost_copies.Z.lit 1#i128
+        let z5 ← spec.djinn_ghost_copies.Z.sub l z4
+        let z6 ← spec.djinn_ghost_copies.Z.add j z4
+        DjinnRel_copies_copiesInst.call __d0 z5 s z6 d
+      else ok false
+  ok (b = b2)
+
+/-- [lz77::spec::djinn_leaf_ismatch_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_ismatch_0
+  (s : Slice Std.U8) (j : spec.djinn_ghost_copies.Z)
+  (d : spec.djinn_ghost_copies.Z) (l : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let b ← spec.djinn_ghost_copies.Z.le z j
+  if b
+  then let z1 ← spec.djinn_ghost_copies.len s
+       spec.djinn_ghost_copies.Z.le j z1
+  else ok false
+
+/-- [lz77::spec::djinn_leaf_ismatch_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_ismatch_1
+  {R0 : Type _} (DjinnRel_copies_copiesInst : spec.DjinnRel_copies_copies R0)
+  (__d0 : R0) (s : Slice Std.U8) (j : spec.djinn_ghost_copies.Z)
+  (d : spec.djinn_ghost_copies.Z) (l : spec.djinn_ghost_copies.Z) (b : Bool) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let b1 ← spec.djinn_ghost_copies.Z.le z d
+  let b2 ←
+    if b1
+    then
+      do
+      let z1 ← spec.djinn_ghost_copies.Z.of_u32 spec.WINDOW
+      let b3 ← spec.djinn_ghost_copies.Z.le d z1
+      if b3
+      then
+        let b4 ← spec.djinn_ghost_copies.Z.le d j
+        if b4
+        then
+          let z2 ← spec.djinn_ghost_copies.Z.of_u32 spec.MINLEN
+          let b5 ← spec.djinn_ghost_copies.Z.le z2 l
+          if b5
+          then
+            let z3 ← spec.djinn_ghost_copies.Z.of_u32 spec.MAXLEN
+            let b6 ← spec.djinn_ghost_copies.Z.le l z3
+            if b6
+            then
+              let z4 ← spec.djinn_ghost_copies.Z.add j l
+              let z5 ← spec.djinn_ghost_copies.len s
+              let b7 ← spec.djinn_ghost_copies.Z.le z4 z5
+              if b7
+              then DjinnRel_copies_copiesInst.call __d0 l s j d
+              else ok false
+            else ok false
+          else ok false
+        else ok false
+      else ok false
+    else ok false
+  ok (b = b2)
+
+/-- [lz77::spec::djinn_leaf_toklen_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_toklen_0 (t : spec.Token) (n : Std.U32) : Result Bool := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 n
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  spec.djinn_ghost_copies.Z.eq z z1
+
+/-- [lz77::spec::djinn_leaf_toklen_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_toklen_1
+  (t : spec.Token) (n : Std.U32) (len : Std.U32) : Result Bool := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 n
+  let z1 ← spec.djinn_ghost_copies.Z.of_u32 len
+  spec.djinn_ghost_copies.Z.eq z z1
+
+/-- [lz77::spec::djinn_leaf_encoded_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_encoded_0
+  (ts : Slice spec.Token) : Result spec.djinn_ghost_copies.Z := do
+  spec.djinn_ghost_copies.len ts
+
+/-- [lz77::spec::djinn_leaf_encoded_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_encoded_1
+  (ts : Slice spec.Token) (m : spec.djinn_ghost_copies.Z) : Result Bool := do
+  let z ← spec.djinn_ghost_copies.len ts
+  let z1 ← spec.djinn_ghost_copies.Z.lit 0#i128
+  spec.djinn_ghost_copies.Z.eq z z1
+
+/-- [lz77::spec::djinn_leaf_encoded_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_encoded_2
+  (ts : Slice spec.Token) (m : spec.djinn_ghost_copies.Z) : Result Bool := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  spec.djinn_ghost_copies.Z.eq m z
+
+/-- [lz77::spec::djinn_leaf_encoded_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_encoded_3
+  {R0 : Type _} {R1 : Type _} (DjinnRel_copies_encodedInst :
+  spec.DjinnRel_copies_encoded R0) (DjinnRel_copies_toklenInst :
+  spec.DjinnRel_copies_toklen R1) (__d0 : R0) (__d1 : R1)
+  (ts : Slice spec.Token) (m : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let z1 ← spec.djinn_ghost_copies.len ts
+  let z2 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z3 ← spec.djinn_ghost_copies.Z.sub z1 z2
+  let s ← spec.djinn_ghost_copies.slice ts z z3
+  let z4 ← DjinnRel_copies_encodedInst.call __d0 s
+  let z5 ← spec.djinn_ghost_copies.Z.sub z1 z2
+  let t ← spec.djinn_ghost_copies.at ts z5
+  let i ← DjinnRel_copies_toklenInst.call __d1 t
+  let z6 ← spec.djinn_ghost_copies.Z.of_u32 i
+  let z7 ← spec.djinn_ghost_copies.Z.add z4 z6
+  spec.djinn_ghost_copies.Z.eq m z7
+
+/-- [lz77::spec::djinn_leaf_decode_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_0
+  (ts : Slice spec.Token) : Result spec.djinn_ghost_copies.Z := do
+  spec.djinn_ghost_copies.len ts
+
+/-- [lz77::spec::djinn_leaf_decode_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_1
+  (ts : Slice spec.Token) (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_copies.len ts
+  let z1 ← spec.djinn_ghost_copies.Z.lit 0#i128
+  spec.djinn_ghost_copies.Z.eq z z1
+
+/-- [lz77::spec::djinn_leaf_decode_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_2
+  (ts : Slice spec.Token) (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.Z.lit 0#i128
+  spec.djinn_ghost_copies.Z.eq z z1
+
+/-- [lz77::spec::djinn_leaf_decode_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_3
+  {R0 : Type _} (DjinnRel_copies_decodeInst : spec.DjinnRel_copies_decode R0)
+  (__d0 : R0) (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let z1 ← spec.djinn_ghost_copies.len ts
+  let z2 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z3 ← spec.djinn_ghost_copies.Z.sub z1 z2
+  let s1 ← spec.djinn_ghost_copies.slice ts z z3
+  let v ← DjinnRel_copies_decodeInst.call __d0 s1
+  let s2 ← spec.djinn_ghost_copies.as_slice v
+  spec.djinn_ghost_copies.seq_eq s2 p
+
+/-- [lz77::spec::djinn_leaf_decode_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_4
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8) :
+  Result spec.Token
+  := do
+  let z ← spec.djinn_ghost_copies.len ts
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z2 ← spec.djinn_ghost_copies.Z.sub z z1
+  let t ← spec.djinn_ghost_copies.at ts z2
+  spec.djinn_ghost_copies.own t
+
+/-- [lz77::spec::djinn_leaf_decode_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_5
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8) (ch : Std.U8) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.len p
+  let z2 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z3 ← spec.djinn_ghost_copies.Z.add z1 z2
+  spec.djinn_ghost_copies.Z.eq z z3
+
+/-- [lz77::spec::djinn_leaf_decode_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_6
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8) (ch : Std.U8) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let z1 ← spec.djinn_ghost_copies.len p
+  let s1 ← spec.djinn_ghost_copies.slice s z z1
+  spec.djinn_ghost_copies.seq_eq s1 p
+
+/-- [lz77::spec::djinn_leaf_decode_7]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_7
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8) (ch : Std.U8) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len p
+  let i ← spec.djinn_ghost_copies.at s z
+  let z1 ← spec.djinn_ghost_copies.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_copies.Z.of_u8 ch
+  spec.djinn_ghost_copies.Z.eq z1 z2
+
+/-- [lz77::spec::djinn_leaf_decode_8]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_8
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8)
+  (dist : Std.U32) (len : Std.U32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.of_u32 dist
+  let b ← spec.djinn_ghost_copies.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_copies.len p
+    spec.djinn_ghost_copies.Z.le z1 z2
+  else ok false
+
+/-- [lz77::spec::djinn_leaf_decode_9]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_9
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8)
+  (dist : Std.U32) (len : Std.U32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.of_u32 len
+  spec.djinn_ghost_copies.Z.le z z1
+
+/-- [lz77::spec::djinn_leaf_decode_10]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_10
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8)
+  (dist : Std.U32) (len : Std.U32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.len p
+  let z2 ← spec.djinn_ghost_copies.Z.of_u32 len
+  let z3 ← spec.djinn_ghost_copies.Z.add z1 z2
+  spec.djinn_ghost_copies.Z.eq z z3
+
+/-- [lz77::spec::djinn_leaf_decode_11]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_11
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8)
+  (dist : Std.U32) (len : Std.U32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let z1 ← spec.djinn_ghost_copies.len p
+  let s1 ← spec.djinn_ghost_copies.slice s z z1
+  spec.djinn_ghost_copies.seq_eq s1 p
+
+/-- [lz77::spec::djinn_leaf_decode_12]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_12
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8)
+  (dist : Std.U32) (len : Std.U32) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  spec.djinn_ghost_copies.len p
+
+/-- [lz77::spec::djinn_leaf_decode_13]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_13
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8)
+  (dist : Std.U32) (len : Std.U32) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  spec.djinn_ghost_copies.len s
+
+/-- [lz77::spec::djinn_leaf_decode_14]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_decode_14
+  (ts : Slice spec.Token) (s : Slice Std.U8) (p : Slice Std.U8)
+  (dist : Std.U32) (len : Std.U32) (k : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let i ← spec.djinn_ghost_copies.at s k
+  let z ← spec.djinn_ghost_copies.Z.of_u8 i
+  let z1 ← spec.djinn_ghost_copies.Z.of_u32 dist
+  let z2 ← spec.djinn_ghost_copies.Z.sub k z1
+  let i1 ← spec.djinn_ghost_copies.at s z2
+  let z3 ← spec.djinn_ghost_copies.Z.of_u8 i1
+  spec.djinn_ghost_copies.Z.eq z z3
+
+/-- [lz77::spec::djinn_leaf_mincost_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_0
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  ok n
+
+/-- [lz77::spec::djinn_leaf_mincost_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_1
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let b ← spec.djinn_ghost_copies.Z.le z n
+  if b
+  then let z1 ← spec.djinn_ghost_copies.len s
+       spec.djinn_ghost_copies.Z.le n z1
+  else ok false
+
+/-- [lz77::spec::djinn_leaf_mincost_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_2
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  spec.djinn_ghost_copies.Z.eq n z
+
+/-- [lz77::spec::djinn_leaf_mincost_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_3
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  spec.djinn_ghost_copies.Z.eq k z
+
+/-- [lz77::spec::djinn_leaf_mincost_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_4
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.sub n z
+  let z2 ← DjinnRel_copies_mincostInst.call __d0 z1 s
+  let z3 ← spec.djinn_ghost_copies.Z.add z z2
+  spec.djinn_ghost_copies.Z.le k z3
+
+/-- [lz77::spec::djinn_leaf_mincost_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_5
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  spec.djinn_ghost_copies.Z.of_u32 spec.MINLEN
+
+/-- [lz77::spec::djinn_leaf_mincost_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_6
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 spec.MAXLEN
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  spec.djinn_ghost_copies.Z.add z z1
+
+/-- [lz77::spec::djinn_leaf_mincost_7]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_7
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) (l : spec.djinn_ghost_copies.Z) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 spec.WINDOW
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  spec.djinn_ghost_copies.Z.add z z1
+
+/-- [lz77::spec::djinn_leaf_mincost_8]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_8
+  {R0 : Type _} (DjinnRel_copies_ismatchInst : spec.DjinnRel_copies_ismatch R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) (l : spec.djinn_ghost_copies.Z)
+  (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.Z.sub z n
+  DjinnRel_copies_ismatchInst.call __d0 s z1 d l
+
+/-- [lz77::spec::djinn_leaf_mincost_9]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_9
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) (l : spec.djinn_ghost_copies.Z)
+  (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.sub n l
+  let z2 ← DjinnRel_copies_mincostInst.call __d0 z1 s
+  let z3 ← spec.djinn_ghost_copies.Z.add z z2
+  spec.djinn_ghost_copies.Z.le k z3
+
+/-- [lz77::spec::djinn_leaf_mincost_10]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_10
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.sub n z
+  let z2 ← DjinnRel_copies_mincostInst.call __d0 z1 s
+  let z3 ← spec.djinn_ghost_copies.Z.add z z2
+  spec.djinn_ghost_copies.Z.eq k z3
+
+/-- [lz77::spec::djinn_leaf_mincost_11]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_11
+  {R0 : Type _} (DjinnRel_copies_ismatchInst : spec.DjinnRel_copies_ismatch R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) (l : spec.djinn_ghost_copies.Z)
+  (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.Z.sub z n
+  DjinnRel_copies_ismatchInst.call __d0 s z1 d l
+
+/-- [lz77::spec::djinn_leaf_mincost_12]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_12
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) (l : spec.djinn_ghost_copies.Z)
+  (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.sub n l
+  let z2 ← DjinnRel_copies_mincostInst.call __d0 z1 s
+  let z3 ← spec.djinn_ghost_copies.Z.add z z2
+  spec.djinn_ghost_copies.Z.eq k z3
+
+/-- [lz77::spec::djinn_leaf_mincost_13]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_mincost_13
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (k : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let b ← spec.djinn_ghost_copies.Z.le z k
+  if b
+  then spec.djinn_ghost_copies.Z.le k n
+  else ok false
+
+/-- [lz77::spec::djinn_leaf_besttoken_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_0
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let b ← spec.djinn_ghost_copies.Z.le z n
+  if b
+  then let z1 ← spec.djinn_ghost_copies.len s
+       spec.djinn_ghost_copies.Z.le n z1
+  else ok false
+
+/-- [lz77::spec::djinn_leaf_besttoken_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_1
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) (t : spec.Token)
+  (ch : Std.U8) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.of_u8 ch
+  let z1 ← spec.djinn_ghost_copies.len s
+  let z2 ← spec.djinn_ghost_copies.Z.sub z1 n
+  let i ← spec.djinn_ghost_copies.at s z2
+  let z3 ← spec.djinn_ghost_copies.Z.of_u8 i
+  spec.djinn_ghost_copies.Z.eq z z3
+
+/-- [lz77::spec::djinn_leaf_besttoken_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_2
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (ch : Std.U8) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.sub n z
+  let z2 ← DjinnRel_copies_mincostInst.call __d0 z1 s
+  let z3 ← spec.djinn_ghost_copies.Z.add z z2
+  let z4 ← DjinnRel_copies_mincostInst.call __d0 n s
+  spec.djinn_ghost_copies.Z.eq z3 z4
+
+/-- [lz77::spec::djinn_leaf_besttoken_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_3
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) (t : spec.Token)
+  (ch : Std.U8) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  spec.djinn_ghost_copies.Z.of_u32 spec.MINLEN
+
+/-- [lz77::spec::djinn_leaf_besttoken_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_4
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) (t : spec.Token)
+  (ch : Std.U8) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 spec.MAXLEN
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  spec.djinn_ghost_copies.Z.add z z1
+
+/-- [lz77::spec::djinn_leaf_besttoken_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_5
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) (t : spec.Token)
+  (ch : Std.U8) (l : spec.djinn_ghost_copies.Z) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 spec.WINDOW
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  spec.djinn_ghost_copies.Z.add z z1
+
+/-- [lz77::spec::djinn_leaf_besttoken_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_6
+  {R0 : Type _} (DjinnRel_copies_ismatchInst : spec.DjinnRel_copies_ismatch R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (ch : Std.U8) (l : spec.djinn_ghost_copies.Z)
+  (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.Z.sub z n
+  DjinnRel_copies_ismatchInst.call __d0 s z1 d l
+
+/-- [lz77::spec::djinn_leaf_besttoken_7]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_7
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (ch : Std.U8) (l : spec.djinn_ghost_copies.Z)
+  (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.sub n l
+  let z2 ← DjinnRel_copies_mincostInst.call __d0 z1 s
+  let z3 ← spec.djinn_ghost_copies.Z.add z z2
+  let z4 ← DjinnRel_copies_mincostInst.call __d0 n s
+  let b ← spec.djinn_ghost_copies.Z.eq z3 z4
+  ok (¬ b)
+
+/-- [lz77::spec::djinn_leaf_besttoken_8]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_8
+  {R0 : Type _} (DjinnRel_copies_ismatchInst : spec.DjinnRel_copies_ismatch R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (dist : Std.U32) (len : Std.U32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.Z.sub z n
+  let z2 ← spec.djinn_ghost_copies.Z.of_u32 dist
+  let z3 ← spec.djinn_ghost_copies.Z.of_u32 len
+  DjinnRel_copies_ismatchInst.call __d0 s z1 z2 z3
+
+/-- [lz77::spec::djinn_leaf_besttoken_9]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_9
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (dist : Std.U32) (len : Std.U32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.of_u32 len
+  let z2 ← spec.djinn_ghost_copies.Z.sub n z1
+  let z3 ← DjinnRel_copies_mincostInst.call __d0 z2 s
+  let z4 ← spec.djinn_ghost_copies.Z.add z z3
+  let z5 ← DjinnRel_copies_mincostInst.call __d0 n s
+  spec.djinn_ghost_copies.Z.eq z4 z5
+
+/-- [lz77::spec::djinn_leaf_besttoken_10]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_10
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) (t : spec.Token)
+  (dist : Std.U32) (len : Std.U32) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 len
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  spec.djinn_ghost_copies.Z.add z z1
+
+/-- [lz77::spec::djinn_leaf_besttoken_11]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_11
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) (t : spec.Token)
+  (dist : Std.U32) (len : Std.U32) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 spec.MAXLEN
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  spec.djinn_ghost_copies.Z.add z z1
+
+/-- [lz77::spec::djinn_leaf_besttoken_12]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_12
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) (t : spec.Token)
+  (dist : Std.U32) (len : Std.U32) (l : spec.djinn_ghost_copies.Z) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  let z ← spec.djinn_ghost_copies.Z.of_u32 spec.WINDOW
+  let z1 ← spec.djinn_ghost_copies.Z.lit 1#i128
+  spec.djinn_ghost_copies.Z.add z z1
+
+/-- [lz77::spec::djinn_leaf_besttoken_13]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_13
+  {R0 : Type _} (DjinnRel_copies_ismatchInst : spec.DjinnRel_copies_ismatch R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (dist : Std.U32) (len : Std.U32)
+  (l : spec.djinn_ghost_copies.Z) (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.Z.sub z n
+  DjinnRel_copies_ismatchInst.call __d0 s z1 d l
+
+/-- [lz77::spec::djinn_leaf_besttoken_14]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_14
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (dist : Std.U32) (len : Std.U32)
+  (l : spec.djinn_ghost_copies.Z) (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.sub n l
+  let z2 ← DjinnRel_copies_mincostInst.call __d0 z1 s
+  let z3 ← spec.djinn_ghost_copies.Z.add z z2
+  let z4 ← DjinnRel_copies_mincostInst.call __d0 n s
+  let b ← spec.djinn_ghost_copies.Z.eq z3 z4
+  ok (¬ b)
+
+/-- [lz77::spec::djinn_leaf_besttoken_15]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_15
+  {R0 : Type _} (DjinnRel_copies_ismatchInst : spec.DjinnRel_copies_ismatch R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (dist : Std.U32) (len : Std.U32)
+  (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.Z.sub z n
+  let z2 ← spec.djinn_ghost_copies.Z.of_u32 len
+  DjinnRel_copies_ismatchInst.call __d0 s z1 d z2
+
+/-- [lz77::spec::djinn_leaf_besttoken_16]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_16
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) (dist : Std.U32) (len : Std.U32)
+  (d : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let z1 ← spec.djinn_ghost_copies.Z.of_u32 len
+  let z2 ← spec.djinn_ghost_copies.Z.sub n z1
+  let z3 ← DjinnRel_copies_mincostInst.call __d0 z2 s
+  let z4 ← spec.djinn_ghost_copies.Z.add z z3
+  let z5 ← DjinnRel_copies_mincostInst.call __d0 n s
+  let b ← spec.djinn_ghost_copies.Z.eq z4 z5
+  ok (¬ b)
+
+/-- [lz77::spec::djinn_leaf_besttoken_17]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_17
+  {R0 : Type _} (DjinnRel_copies_toklenInst : spec.DjinnRel_copies_toklen R0)
+  (__d0 : R0) (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8)
+  (t : spec.Token) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let i ← DjinnRel_copies_toklenInst.call __d0 t
+  let z1 ← spec.djinn_ghost_copies.Z.of_u32 i
+  let b ← spec.djinn_ghost_copies.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_copies.Z.of_u32 i
+    spec.djinn_ghost_copies.Z.le z2 n
+  else ok false
+
+/-- [lz77::spec::djinn_leaf_besttoken_18]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_besttoken_18
+  {R0 : Type _} {R1 : Type _} (DjinnRel_copies_mincostInst :
+  spec.DjinnRel_copies_mincost R0) (DjinnRel_copies_toklenInst :
+  spec.DjinnRel_copies_toklen R1) (__d0 : R0) (__d1 : R1)
+  (n : spec.djinn_ghost_copies.Z) (s : Slice Std.U8) (t : spec.Token) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.Z.lit 1#i128
+  let i ← DjinnRel_copies_toklenInst.call __d1 t
+  let z1 ← spec.djinn_ghost_copies.Z.of_u32 i
+  let z2 ← spec.djinn_ghost_copies.Z.sub n z1
+  let z3 ← DjinnRel_copies_mincostInst.call __d0 z2 s
+  let z4 ← spec.djinn_ghost_copies.Z.add z z3
+  let z5 ← DjinnRel_copies_mincostInst.call __d0 n s
+  spec.djinn_ghost_copies.Z.eq z4 z5
+
+/-- [lz77::spec::djinn_leaf_compress_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_compress_0
+  {R0 : Type _} (DjinnRel_copies_encodedInst : spec.DjinnRel_copies_encoded R0)
+  (__d0 : R0) (s : Slice Std.U8) (ts : Slice spec.Token) :
+  Result Bool
+  := do
+  let z ← DjinnRel_copies_encodedInst.call __d0 ts
+  let z1 ← spec.djinn_ghost_copies.len s
+  spec.djinn_ghost_copies.Z.eq z z1
+
+/-- [lz77::spec::djinn_leaf_compress_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_compress_1
+  (s : Slice Std.U8) (ts : Slice spec.Token) :
+  Result spec.djinn_ghost_copies.Z
+  := do
+  spec.djinn_ghost_copies.len ts
+
+/-- [lz77::spec::djinn_leaf_compress_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_compress_2
+  {R0 : Type _} {R1 : Type _} (DjinnRel_copies_besttokenInst :
+  spec.DjinnRel_copies_besttoken R0) (DjinnRel_copies_encodedInst :
+  spec.DjinnRel_copies_encoded R1) (__d0 : R0) (__d1 : R1) (s : Slice Std.U8)
+  (ts : Slice spec.Token) (i : spec.djinn_ghost_copies.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len s
+  let z1 ← spec.djinn_ghost_copies.Z.lit 0#i128
+  let s1 ← spec.djinn_ghost_copies.slice ts z1 i
+  let z2 ← DjinnRel_copies_encodedInst.call __d1 s1
+  let z3 ← spec.djinn_ghost_copies.Z.sub z z2
+  let t ← DjinnRel_copies_besttokenInst.call __d0 z3 s
+  let t1 ← spec.djinn_ghost_copies.at ts i
+  spec.djinn_ghost_copies.eq t t1
+
+/-- [lz77::spec::djinn_leaf_compress_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_compress_3
+  {R0 : Type _} (DjinnRel_copies_decodeInst : spec.DjinnRel_copies_decode R0)
+  (__d0 : R0) (s : Slice Std.U8) (ts : Slice spec.Token) :
+  Result Bool
+  := do
+  let v ← DjinnRel_copies_decodeInst.call __d0 ts
+  let s1 ← spec.djinn_ghost_copies.as_slice v
+  spec.djinn_ghost_copies.seq_eq s1 s
+
+/-- [lz77::spec::djinn_leaf_compress_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_compress_4
+  {R0 : Type _} (DjinnRel_copies_mincostInst : spec.DjinnRel_copies_mincost R0)
+  (__d0 : R0) (s : Slice Std.U8) (ts : Slice spec.Token) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_copies.len ts
+  let z1 ← spec.djinn_ghost_copies.len s
+  let z2 ← DjinnRel_copies_mincostInst.call __d0 z1 s
+  spec.djinn_ghost_copies.Z.eq z z2
 
 end Lz77

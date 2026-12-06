@@ -2,7 +2,7 @@ import Gzip.Proofs.Decode.WideFacts
 import Gzip.Proofs.Decode.Decoding
 
 open Aeneas Std Result
-open Gzip.Spec
+open Gzip.Old
 open Gzip.Proofs.Decode.PeekFacts Gzip.Proofs.Decode.WideFacts Gzip.Proofs.Decode.Decoding
 
 namespace Gzip.Proofs.Decode.WindowFacts

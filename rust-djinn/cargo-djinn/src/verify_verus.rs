@@ -37,7 +37,7 @@ use crate::jail;
 use crate::verify::{DeclStatus, Log, Report};
 use djinn_syntax::ambient_verus::Translated;
 use djinn_syntax::emit_verus::{self, EmitCx, How, Obligation};
-use djinn_syntax::lower::Lowered;
+use djinn_syntax::lowered::Lowered;
 use djinn_syntax::project::SpecFile;
 use djinn_syntax::types::TypeNames;
 use djinn_syntax::{Kind, Program};

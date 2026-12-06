@@ -6,20 +6,22 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-22 04:49:23 UTC"
-unix_time = 1792644563
-duration_secs = 46
+time = "2026-12-06 16:57:13 UTC"
+unix_time = 1796576233
+duration_secs = 15
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:ea776d3acb09372a:6
+fnv1a64v2:f5007a660f97dafd:7
 bb9ffbee0b9fe727 djinn/proofs/SortProg.lean
-1201010c93c756ee djinn/proofs/SortProg/Proofs.lean
-125256cd9d7becc7 djinn/proofs/lake-manifest.json
+90e634efd64ad9d0 djinn/proofs/SortProg/Conjecture.lean
+c54abdd1e1907d7d djinn/proofs/SortProg/Proofs.lean
+fae7568a60f6e36c djinn/proofs/lake-manifest.json
 66ce56deb25995e6 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 ac859098377eff1e djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "perm"

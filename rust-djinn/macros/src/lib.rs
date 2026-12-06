@@ -215,7 +215,7 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
         match &e.kind {
             K::Call(f, args) => {
                 if !names.iter().any(|n| n == f) {
-                    return Some(djinn_syntax::Error::new(e.span, djinn_syntax::lower::undeclared_call(f, reasons.get(f).map(|s| s.as_str()))));
+                    return Some(djinn_syntax::Error::new(e.span, djinn_syntax::lowered::undeclared_call(f, reasons.get(f).map(|s| s.as_str()))));
                 }
                 args.iter().find_map(rec)
             }
@@ -296,6 +296,7 @@ fn expand_all_with(decls: &[Decl], hoisted: &[proc_macro2::TokenStream], project
     for call in hoisted {
         out.extend(quote! { #call ; });
     }
+    out.extend(leaf_items(decls, whole.as_ref()));
     if emit_companions(project) {
         out.extend(companions(decls, whole, texts.as_deref().unwrap_or(&[]), project));
     }
@@ -337,6 +338,73 @@ fn piece(kind: &str, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStre
     };
     for call in &calls {
         out.extend(quote! { #call ; });
+    }
+    out
+}
+
+/// The leaves of the block (`djinn_syntax::leaf`): the block's ghost module,
+/// one dictionary trait per declaration its leaves call, and one function per
+/// constraint. Charon translates them; `Spec.lean` is stated over their
+/// Aeneas models. A constraint the printer cannot express is a build error
+/// at the constraint.
+fn leaf_items(decls: &[Decl], whole: Option<&Program>) -> proc_macro2::TokenStream {
+    let Some(first) = decls.first() else { return proc_macro2::TokenStream::new() };
+    // specification produced by macros is not seen here (a macro-generated
+    // declaration may be a callee, a constraint may hold a call's placeholder):
+    // no leaves, and `cargo djinn translate` says why (docs/LEAVES.md)
+    if whole.is_some_and(|p| p.macro_calls) || decls.iter().any(|d| !d.calls.is_empty()) {
+        return proc_macro2::TokenStream::new();
+    }
+    let mut prog = whole.cloned().unwrap_or_default();
+    for d in decls {
+        if !prog.decls.iter().any(|x| x.name == d.name) {
+            prog.decls.push(d.clone());
+        }
+    }
+    fn has_map(t: &djinn_syntax::RType) -> bool {
+        use djinn_syntax::RType;
+        match t {
+            RType::Map(..) => true,
+            RType::Seq(e, _) | RType::Option(e) => has_map(e),
+            RType::Result(a, b) => has_map(a) || has_map(b),
+            _ => false,
+        }
+    }
+    let with_maps = decls.iter().any(|d| d.params.iter().any(|p| has_map(&p.ty)) || d.ret.as_ref().is_some_and(|(_, t)| has_map(t)));
+    let block = first.block.clone();
+    let mut out = djinn_syntax::leaf::ghost_module(&block, with_maps);
+    let all = match djinn_syntax::spec::leaves_of(&prog) {
+        Ok(a) => a,
+        Err(e) => {
+            let msg = e.msg;
+            // an error in another file is reported there; here only its text
+            let span = if e.file == 0 && prog.decls.iter().any(|d| decls.iter().any(|b| b.name == d.name) && d.file == 0) { e.span } else { first.name_span };
+            return quote_spanned! { span => compile_error!(#msg); };
+        }
+    };
+    let callees = djinn_syntax::spec::callee_sigs(&prog);
+    let mut traits: Vec<String> = Vec::new();
+    for (name, leaves, rels) in all {
+        if !decls.iter().any(|d| d.name == name) {
+            continue;
+        }
+        for r in rels {
+            if !traits.contains(&r) {
+                if let Some(sig) = callees.get(&r) {
+                    out.extend(djinn_syntax::leaf::rel_trait(&block, &r, sig));
+                }
+                traits.push(r);
+            }
+        }
+        for l in leaves {
+            match djinn_syntax::leaf::leaf_fn(&prog, &callees, &l) {
+                Ok(t) => out.extend(t),
+                Err(e) => {
+                    let msg = e.msg;
+                    return quote_spanned! { e.span => compile_error!(#msg); };
+                }
+            }
+        }
     }
     out
 }

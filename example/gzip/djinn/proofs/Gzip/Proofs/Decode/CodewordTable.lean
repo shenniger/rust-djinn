@@ -4,7 +4,7 @@ import Gzip.Proofs.Decode.FourHistogramImpl
 import Gzip.Proofs.Decode.FourHistogramMerge
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.CodewordImpl Gzip.Proofs.Decode.BaseImpl Gzip.Proofs.Decode.ReaderImpl
 open Gzip.Proofs.Decode.FourHistogramFacts Gzip.Proofs.Decode.FourHistogramImpl
 open Gzip.Proofs.Decode.FourHistogramMerge

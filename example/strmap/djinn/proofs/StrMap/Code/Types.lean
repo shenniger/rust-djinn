@@ -11,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -21,19 +22,19 @@ set_option maxRecDepth 2048
 namespace StrMap
 
 /-- Trait declaration: [core::borrow::Borrow]
-    Source: '/rustc/library/core/src/borrow.rs', lines 158:0-158:40
+    Source: '/rustc/library/core/src/borrow.rs'
     Name pattern: [core::borrow::Borrow]
     Visibility: public -/
 @[rust_trait "core::borrow::Borrow"]
-structure core.borrow.Borrow (Self : Type) (Borrowed : Type) where
+structure core.borrow.Borrow (Self : Type _) (Borrowed : Type _) where
   borrow : Self → Result Borrowed
 
 /-- Trait declaration: [core::hash::BuildHasher]
-    Source: '/rustc/library/core/src/hash/mod.rs', lines 637:0-637:21
+    Source: '/rustc/library/core/src/hash/mod.rs'
     Name pattern: [core::hash::BuildHasher]
     Visibility: public -/
 @[rust_trait "core::hash::BuildHasher" (parentClauses := ["HasherInst"])]
-structure core.hash.BuildHasher (Self : Type) (Self_Hasher : Type) where
+structure core.hash.BuildHasher (Self : Type _) (Self_Hasher : Type _) where
   HasherInst : core.hash.Hasher Self_Hasher
   build_hasher : Self → Result Self_Hasher
 

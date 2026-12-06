@@ -2,7 +2,7 @@ import Gzip.Proofs.Bits
 import Gzip.Proofs.Huffman
 
 open Aeneas Std Result
-open Gzip.solution Gzip.Spec Gzip.Proofs.Huffman Gzip.Proofs.Writer
+open Gzip.solution Gzip.Old Gzip.Proofs.Huffman Gzip.Proofs.Writer
 
 set_option maxRecDepth 2000
 

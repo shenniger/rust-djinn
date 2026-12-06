@@ -136,6 +136,13 @@ pub fn parse_block_full(tokens: TokenStream, features: &Features) -> Result<Bloc
         }
         i = j + 1;
     }
+    // the block is named by its first declaration (every declaration of a
+    // block shares the ghost module and the relation traits the macro emits)
+    if let Some(first) = out.first().map(|d| d.name.clone()) {
+        for d in &mut out {
+            d.block = first.clone();
+        }
+    }
     Ok(Block { decls: out, imports, hoisted })
 }
 
@@ -416,6 +423,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     }
 
     let decl = Decl {
+        block: name.clone(),
         kind,
         name,
         name_span,

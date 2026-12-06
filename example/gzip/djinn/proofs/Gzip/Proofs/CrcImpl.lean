@@ -522,7 +522,7 @@ theorem data_loop (data : Aeneas.Std.Slice U8) (table : alloc.vec.Vec U32) (c : 
   · exact ⟨hp, hc⟩
 
 theorem correct (data : Aeneas.Std.Slice U8) :
-    Gzip.solution.crc32 data ⦃ c => Gzip.Spec.crc32_spec data.val c ⦄ := by
+    Gzip.solution.crc32 data ⦃ c => Gzip.Old.crc32_spec data.val c ⦄ := by
   unfold Gzip.solution.crc32
   have ht0 : Table (alloc.vec.Vec.with_capacity U32 4096#usize) 0 := by
     simp [Table, alloc.vec.Vec.with_capacity]

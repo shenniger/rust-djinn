@@ -2,6 +2,7 @@
 -- of standard-library items Aeneas has no model for. Regenerated on every verify.
 module
 public import Aeneas
+public import StrMap.Vocab
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -24,4 +25,7 @@ inductive std.hash.random.RandomState where | mk
 
 @[rust_type "std::hash::random::DefaultHasher"]
 inductive std.hash.random.DefaultHasher where | mk
+
+/-- the ghost `Z`: mathematical integers -/
+@[djinn_leaves] abbrev spec.djinn_ghost_byte_len.Z : Type := _root_.Int
 

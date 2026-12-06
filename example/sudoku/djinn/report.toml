@@ -6,21 +6,24 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-22 04:50:38 UTC"
-unix_time = 1792644638
-duration_secs = 33
+time = "2026-12-06 17:14:14 UTC"
+unix_time = 1796577254
+duration_secs = 3002
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:a0d0c5c098930362:7
+fnv1a64v2:851cab16d90b2d6b:9
 977293d3166f2f15 djinn/proofs/Sudoku.lean
-f1ac132c23ac9230 djinn/proofs/Sudoku/Proofs.lean
-713a4b883bd5d8d2 djinn/proofs/Sudoku/Proofs/Solver.lean
-125256cd9d7becc7 djinn/proofs/lake-manifest.json
+c481db32ceda6d1f djinn/proofs/Sudoku/Conjecture.lean
+1caaa161dd8ca20a djinn/proofs/Sudoku/Proofs.lean
+c519d8bcefd3feb6 djinn/proofs/Sudoku/Proofs/Bridge.lean
+c3fb87b438667985 djinn/proofs/Sudoku/Proofs/Solver.lean
+82da8e14cf5a18cd djinn/proofs/lake-manifest.json
 7a561004cacfed12 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 262d805a7c4a28bb djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "sameunit"

@@ -1360,7 +1360,7 @@ theorem position_body (data : Aeneas.Std.Slice U8) (start stop : Usize) (size : 
           Edges.Edges data.val start.val stop.val r.2.2.1.val)
       swap
       · rintro ⟨chain1, dp3, hints2, skip2⟩ ⟨hc1, hm3, hh3⟩
-        try simp only [WP.spec_ok]
+        refine (Aeneas.Std.WP.spec_equiv_exists _ _).2 ⟨_, rfl, ?_⟩
         exact ⟨⟨by rw [hhead1']; exact hhead, hc1⟩, hm3, hh3⟩
       split
       · -- a searching position: its walk prices the matches it meets

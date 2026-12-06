@@ -3,6 +3,7 @@
 module
 public import Aeneas
 public import Sudoku.Code.Types
+public import Sudoku.Code.FunsExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -11,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -18,10 +20,13 @@ set_option maxHeartbeats 1000000
 /- You can set the `maxRecDepth` value with the `-max-recdepth` CLI option -/
 set_option maxRecDepth 2048
 
+/- You can remove the following line by using the CLI option `-all-computable`: -/
+noncomputable section
+
 namespace Sudoku
 
 /-- [sudoku::solution::digitof]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-5:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.digitof (ch : Std.U8) : Result Std.U8 := do
   if ch >= 49#u8
@@ -31,7 +36,7 @@ def solution.digitof (ch : Std.U8) : Result Std.U8 := do
   else ok 0#u8
 
 /-- [sudoku::solution::digitchar]:
-    Source: 'src/../djinn/solution/mod.rs', lines 7:0-9:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.digitchar (d : Std.U8) : Result Std.U8 := do
   if d <= 9#u8
@@ -39,7 +44,7 @@ def solution.digitchar (d : Std.U8) : Result Std.U8 := do
   else ok 63#u8
 
 /-- [sudoku::solution::parsepuzzle]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 14:4-17:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.parsepuzzle_loop.body
@@ -58,7 +63,7 @@ def solution.parsepuzzle_loop.body
   else ok (done out)
 
 /-- [sudoku::solution::parsepuzzle]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 14:4-17:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.parsepuzzle_loop
@@ -70,7 +75,7 @@ def solution.parsepuzzle_loop
     (out, i)
 
 /-- [sudoku::solution::parsepuzzle]:
-    Source: 'src/../djinn/solution/mod.rs', lines 11:0-19:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[reducible]
 def solution.parsepuzzle
@@ -78,7 +83,7 @@ def solution.parsepuzzle
   solution.parsepuzzle_loop s (alloc.vec.Vec.new Std.U8) 0#usize
 
 /-- [sudoku::solution::showgrid]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 24:4-27:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.showgrid_loop.body
@@ -97,7 +102,7 @@ def solution.showgrid_loop.body
   else ok (done out)
 
 /-- [sudoku::solution::showgrid]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 24:4-27:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.showgrid_loop
@@ -109,14 +114,14 @@ def solution.showgrid_loop
     (out, i)
 
 /-- [sudoku::solution::showgrid]:
-    Source: 'src/../djinn/solution/mod.rs', lines 21:0-30:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.showgrid (c : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   let out ← solution.showgrid_loop c (alloc.vec.Vec.new Std.U8) 0#usize
   alloc.vec.Vec.push out 10#u8
 
 /-- [sudoku::solution::showanswer]:
-    Source: 'src/../djinn/solution/mod.rs', lines 32:0-52:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.showanswer
   (a : Option (alloc.vec.Vec Std.U8)) : Result (alloc.vec.Vec Std.U8) := do
@@ -138,7 +143,7 @@ def solution.showanswer
               solution.showgrid s
 
 /-- [sudoku::solution::same_unit]:
-    Source: 'src/../djinn/solution/mod.rs', lines 54:0-57:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.same_unit (i : Std.Usize) (j : Std.Usize) : Result Bool := do
   let i1 ← i / 9#usize
   let i2 ← j / 9#usize
@@ -151,7 +156,7 @@ def solution.same_unit (i : Std.Usize) (j : Std.Usize) : Result Bool := do
   ok (((i1 = i2) || (i3 = i4)) || ((i5 = i6) && (i7 = i8)))
 
 /-- [sudoku::solution::allowed]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 63:4-70:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.allowed_loop.body
   (c : Slice Std.U8) (i : Std.Usize) (d : Std.U8) (j : Std.Usize) (ok1 : Bool)
@@ -174,7 +179,7 @@ def solution.allowed_loop.body
   else ok (done ok1)
 
 /-- [sudoku::solution::allowed]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 63:4-70:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.allowed_loop
   (c : Slice Std.U8) (i : Std.Usize) (d : Std.U8) (j : Std.Usize) (ok1 : Bool)
@@ -186,14 +191,14 @@ def solution.allowed_loop
     (j, ok1)
 
 /-- [sudoku::solution::allowed]:
-    Source: 'src/../djinn/solution/mod.rs', lines 60:0-72:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.allowed
   (c : Slice Std.U8) (i : Std.Usize) (d : Std.U8) : Result Bool := do
   solution.allowed_loop c i d 0#usize true
 
 /-- [sudoku::solution::search]:
-    Source: 'src/../djinn/solution/mod.rs', lines 75:0-83:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.search
   (g : Slice Std.U8) (c : alloc.vec.Vec Std.U8) (i : Std.Usize) (d : Std.U8) :
   Result (Bool × (alloc.vec.Vec Std.U8))
@@ -224,7 +229,7 @@ def solution.search
 partial_fixpoint
 
 /-- [sudoku::solution::solve]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 88:4-91:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.solve_loop.body
@@ -239,7 +244,7 @@ def solution.solve_loop.body
   else ok (done c)
 
 /-- [sudoku::solution::solve]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 88:4-91:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.solve_loop
@@ -251,7 +256,7 @@ def solution.solve_loop
     (c, i)
 
 /-- [sudoku::solution::solve]:
-    Source: 'src/../djinn/solution/mod.rs', lines 85:0-93:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.solve
   (g : Slice Std.U8) : Result (Option (alloc.vec.Vec Std.U8)) := do
@@ -262,41 +267,752 @@ def solution.solve
   else ok none
 
 /-- [sudoku::spec::solve]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.solve
   (g : Slice Std.U8) : Result (Option (alloc.vec.Vec Std.U8)) := do
   solution.solve g
 
 /-- [sudoku::spec::digitof]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.digitof (ch : Std.U8) : Result Std.U8 := do
   solution.digitof ch
 
 /-- [sudoku::spec::parsepuzzle]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.parsepuzzle (s : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   solution.parsepuzzle s
 
 /-- [sudoku::spec::digitchar]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.digitchar (d : Std.U8) : Result Std.U8 := do
   solution.digitchar d
 
 /-- [sudoku::spec::showgrid]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.showgrid (c : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   solution.showgrid c
 
 /-- [sudoku::spec::showanswer]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.showanswer
   (a : Option (alloc.vec.Vec Std.U8)) : Result (alloc.vec.Vec Std.U8) := do
   solution.showanswer a
+
+/-- [sudoku::spec::djinn_leaf_sameunit_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_sameunit_0
+  (i : spec.djinn_ghost_sameunit.Z) (j : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 0#i128
+  let b ← spec.djinn_ghost_sameunit.Z.le z i
+  if b
+  then
+    let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+    let b1 ← spec.djinn_ghost_sameunit.Z.lt i z1
+    if b1
+    then
+      let b2 ← spec.djinn_ghost_sameunit.Z.le z j
+      if b2
+      then spec.djinn_ghost_sameunit.Z.lt j z1
+      else ok false
+    else ok false
+  else ok false
+
+/-- [sudoku::spec::djinn_leaf_sameunit_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_sameunit_1
+  (i : spec.djinn_ghost_sameunit.Z) (j : spec.djinn_ghost_sameunit.Z)
+  (b : Bool) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 9#i128
+  let z1 ← spec.djinn_ghost_sameunit.Z.div i z
+  let z2 ← spec.djinn_ghost_sameunit.Z.div j z
+  let b1 ← spec.djinn_ghost_sameunit.Z.eq z1 z2
+  let b2 ←
+    if b1
+    then ok true
+    else
+      do
+      let z3 ← spec.djinn_ghost_sameunit.Z.rem i z
+      let z4 ← spec.djinn_ghost_sameunit.Z.rem j z
+      let b3 ← spec.djinn_ghost_sameunit.Z.eq z3 z4
+      if b3
+      then ok true
+      else
+        let z5 ← spec.djinn_ghost_sameunit.Z.lit 27#i128
+        let z6 ← spec.djinn_ghost_sameunit.Z.div i z5
+        let z7 ← spec.djinn_ghost_sameunit.Z.div j z5
+        let b4 ← spec.djinn_ghost_sameunit.Z.eq z6 z7
+        if b4
+        then
+          let z8 ← spec.djinn_ghost_sameunit.Z.rem i z
+          let z9 ← spec.djinn_ghost_sameunit.Z.lit 3#i128
+          let z10 ← spec.djinn_ghost_sameunit.Z.div z8 z9
+          let z11 ← spec.djinn_ghost_sameunit.Z.rem j z
+          let z12 ← spec.djinn_ghost_sameunit.Z.div z11 z9
+          spec.djinn_ghost_sameunit.Z.eq z10 z12
+        else ok false
+  ok (b = b2)
+
+/-- [sudoku::spec::djinn_leaf_completion_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_completion_0 (g : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len g
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_completion_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_completion_1
+  (g : Slice Std.U8) (c : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len c
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_completion_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_completion_2
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 1#i128
+  let i1 ← spec.djinn_ghost_sameunit.at c i
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let b ← spec.djinn_ghost_sameunit.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+    let z3 ← spec.djinn_ghost_sameunit.Z.lit 9#i128
+    spec.djinn_ghost_sameunit.Z.le z2 z3
+  else ok false
+
+/-- [sudoku::spec::djinn_leaf_completion_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_completion_3
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at g i
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 0#i128
+  let b ← spec.djinn_ghost_sameunit.Z.eq z z1
+  ok (¬ b)
+
+/-- [sudoku::spec::djinn_leaf_completion_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_completion_4
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at c i
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let i2 ← spec.djinn_ghost_sameunit.at g i
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i2
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_completion_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_completion_5
+  {R0 : Type _} (DjinnRel_sameunit_sameunitInst :
+  spec.DjinnRel_sameunit_sameunit R0) (__d0 : R0) (g : Slice Std.U8)
+  (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z)
+  (j : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let b ← spec.djinn_ghost_sameunit.Z.eq i j
+  if b
+  then ok false
+  else DjinnRel_sameunit_sameunitInst.call __d0 i j
+
+/-- [sudoku::spec::djinn_leaf_completion_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_completion_6
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z)
+  (j : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at c i
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let i2 ← spec.djinn_ghost_sameunit.at c j
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i2
+  let b ← spec.djinn_ghost_sameunit.Z.eq z z1
+  ok (¬ b)
+
+/-- [sudoku::spec::djinn_leaf_prefixthen_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_prefixthen_0
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z)
+  (d : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_sameunit.len g
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  let b ← spec.djinn_ghost_sameunit.Z.eq z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_sameunit.len c
+    let b1 ← spec.djinn_ghost_sameunit.Z.eq z2 z1
+    if b1
+    then
+      let z3 ← spec.djinn_ghost_sameunit.Z.lit 0#i128
+      let b2 ← spec.djinn_ghost_sameunit.Z.le z3 i
+      if b2
+      then spec.djinn_ghost_sameunit.Z.lt i z1
+      else ok false
+    else ok false
+  else ok false
+
+/-- [sudoku::spec::djinn_leaf_prefixthen_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_prefixthen_1
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z)
+  (d : spec.djinn_ghost_sameunit.Z) (h : Slice Std.U8) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_sameunit.len h
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_prefixthen_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_prefixthen_2
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z)
+  (d : spec.djinn_ghost_sameunit.Z) (h : Slice Std.U8)
+  (j : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at h j
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let i2 ← spec.djinn_ghost_sameunit.at c j
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i2
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_prefixthen_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_prefixthen_3
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z)
+  (d : spec.djinn_ghost_sameunit.Z) (h : Slice Std.U8) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at h i
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  spec.djinn_ghost_sameunit.Z.eq z d
+
+/-- [sudoku::spec::djinn_leaf_prefixthen_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_prefixthen_4
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z)
+  (d : spec.djinn_ghost_sameunit.Z) (h : Slice Std.U8) :
+  Result spec.djinn_ghost_sameunit.Z
+  := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 1#i128
+  spec.djinn_ghost_sameunit.Z.add i z
+
+/-- [sudoku::spec::djinn_leaf_prefixthen_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_prefixthen_5
+  (g : Slice Std.U8) (c : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z)
+  (d : spec.djinn_ghost_sameunit.Z) (h : Slice Std.U8)
+  (j : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at h j
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let i2 ← spec.djinn_ghost_sameunit.at g j
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i2
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_solve_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_0 (g : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len g
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_solve_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_1
+  (g : Slice Std.U8) (a : Option (alloc.vec.Vec Std.U8)) (q_0 : Bool) :
+  Result Bool
+  := do
+  ok q_0
+
+/-- [sudoku::spec::djinn_leaf_solve_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_2
+  (g : Slice Std.U8) (a : Option (alloc.vec.Vec Std.U8)) (q_0 : Bool) :
+  Result Bool
+  := do
+  spec.djinn_ghost_sameunit.is_some a
+
+/-- [sudoku::spec::djinn_leaf_solve_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_3
+  {R0 : Type _} (DjinnRel_sameunit_completionInst :
+  spec.DjinnRel_sameunit_completion R0) (__d0 : R0) (g : Slice Std.U8)
+  (a : Option (alloc.vec.Vec Std.U8)) (q_0 : Bool) :
+  Result Bool
+  := do
+  let v ← DjinnRel_sameunit_completionInst.call __d0 g
+  let s ← spec.djinn_ghost_sameunit.as_slice v
+  let v1 ← spec.djinn_ghost_sameunit.unwrap a
+  let s1 ← spec.djinn_ghost_sameunit.as_slice v1
+  spec.djinn_ghost_sameunit.seq_eq s s1
+
+/-- [sudoku::spec::djinn_leaf_solve_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_4
+  (g : Slice Std.U8) (a : Option (alloc.vec.Vec Std.U8)) (q_0 : Bool)
+  (i : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at g i
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 0#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_solve_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_5
+  (g : Slice Std.U8) (a : Option (alloc.vec.Vec Std.U8)) (q_0 : Bool)
+  (i : spec.djinn_ghost_sameunit.Z) :
+  Result spec.djinn_ghost_sameunit.Z
+  := do
+  let v ← spec.djinn_ghost_sameunit.unwrap a
+  let s ← spec.djinn_ghost_sameunit.as_slice v
+  let i1 ← spec.djinn_ghost_sameunit.at s i
+  spec.djinn_ghost_sameunit.Z.of_u8 i1
+
+/-- [sudoku::spec::djinn_leaf_solve_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_6
+  {R0 : Type _} (DjinnRel_sameunit_prefixthenInst :
+  spec.DjinnRel_sameunit_prefixthen R0) (__d0 : R0) (g : Slice Std.U8)
+  (a : Option (alloc.vec.Vec Std.U8)) (q_0 : Bool)
+  (i : spec.djinn_ghost_sameunit.Z) (d : spec.djinn_ghost_sameunit.Z) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  let v ← spec.djinn_ghost_sameunit.unwrap a
+  let s ← spec.djinn_ghost_sameunit.as_slice v
+  let v1 ← DjinnRel_sameunit_prefixthenInst.call __d0 g s i d
+  let s1 ← spec.djinn_ghost_sameunit.as_slice v1
+  spec.djinn_ghost_sameunit.to_vec s1
+
+/-- [sudoku::spec::djinn_leaf_solve_7]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_7
+  (g : Slice Std.U8) (a : Option (alloc.vec.Vec Std.U8)) (q_0 : Bool)
+  (i : spec.djinn_ghost_sameunit.Z) (d : spec.djinn_ghost_sameunit.Z)
+  (q_5 : Bool) :
+  Result Bool
+  := do
+  ok (¬ q_5)
+
+/-- [sudoku::spec::djinn_leaf_solve_8]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_8
+  (g : Slice Std.U8) (a : Option (alloc.vec.Vec Std.U8)) (q_0 : Bool) :
+  Result Bool
+  := do
+  spec.djinn_ghost_sameunit.is_none a
+
+/-- [sudoku::spec::djinn_leaf_solve_9]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_9
+  (g : Slice Std.U8) (a : Option (alloc.vec.Vec Std.U8)) (q_6 : Bool) :
+  Result Bool
+  := do
+  let b ← spec.djinn_ghost_sameunit.is_some a
+  ok (b = q_6)
+
+/-- [sudoku::spec::djinn_leaf_solve_10]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_solve_10
+  {R0 : Type _} (DjinnRel_sameunit_completionInst :
+  spec.DjinnRel_sameunit_completion R0) (__d0 : R0) (g : Slice Std.U8)
+  (a : Option (alloc.vec.Vec Std.U8)) :
+  Result Bool
+  := do
+  let b ← spec.djinn_ghost_sameunit.is_some a
+  if b
+  then
+    let v ← DjinnRel_sameunit_completionInst.call __d0 g
+    let s ← spec.djinn_ghost_sameunit.as_slice v
+    let v1 ← spec.djinn_ghost_sameunit.unwrap a
+    let s1 ← spec.djinn_ghost_sameunit.as_slice v1
+    spec.djinn_ghost_sameunit.seq_eq s s1
+  else ok true
+
+/-- [sudoku::spec::djinn_leaf_digitof_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_digitof_0 (ch : Std.U8) (d : Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 d
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 49#i128
+  let z2 ← spec.djinn_ghost_sameunit.Z.of_u8 ch
+  let b ← spec.djinn_ghost_sameunit.Z.le z1 z2
+  let z3 ←
+    if b
+    then
+      do
+      let z4 ← spec.djinn_ghost_sameunit.Z.lit 57#i128
+      let b1 ← spec.djinn_ghost_sameunit.Z.le z2 z4
+      if b1
+      then
+        let z5 ← spec.djinn_ghost_sameunit.Z.lit 48#i128
+        spec.djinn_ghost_sameunit.Z.sub z2 z5
+      else spec.djinn_ghost_sameunit.Z.lit 0#i128
+    else spec.djinn_ghost_sameunit.Z.lit 0#i128
+  spec.djinn_ghost_sameunit.Z.eq z z3
+
+/-- [sudoku::spec::djinn_leaf_digitof_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_digitof_1 (ch : Std.U8) (d : Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 0#i128
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 d
+  let b ← spec.djinn_ghost_sameunit.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_sameunit.Z.lit 9#i128
+    spec.djinn_ghost_sameunit.Z.le z1 z2
+  else ok false
+
+/-- [sudoku::spec::djinn_leaf_parsepuzzle_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_parsepuzzle_0 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len s
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_parsepuzzle_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_parsepuzzle_1
+  (s : Slice Std.U8) (g : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len g
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_parsepuzzle_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_parsepuzzle_2
+  {R0 : Type _} (DjinnRel_sameunit_digitofInst : spec.DjinnRel_sameunit_digitof
+  R0) (__d0 : R0) (s : Slice Std.U8) (g : Slice Std.U8)
+  (i : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at g i
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let i2 ← spec.djinn_ghost_sameunit.at s i
+  let i3 ← DjinnRel_sameunit_digitofInst.call __d0 i2
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i3
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_parsepuzzle_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_parsepuzzle_3
+  (s : Slice Std.U8) (g : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len g
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_digitchar_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_digitchar_0 (d : Std.U8) (ch : Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 ch
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 d
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 9#i128
+  let b ← spec.djinn_ghost_sameunit.Z.le z1 z2
+  let z3 ←
+    if b
+    then
+      do
+      let z4 ← spec.djinn_ghost_sameunit.Z.lit 48#i128
+      spec.djinn_ghost_sameunit.Z.add z4 z1
+    else spec.djinn_ghost_sameunit.Z.lit 63#i128
+  spec.djinn_ghost_sameunit.Z.eq z z3
+
+/-- [sudoku::spec::djinn_leaf_showgrid_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showgrid_0 (c : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len c
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_showgrid_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showgrid_1
+  (c : Slice Std.U8) (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len s
+  let z1 ← spec.djinn_ghost_sameunit.len c
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 1#i128
+  let z3 ← spec.djinn_ghost_sameunit.Z.add z1 z2
+  spec.djinn_ghost_sameunit.Z.eq z z3
+
+/-- [sudoku::spec::djinn_leaf_showgrid_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showgrid_2
+  (c : Slice Std.U8) (s : Slice Std.U8) :
+  Result spec.djinn_ghost_sameunit.Z
+  := do
+  spec.djinn_ghost_sameunit.len c
+
+/-- [sudoku::spec::djinn_leaf_showgrid_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showgrid_3
+  {R0 : Type _} (DjinnRel_sameunit_digitcharInst :
+  spec.DjinnRel_sameunit_digitchar R0) (__d0 : R0) (c : Slice Std.U8)
+  (s : Slice Std.U8) (i : spec.djinn_ghost_sameunit.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_sameunit.at s i
+  let z ← spec.djinn_ghost_sameunit.Z.of_u8 i1
+  let i2 ← spec.djinn_ghost_sameunit.at c i
+  let i3 ← DjinnRel_sameunit_digitcharInst.call __d0 i2
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i3
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_showgrid_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showgrid_4
+  (c : Slice Std.U8) (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len c
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 10#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_showgrid_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showgrid_5
+  (c : Slice Std.U8) (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len s
+  let z1 ← spec.djinn_ghost_sameunit.len c
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 1#i128
+  let z3 ← spec.djinn_ghost_sameunit.Z.add z1 z2
+  spec.djinn_ghost_sameunit.Z.eq z z3
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_0 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.len s
+  let z1 ← spec.djinn_ghost_sameunit.Z.lit 12#i128
+  spec.djinn_ghost_sameunit.Z.eq z z1
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_1 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 0#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 110#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_2 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 1#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 111#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_3 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 2#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 32#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_4 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 3#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 115#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_5 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 4#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 111#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_6 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 5#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 108#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_7]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_7 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 6#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 117#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_8]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_8 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 7#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 116#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_9]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_9 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 8#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 105#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_10]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_10 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 9#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 111#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_11]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_11 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 10#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 110#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_nosolutiontext_12]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_nosolutiontext_12 (s : Slice Std.U8) : Result Bool := do
+  let z ← spec.djinn_ghost_sameunit.Z.lit 11#i128
+  let i ← spec.djinn_ghost_sameunit.at s z
+  let z1 ← spec.djinn_ghost_sameunit.Z.of_u8 i
+  let z2 ← spec.djinn_ghost_sameunit.Z.lit 10#i128
+  spec.djinn_ghost_sameunit.Z.eq z1 z2
+
+/-- [sudoku::spec::djinn_leaf_showanswer_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showanswer_0
+  (a : Option (alloc.vec.Vec Std.U8)) : Result Bool := do
+  let b ← spec.djinn_ghost_sameunit.is_some a
+  if b
+  then
+    let v ← spec.djinn_ghost_sameunit.unwrap a
+    let s ← spec.djinn_ghost_sameunit.as_slice v
+    let z ← spec.djinn_ghost_sameunit.len s
+    let z1 ← spec.djinn_ghost_sameunit.Z.lit 81#i128
+    spec.djinn_ghost_sameunit.Z.eq z z1
+  else ok true
+
+/-- [sudoku::spec::djinn_leaf_showanswer_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showanswer_1
+  (a : Option (alloc.vec.Vec Std.U8)) (s : Slice Std.U8) : Result Bool := do
+  spec.djinn_ghost_sameunit.is_some a
+
+/-- [sudoku::spec::djinn_leaf_showanswer_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showanswer_2
+  {R0 : Type _} (DjinnRel_sameunit_showgridInst :
+  spec.DjinnRel_sameunit_showgrid R0) (__d0 : R0)
+  (a : Option (alloc.vec.Vec Std.U8)) (s : Slice Std.U8) :
+  Result Bool
+  := do
+  let v ← spec.djinn_ghost_sameunit.unwrap a
+  let s1 ← spec.djinn_ghost_sameunit.as_slice v
+  let v1 ← DjinnRel_sameunit_showgridInst.call __d0 s1
+  let s2 ← spec.djinn_ghost_sameunit.as_slice v1
+  spec.djinn_ghost_sameunit.seq_eq s2 s
+
+/-- [sudoku::spec::djinn_leaf_showanswer_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_showanswer_3
+  {R0 : Type _} (DjinnRel_sameunit_nosolutiontextInst :
+  spec.DjinnRel_sameunit_nosolutiontext R0) (__d0 : R0)
+  (a : Option (alloc.vec.Vec Std.U8)) (s : Slice Std.U8) :
+  Result Bool
+  := do
+  let v ← DjinnRel_sameunit_nosolutiontextInst.call __d0
+  let s1 ← spec.djinn_ghost_sameunit.as_slice v
+  spec.djinn_ghost_sameunit.seq_eq s1 s
 
 end Sudoku

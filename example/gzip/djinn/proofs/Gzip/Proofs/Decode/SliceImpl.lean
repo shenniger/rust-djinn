@@ -1,7 +1,7 @@
 import Gzip.Proofs.Decode.ClImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 
 namespace Gzip.Proofs.Decode.SliceImpl
 

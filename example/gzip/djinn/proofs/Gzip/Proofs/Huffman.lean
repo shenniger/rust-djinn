@@ -1,9 +1,9 @@
 import Aeneas
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 import Mathlib.Tactic.IntervalCases
 
 open Aeneas Std Result
-open Gzip.Spec
+open Gzip.Old
 
 set_option maxHeartbeats 2000000
 

@@ -4,7 +4,7 @@ import Gzip.Proofs.Fused
 import Gzip.Proofs.Counting
 
 open Aeneas Std Result
-open Gzip.solution Gzip.Spec Gzip.Proofs.Writer Gzip.Proofs.Plans Gzip.Proofs.Runtime
+open Gzip.solution Gzip.Old Gzip.Proofs.Writer Gzip.Proofs.Plans Gzip.Proofs.Runtime
 open Gzip.Proofs.Codes Gzip.Proofs.Header Gzip.Proofs.Dyn Gzip.Proofs.Build Gzip.Proofs.Matches
 open Gzip.Proofs.Indices
 

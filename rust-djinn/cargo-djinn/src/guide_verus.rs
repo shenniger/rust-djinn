@@ -10,7 +10,7 @@
 use crate::config::Config;
 use djinn_syntax::emit_verus::{self, EmitCx, How, Obligation};
 use djinn_syntax::ast::RType;
-use djinn_syntax::lower::Lowered;
+use djinn_syntax::lowered::Lowered;
 use djinn_syntax::lower_verus::{exec_type, verus_ident, view_term};
 use djinn_syntax::Kind;
 use std::collections::HashMap;

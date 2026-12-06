@@ -1,8 +1,8 @@
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 import Mathlib.Tactic.Linarith
 
 open Aeneas Std
-open Gzip.Spec
+open Gzip.Old
 
 namespace Gzip.Proofs.Decode.Decoding
 

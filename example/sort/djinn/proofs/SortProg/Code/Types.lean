@@ -2,6 +2,7 @@
 -- [sortprog]: type definitions
 module
 public import Aeneas
+public import SortProg.Code.TypesExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -10,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -18,5 +20,11 @@ set_option maxHeartbeats 1000000
 set_option maxRecDepth 2048
 
 namespace SortProg
+
+/-- Trait declaration: [sortprog::spec::DjinnRel_perm_perm]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_perm_perm (Self : Type _) where
+  call : Self → Slice Std.I32 → Result (alloc.vec.Vec Std.I32)
 
 end SortProg

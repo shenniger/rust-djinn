@@ -12,81 +12,135 @@ open Djinn.Vocab
 
 namespace SortProg.Proofs
 
-theorem perm_iff (a b : List I32) : perm_spec a b ↔ b.Perm a := by
+/-! ## Bridge lemmas: each relation as a plain proposition -/
+
+/-- Counting by value is counting the element (`I32` equality is value equality). -/
+theorem countP_val_eq_count (x : I32) (l : List I32) :
+    l.countP (fun y => decide (y.val = x.val)) = l.count x := by
+  rw [List.count_eq_countP]
+  congr 1
+  funext y
+  apply Bool.eq_iff_iff.mpr
+  simp [IScalar.eq_equiv]
+
+theorem perm_spec_iff (list : Aeneas.Std.Slice I32) (t : alloc.vec.Vec I32) :
+    perm_spec list t ↔ t.val.Perm list.val := by
+  simp [perm_spec, perm_pre, djinn_leaves, countM_ok', alloc.vec.Vec.deref, countP_val_eq_count]
   constructor
-  · rintro ⟨_, _, h, h'⟩
+  · rintro ⟨_, h, h'⟩
     apply List.perm_iff_count.mpr
     intro x
-    by_cases hx : x ∈ a
-    · exact_mod_cast h x hx
-    · by_cases hy : x ∈ b
-      · exact_mod_cast h' x hy
+    by_cases hx : x ∈ list.val
+    · exact h x hx
+    · by_cases hy : x ∈ t.val
+      · exact h' x hy
       · simp [List.count_eq_zero.mpr hx, List.count_eq_zero.mpr hy]
   · intro h
-    exact ⟨trivial, by rw [h.length_eq], fun x _ => by rw [h.count_eq],
-      fun x _ => by rw [h.count_eq]⟩
+    exact ⟨h.length_eq, fun x _ => h.count_eq x, fun x _ => h.count_eq x⟩
 
-theorem ascending_iff (v : List I32) :
-    (∀ i : ℤ, 0 ≤ i → i < (v.length : ℤ) - 1 →
-      (v[i.toNat]!).val ≤ (v[(i+1).toNat]!).val) ↔ v.SortedLE := by
-  rw [List.sortedLE_iff_isChain, List.isChain_iff_getElem]
-  constructor
-  · intro h i hi
-    have hh := h (i : ℤ) (by omega) (by omega)
-    simpa only [Int.toNat_natCast, show ((i : ℤ) + 1).toNat = i+1 by omega,
-      getElem!_pos v i (by omega), getElem!_pos v (i+1) hi, IScalar.le_equiv] using hh
-  · intro h i hi hb
-    have h1 : i.toNat + 1 < v.length := by omega
-    have hh := h i.toNat h1
-    simpa only [show (i+1).toNat = i.toNat+1 by omega,
-      getElem!_pos v i.toNat (by omega), getElem!_pos v (i.toNat+1) h1,
-      IScalar.le_equiv] using hh
+theorem sort_spec_iff (v_old v : alloc.vec.Vec I32) :
+    sort_spec v_old v ↔ v.val.Perm v_old.val ∧ v.val.SortedLE := by
+  simp [sort_spec, sort_pre, djinn_leaves, alloc.vec.Vec.deref, bind_ok_iff']
+  rw [exists_sel_call_iff]
+  refine and_congr ?_ ?_
+  · constructor
+    · rintro ⟨y, hy, he⟩
+      rw [perm_spec_iff, Slice.from_val] at hy
+      rwa [he] at hy
+    · intro h
+      exact ⟨v, (perm_spec_iff _ _).mpr (by simpa using h), rfl⟩
+  · rw [List.sortedLE_iff_isChain, List.isChain_iff_getElem]
+    constructor
+    · intro h i hi
+      have hi' : (i : ℤ) < (v.val.length : ℤ) - 1 := by omega
+      obtain ⟨y, hy, y1, hy1, hle⟩ := h i (Int.natCast_nonneg i) hi'
+      split at hy
+      · split at hy1
+        · simp only [ok.injEq] at hy hy1
+          subst hy hy1
+          rw [IScalar.le_equiv]
+          simpa [show ((i : ℤ) + 1).toNat = i + 1 by omega] using hle
+        · simp at hy1
+      · simp at hy
+    · intro h i h0 hi
+      have hn : i.toNat + 1 < v.val.length := by omega
+      have h0' : (0 : ℤ) ≤ i + 1 := by omega
+      refine ⟨_, dif_pos ⟨h0, by omega⟩, _, dif_pos ⟨h0', by omega⟩, ?_⟩
+      have := h i.toNat hn
+      rw [IScalar.le_equiv] at this
+      simpa [show (i + 1).toNat = i.toNat + 1 by omega] using this
+
+theorem max_pre_iff (list : Aeneas.Std.Slice I32) : max_pre list ↔ 1 ≤ list.val.length := by
+  simp [max_pre, djinn_leaves]
+
+theorem max_spec_iff (list : Aeneas.Std.Slice I32) (r : I32) :
+    max_spec list r ↔ 1 ≤ list.val.length ∧ r ∈ list.val ∧ ∀ x ∈ list.val, x.val ≤ r.val := by
+  simp [max_spec, max_pre, djinn_leaves]
 
 /-! ## perm -/
 
 theorem perm.exists :
-    ∀ (list : List I32), perm_pre list → ∃ t, perm_spec list t := by
+    ∀ (list : Aeneas.Std.Slice I32), perm_pre list → ∃ t, perm_spec list t := by
   intro list _
-  exact ⟨list, (perm_iff _ _).mpr (.refl _)⟩
+  exact ⟨⟨list⟩, (perm_spec_iff _ _).mpr (.refl _)⟩
 
 /-! ## permsuperset -/
 
 theorem permsuperset.exists :
-    ∀ (list : List I32), permsuperset_pre list → ∃ t, permsuperset_spec list t := by
+    ∀ (list : Aeneas.Std.Slice I32), permsuperset_pre list → ∃ t, permsuperset_spec list t := by
   intro list _
-  exact ⟨list, trivial, _root_.le_refl _, fun _ _ => rfl⟩
+  refine ⟨⟨list⟩, ?_⟩
+  simp [permsuperset_spec, permsuperset_pre, djinn_leaves, countM_ok', alloc.vec.Vec.deref,
+    alloc.vec.Vec.val]
 
 /-! ## sort -/
 
 theorem sort.unambiguous :
-    ∀ (v_old : List I32) (o₁ : List I32) (o₂ : List I32),
-      sort_spec v_old o₁ → sort_spec v_old o₂ → o₁ = o₂ := by
+    ∀ (v_old : alloc.vec.Vec I32) («o₁» : alloc.vec.Vec I32) («o₂» : alloc.vec.Vec I32),
+      sort_spec v_old «o₁» → sort_spec v_old «o₂» → o₁ = o₂ := by
   intro v a b ha hb
-  exact ((perm_iff _ _).mp ha.2.1 |>.trans ((perm_iff _ _).mp hb.2.1).symm).eq_of_sortedLE
-    ((ascending_iff _).mp ha.2.2) ((ascending_iff _).mp hb.2.2)
+  rw [sort_spec_iff] at ha hb
+  exact alloc.vec.Vec.ext _ _ (List.Perm.eq_of_sortedLE ha.2 hb.2 (ha.1.trans hb.1.symm))
 
 theorem sort.wf :
-    ∀ (v_old : List I32) (v : List I32),
+    ∀ (v_old : alloc.vec.Vec I32) (v : alloc.vec.Vec I32),
       sort_spec v_old v →
-      ∀ i : ℤ, 0 ≤ i → i < ((v.length : ℤ) - 1) → (0 ≤ i ∧ i < (v.length : ℤ)) ∧ (0 ≤ (i + 1) ∧ (i + 1) < (v.length : ℤ)) := by
-  intros; omega
+      (∀ sel_perm : (Aeneas.Std.Slice I32) → Result (alloc.vec.Vec I32), Djinn.Vocab.Selects (fun a_ v_ => perm_spec a_ v_) sel_perm → ∃ r_, (SortProg.spec.djinn_leaf_sort_0 ⟨fun _ a0 => sel_perm (a0)⟩ () (alloc.vec.Vec.deref v_old) (alloc.vec.Vec.deref v)) = ok r_) ∧
+      ((∃ (sel_perm : (Aeneas.Std.Slice I32) → Result (alloc.vec.Vec I32)), Djinn.Vocab.Selects (fun a_ v_ => perm_spec a_ v_) sel_perm ∧ (SortProg.spec.djinn_leaf_sort_0 ⟨fun _ a0 => sel_perm (a0)⟩ () (alloc.vec.Vec.deref v_old) (alloc.vec.Vec.deref v)) = ok true) → ∀ v_0 : ℤ, (SortProg.spec.djinn_leaf_sort_1 (alloc.vec.Vec.deref v_old) (alloc.vec.Vec.deref v)) = ok v_0 → ∀ i : ℤ, (0 : ℤ) ≤ i → i < v_0 → ∃ r_, (SortProg.spec.djinn_leaf_sort_2 (alloc.vec.Vec.deref v_old) (alloc.vec.Vec.deref v) i) = ok r_) := by
+  intro v_old v _
+  constructor
+  · intro sel hsel
+    obtain ⟨t, ht⟩ := hsel.2 (alloc.vec.Vec.deref v_old)
+      ⟨v_old, (perm_spec_iff _ _).mpr (by simp [alloc.vec.Vec.deref])⟩
+    refine ⟨decide ((alloc.vec.Vec.deref t).val = (alloc.vec.Vec.deref v).val), ?_⟩
+    simp [djinn_leaves, ht]
+  · intro _ v_0 h0 i hi hlt
+    simp [djinn_leaves, alloc.vec.Vec.deref] at h0
+    subst h0
+    have h1 : 0 ≤ i ∧ i.toNat < v.val.length := ⟨hi, by omega⟩
+    have h2 : 0 ≤ i + 1 ∧ (i + 1).toNat < v.val.length := ⟨by omega, by omega⟩
+    simp [djinn_leaves, bind_ok_iff', alloc.vec.Vec.deref, h1, h2]
 
 /-! ## max -/
 
 theorem max.unambiguous :
-    ∀ (list : List I32) (o₁ : I32) (o₂ : I32),
-      max_spec list o₁ → max_spec list o₂ → o₁ = o₂ := by
+    ∀ (list : Aeneas.Std.Slice I32) («o₁» : I32) («o₂» : I32),
+      max_spec list «o₁» → max_spec list «o₂» → o₁ = o₂ := by
   intro list a b ha hb
+  rw [max_spec_iff] at ha hb
   apply (IScalar.eq_equiv _ _).mpr
   have := ha.2.2 b hb.2.1
   have := hb.2.2 a ha.2.1
   omega
 
 theorem max.ens_0 :
-    ∀ (list : List I32) (r : I32),
-      max_spec list r → r ∈ list := by
+    ∀ (list : Aeneas.Std.Slice I32) (r : I32),
+      max_spec list r → (SortProg.spec.djinn_leaf_max_3 list r) = ok true := by
   intro list r h
-  exact h.2.1
+  rw [max_spec_iff] at h
+  simp [djinn_leaves, h.2.1]
+
+/-! ## The recursive helpers of the implementation -/
 
 @[step]
 theorem insert_correct (list : Aeneas.Std.Slice I32) (n : Usize) (x : I32)
@@ -181,19 +235,6 @@ theorem sort_prefix_correct (list : Aeneas.Std.Slice I32) (n : Usize)
       rw [ht]
       exact v_post.trans (sorted_post.append_right [x])
 
-theorem sort.impl_correct :
-    ∀ (v : alloc.vec.Vec I32), sort_pre v.val →
-      SortProg.spec.sort v ⦃ v2 => sort_spec v.val v2.val ⦄ := by
-  intro v _
-  unfold spec.sort solution.sort
-  step*
-  · simp [alloc.vec.Vec.deref]
-  · simp only [alloc.vec.Vec.len_val] at v2_post
-    simp [alloc.vec.Vec.deref] at v2_post
-    refine ⟨trivial, (perm_iff _ _).mpr v2_post, (ascending_iff _).mpr ?_⟩
-    apply List.sortedLE_iff_pairwise.mpr
-    simpa only [IScalar.le_equiv] using v2_post1
-
 @[step]
 theorem max_prefix_correct (list : Aeneas.Std.Slice I32) (n : Usize)
     (hn : 0 < n.val) (hb : n.val ≤ list.val.length) :
@@ -230,14 +271,32 @@ theorem max_prefix_correct (list : Aeneas.Std.Slice I32) (n : Usize)
       · exact m_post1 z hz
       · scalar_tac
 
+
+
+theorem sort.impl_correct :
+    ∀ (v : alloc.vec.Vec I32), sort_pre v →
+      SortProg.spec.sort v ⦃ v' => sort_spec v v' ⦄ := by
+  intro v _
+  show SortProg.spec.sort v ⦃ w => sort_spec v w ⦄
+  unfold spec.sort solution.sort
+  step*
+  · simp [alloc.vec.Vec.deref]
+  · simp only [alloc.vec.Vec.len_val] at w_post
+    simp [alloc.vec.Vec.deref] at w_post
+    rw [sort_spec_iff]
+    refine ⟨w_post, ?_⟩
+    apply List.sortedLE_iff_pairwise.mpr
+    simpa only [IScalar.le_equiv] using w_post1
+
 theorem max.impl_correct :
-    ∀ (list : Aeneas.Std.Slice I32), max_pre list.val →
-      SortProg.spec.max list ⦃ r => max_spec list.val r ⦄ := by
+    ∀ (list : Aeneas.Std.Slice I32), max_pre list →
+      SortProg.spec.max list ⦃ r => max_spec list r ⦄ := by
   intro list h
+  rw [max_pre_iff] at h
   unfold spec.max solution.max
-  have hn : 0 < list.val.length := by unfold max_pre at h; omega
   step*
   simp only [Slice.len_val, List.take_length] at *
+  rw [max_spec_iff]
   exact ⟨h, r_post, r_post1⟩
 
 end SortProg.Proofs

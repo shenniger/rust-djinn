@@ -5,8 +5,9 @@ import ClampDemo.Spec
 import ClampDemo.Code.Funs
 import ClampDemo.Vocab
 
-open Aeneas Std
+open Aeneas Std Result
 open ClampDemo.Spec
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 
@@ -39,20 +40,20 @@ axiom clamp.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 axiom count_negative.unambiguous :
-    ∀ (v : List I32) («o₁» : Usize) («o₂» : Usize),
+    ∀ (v : Aeneas.Std.Slice I32) («o₁» : Usize) («o₂» : Usize),
       count_negative_spec v «o₁» → count_negative_spec v «o₂» → o₁ = o₂
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 axiom count_negative.impl_correct :
-    ∀ (v : Aeneas.Std.Slice I32), count_negative_pre v.val →
-      ClampDemo.spec.count_negative v ⦃ r => count_negative_spec v.val r ⦄
+    ∀ (v : Aeneas.Std.Slice I32), count_negative_pre v →
+      ClampDemo.spec.count_negative v ⦃ r => count_negative_spec v r ⦄
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 axiom count_negative.exists :
-    ∀ (v : Aeneas.Std.Slice I32), count_negative_pre v.val → ∃ r, count_negative_spec v.val r
+    ∀ (v : Aeneas.Std.Slice I32), count_negative_pre v → ∃ r, count_negative_spec v r
 
 /-! ### min  (func) -/
 

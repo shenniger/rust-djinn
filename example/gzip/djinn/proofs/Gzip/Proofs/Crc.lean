@@ -1,9 +1,9 @@
 import Aeneas
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 import Mathlib.Data.Nat.Bitwise
 
 open Aeneas Std Result
-open Gzip.Spec
+open Gzip.Old
 
 namespace Gzip.Proofs.Crc
 

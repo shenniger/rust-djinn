@@ -1,7 +1,7 @@
 import Gzip.Proofs.Blocks
 
 open Aeneas Std Result
-open Gzip.solution Gzip.Spec Gzip.Proofs.Writer Gzip.Proofs.Runtime
+open Gzip.solution Gzip.Old Gzip.Proofs.Writer Gzip.Proofs.Runtime
 
 set_option maxHeartbeats 2000000
 set_option maxRecDepth 2000

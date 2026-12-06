@@ -6,20 +6,22 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-21 23:43:34 UTC"
-unix_time = 1792626214
-duration_secs = 30
+time = "2026-12-06 16:57:28 UTC"
+unix_time = 1796576248
+duration_secs = 14
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:1f18bd06b09bdd1a:6
+fnv1a64v2:815abe5f7963f890:7
 2bf0b4f9cd4f6697 djinn/proofs/AnyDemo.lean
-c161b7b2e130addc djinn/proofs/AnyDemo/Proofs.lean
-90d227a2093d74b3 djinn/proofs/lake-manifest.json
+63b71bba9cdcf294 djinn/proofs/AnyDemo/Conjecture.lean
+35e503467c2c7e6a djinn/proofs/AnyDemo/Proofs.lean
+341e15b5df3f0177 djinn/proofs/lake-manifest.json
 85b69244e04b6db8 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 9757e9aced781426 djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "checked_div"

@@ -3,6 +3,7 @@
 module
 public import Aeneas
 public import CheckedCall.Code.Types
+public import CheckedCall.Code.FunsExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -19,10 +20,13 @@ set_option maxHeartbeats 1000000
 /- You can set the `maxRecDepth` value with the `-max-recdepth` CLI option -/
 set_option maxRecDepth 2048
 
+/- You can remove the following line by using the CLI option `-all-computable`: -/
+noncomputable section
+
 namespace CheckedCall
 
 /-- [checked_call::solution::clamp]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-5:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
@@ -33,22 +37,133 @@ def solution.clamp
        else ok x
 
 /-- [checked_call::solution::scale_down]:
-    Source: 'src/../djinn/solution/mod.rs', lines 7:0-9:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.scale_down (x : Std.U32) (d : Std.U32) : Result Std.U32 := do
   x / d
 
 /-- [checked_call::spec::clamp]:
-    Source: 'src/spec.rs', lines 8:0-22:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.clamp x lo hi
 
 /-- [checked_call::spec::scale_down]:
-    Source: 'src/spec.rs', lines 8:0-22:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.scale_down (x : Std.U32) (d : Std.U32) : Result Std.U32 := do
   solution.scale_down x d
+
+/-- [checked_call::spec::djinn_leaf_clamp_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_0
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+  spec.djinn_ghost_clamp.Z.le z z1
+
+/-- [checked_call::spec::djinn_leaf_clamp_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_1
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let b ← spec.djinn_ghost_clamp.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+    spec.djinn_ghost_clamp.Z.le z1 z2
+  else ok false
+
+/-- [checked_call::spec::djinn_leaf_clamp_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_2
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 x
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  spec.djinn_ghost_clamp.Z.lt z z1
+
+/-- [checked_call::spec::djinn_leaf_clamp_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_3
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  spec.djinn_ghost_clamp.Z.eq z z1
+
+/-- [checked_call::spec::djinn_leaf_clamp_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_4
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 x
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+  spec.djinn_ghost_clamp.Z.gt z z1
+
+/-- [checked_call::spec::djinn_leaf_clamp_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_5
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+  spec.djinn_ghost_clamp.Z.eq z z1
+
+/-- [checked_call::spec::djinn_leaf_clamp_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_6
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 x
+  let b ← spec.djinn_ghost_clamp.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+    spec.djinn_ghost_clamp.Z.le z1 z2
+  else ok false
+
+/-- [checked_call::spec::djinn_leaf_clamp_7]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_7
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 x
+  spec.djinn_ghost_clamp.Z.eq z z1
+
+/-- [checked_call::spec::djinn_leaf_scale_down_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_scale_down_0
+  (x : Std.U32) (d : Std.U32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_u32 d
+  let z1 ← spec.djinn_ghost_clamp.Z.lit 0#i128
+  spec.djinn_ghost_clamp.Z.gt z z1
+
+/-- [checked_call::spec::djinn_leaf_scale_down_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_scale_down_1
+  (x : Std.U32) (d : Std.U32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_u32 d
+  let z1 ← spec.djinn_ghost_clamp.Z.lit 1024#i128
+  spec.djinn_ghost_clamp.Z.le z z1
+
+/-- [checked_call::spec::djinn_leaf_scale_down_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_scale_down_2
+  (x : Std.U32) (d : Std.U32) (r : Std.U32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_u32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_u32 x
+  let z2 ← spec.djinn_ghost_clamp.Z.of_u32 d
+  let z3 ← spec.djinn_ghost_clamp.Z.div z1 z2
+  spec.djinn_ghost_clamp.Z.eq z z3
 
 end CheckedCall

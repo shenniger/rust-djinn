@@ -6,7 +6,7 @@ import Gzip.Proofs.Decode.StoredImpl
 import Gzip.Proofs.Decode.EntryInv
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.SymbolImpl Gzip.Proofs.Decode.MatchImpl
 open Gzip.Proofs.Decode.CopyImpl Gzip.Proofs.Decode.StoredImpl Gzip.Proofs.Decode.SymbolsFacts
 open Gzip.Proofs.Decode.LongHints

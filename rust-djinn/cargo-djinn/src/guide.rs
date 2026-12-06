@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use djinn_syntax::emit;
-use djinn_syntax::lower::Lowered;
+use djinn_syntax::lowered::Lowered;
 use djinn_syntax::Kind;
 use std::collections::HashMap;
 
@@ -381,47 +381,116 @@ to `s[n]!` and `s[(2 : ℤ).toNat]!` to `s[2]!` (`Int.toNat_natCast`; there is
 no `Int.toNat_ofNat`). Lemma names you are unsure of: check with `#check`
 in a scratch file before building a proof on them.
 
-## 6a. Specification features and their Lean
+## 6a. How `Spec.lean` is built: leaves
 
-- **Recursive relations** (`#[decreases(..)]`) are well-founded `def`s;
-  `unfold f_spec` or `rw [f_spec]` unfolds one step. Their bodies are
-  written `A ∧ (A → B)` where `B` recurses — the top-level statements too,
-  so a fact stated before the recursive call is what its termination proof
-  sees — so `obtain ⟨hA, hB⟩ := h; specialize hB hA`.
-- **Value-`if`s.** `x == if c {{ a }} else {{ b }}` is Lean's `if`, and the
-  partial operations of each branch are owed only where it is taken (`c →`
-  in `wf`). When a branch calls a relation the constraint is split:
-  `(c → P[a]) ∧ (¬c → P[b])`. An `if` of two literals is ascribed `: ℤ`.
-- **Propositions as values.** A comparison or other proposition passed as
-  a `bool` (`flag(x > 0)`) is `decide (x > 0)`; `Spec.lean` opens
-  `Classical` (at low priority) for the propositions without an instance
-  of their own. `decide_eq_true_eq` turns it back into the proposition.
-  Inside parentheses, as a call argument (`g(a => b, c)`) or as a closure body
-  (`|x| a => b`), `a => b` is an implication (`!(a) || (b)`), usable as a
-  value; `x in T` / `T.contains(&x)` for a mathematical integer `x` and a table
-  of machine integers compares values: `x ∈ T.map (fun y => (y.val : ℤ))`.
-- **Closures.** The predicate of `s.iter().all(|e| …)`, `any` and
-  `filter(..).count()` may call relations (lifted inside it), and its
-  partial operations are owed for every element (`∀ e, e ∈ s → …` in
-  `wf`). `filter(|x| x == 1).count()` is `List.count 1#u8 s`; other
-  targets count with `countP`. `s.windows(2).all(|w| …)` reads like a
-  closure over adjacent pairs (`w[0]`, `w[1]` anywhere, calls included;
-  owed per pair). A `for` range or sequence may call a
-  relation (`for j in 0..len8(c)`): it is lifted around the loop.
+- **Every constraint is a leaf.** The `djinn!` macro emits, next to the
+  block, one Rust function per constraint (`djinn_leaf_<f>_<k>`, over the
+  variables in scope, returning `bool`), Aeneas translates it into
+  `Code/Funs.lean`, and `Spec.lean` states `(NS.spec.djinn_leaf_f_k args) =
+  ok true`. `Spec.lean` adds only the structure: `for x in s` is `∀ x ∈
+  s.val, …`, `some` is `∃`, `cases` is `∨`, `match` is Lean's `match`; `if c`
+  and `c => …` bind the condition's value (`∃ b, cond = ok b ∧ (b = true →
+  …) ∧ (b = false → …)`); a loop bound, a scrutinee or a quantifier is a
+  value leaf bound the same way (`∃ v_0, leaf = ok v_0 ∧ …`). A leaf that
+  fails (index out of range, division by zero, a callee outside its
+  precondition) admits no output: that is the whole meaning of `wf`.
+- **Start from `Conjecture.lean`** (next to `Spec.lean`, untrusted,
+  regenerated with the spec). It states every relation in the former
+  first-order form (`f_spec_old`, over `List` views and `.val`) and, per
+  declaration, the conjecture `f_spec_iff : f_spec … ↔ f_spec_old (views …)`
+  with `sorry`. Copy the conjectures you need into your file and prove them
+  (the recipe below); then every obligation reduces by `rw [f_spec_iff]` to
+  the `_old` form, where the proofs written for the former `Spec.lean` (in
+  git history, `git show master:…/Proofs.lean`) apply almost verbatim. A
+  conjecture can be false for a specification that reads an ambiguous rel
+  under negation, calls a rel outside where it has an output, or calls the
+  same rel twice with equal arguments in one statement: restate it then.
+- **Unfolding a leaf.** Its arithmetic is on the ghost integers
+  `spec.djinn_ghost_<block>.Z` (an `abbrev` for `ℤ`; `open
+  spec.djinn_ghost_<block>` then `Z.add` etc.), whose models are one line
+  each in `Code/FunsExternal.lean`: `Z.of_i32 x = ok x.val`, `Z.add a b = ok
+  (a + b)`, `Z.lt a b = ok (decide (a < b))`, `at s i` = `ok s.val[i]` in
+  range else `fail`, `Z.div` fails on zero, `slice`, `len`, `contains`,
+  `seq_eq`, `eq`, `unwrap`, `is_some`, … All leaves and ghost models are in
+  the simp set `djinn_leaves`, so `simp [f_spec, f_pre, djinn_leaves]` turns
+  a relation into the plain proposition (a nested `if` may need `by_cases`
+  on its condition first; `simp [f_spec, djinn_leaves, IScalar.eq_equiv]`
+  then `omega` or a `by_cases` closes most bridge lemmas). Write one
+  bridge lemma `f_spec_iff : f_spec … ↔ <the proposition>` per relation and
+  prove everything from it; `example/clamp`'s `Proofs.lean` does exactly
+  this (`clamp_spec_iff`, `count_negative_spec_iff`). `IScalar.eq_equiv`
+  turns `r = lo` into `r.val = lo.val` so that `omega` can finish.
+- **Quantifiers inside expressions** (`s.iter().filter(|y| p).count()`,
+  `.all`, `.any`, `.windows(2).all`, `.map(..).sum()`, `(a..b)…sum()`) are
+  `Djinn.Vocab.countM / allM / anyM / windows2AllM / mapSumM / filterSumM /
+  rangeSumM` over the predicate's own leaf, bound as a value. Once the
+  predicate leaf is shown total (`∀ y, leaf … y = ok (decide …)`, by
+  `simp`), `Djinn.Vocab.countM_ok` / `allM_ok` / `anyM_ok` rewrite them to
+  `List.countP` / `all` / `any`; `mapM_ok` is the general form.
+- **Calls** of a `fn` or `rel` inside a leaf go through a *selection
+  function*: the statement reads `∃ (sel_g : A → Result O),
+  Djinn.Vocab.Selects (fun a v => g_spec a v) sel_g ∧ leaf ⟨fun _ a₀ … =>
+  sel_g (a₀, …)⟩ () … = ok true`. `Selects R sel` is `(∀ a v, sel a = ok v →
+  R a v) ∧ (∀ a, (∃ v, R a v) → ∃ v, sel a = ok v)`. To *use* it: unfold
+  the leaf, obtain `sel_g args = ok v` from the bind, and `hsel.1 _ _ h :
+  g_spec args v`. To *prove* it, give the selection function yourself:
+  `fun a => if h : ∃ v, g_spec a.1 … v then ok (Classical.choose h) else fail
+  .panic` satisfies `Selects` for any relation (`Djinn.Vocab.exists_selects`);
+  for a single call the statement is the relation itself:
+  `Djinn.Vocab.exists_sel_iff` (`∃ sel, Selects R sel ∧ sel a = ok v ↔ R a v`),
+  `exists_sel_call_iff` (a call whose value `Q` constrains), `exists_sel_const`
+  (a statement not using its `sel`); `Djinn.Vocab.bind_ok_iff` / `bind_ok_iff'`
+  split a leaf's `do` block at a bind (`simp [djinn_leaves, bind_tc_eq,
+  bind_ok_iff, bind_ok_iff']`). The partial ghost operations are `dite`s
+  (`at s i = if h : 0 ≤ i ∧ i.toNat < s.val.length then ok s.val[i.toNat] else
+  fail .panic`): give `simp` the bounds (`simp [djinn_leaves, h0, h1]`, with
+  `h0 : 0 ≤ i`, `h1 : i.toNat < s.val.length` from `omega`) and it reduces
+  the leaf; `getElem!_pos l i h` relates `l[i]!` to the proof-carrying index
+  when a hypothesis still uses `!`. A weakly specified callee
+  selects from `g_body … <lifted choices>`; a recursive call selects from
+  `f_spec` below the measure: `∃ _ : Djinn.Vocab.measure (dec_leaf a…) <
+  Djinn.Vocab.measure (dec_leaf inputs), f_spec a… v` (`measure` is the
+  `#[decreases]` leaf's value as a `ℕ`); `rw [f_spec]` unfolds one step.
+- **A recursive relation's bridge lemma, step by step** (`copies` of
+  `example/lz77`): state `f_spec args b ↔ <unfolded>`, where the unfolded
+  form has the recursive call as `f_spec args' b'` under its guard, and
+  prove it with `rw [f_spec]` (one step), `apply and_congr_right; intro _`
+  (the precondition), `simp only [djinn_leaves, bind_tc_eq, bind_ok_iff,
+  bind_ok_iff']` to expose the leaf's cases, then `by_cases` on each
+  condition of the leaf (`l = 0`, the index bounds, the element equality),
+  `simp [h…]` in each branch, and in the branch that reaches the call `rw
+  [Djinn.Vocab.exists_sel_iff]` (or `exists_sel_call_iff`); in the branches
+  that do not, `simp [exists_sel_const]` or `exact fun _ =>
+  Djinn.Vocab.exists_selects _`. The relation of a recursive call is `fun a_
+  v_ => ∃ _ : measure (dec_leaf a_…) < measure (dec_leaf inputs), f_spec a_…
+  v_`, so after `exists_sel_iff` the goal has `∃ _ : <measure fact>,
+  f_spec … b`; `simp [djinn_leaves, Djinn.Vocab.measure]` reduces the two
+  measures to the integers and `omega` proves the fact (`Result.match`
+  on an `ok` reduces by `simp`). Prove the bridge by strong induction on
+  the measure only if its right-hand side is itself recursive; for an
+  unfolding lemma no induction is needed.
+- **Types.** Parameters are the Aeneas types of the Rust signature (`I32`,
+  `Slice I32`, `alloc.vec.Vec U8`, `Option (alloc.vec.Vec U8)`, user types,
+  `String`); a `Vec` reaches its leaves as `alloc.vec.Vec.deref v`, an array
+  as `Array.to_slice a`, and `some p: Vec<u8>` is `∃ p : Slice U8`. `int`
+  parameters of rels are `ℤ`. No `.val` views: `impl_correct` passes the
+  implementation's values to `f_spec` as they are.
 - **Names.** A Rust name Lean reserves (`end`, `by`, `fun`, …) is written
-  `«end»`; an output written back by `&mut` and so named is `end_post`
-  instead of `end'`. A struct field cannot be named `rec`, `mk`, `casesOn`
-  and the like (Lean defines them for every structure). `usize::MAX` is
-  `((Usize.max : ℕ) : ℤ)`, `isize::MAX`/`MIN` are `Isize.max`/`Isize.min`;
-  the fixed widths' `MAX`, `MIN` and `BITS` are literals.
+  `«end»`; an output written back by `&mut` and so named is `end'`. A
+  struct field cannot be named `rec`, `mk`, `casesOn` and the like (Lean
+  defines them for every structure). `usize::MAX` / `BITS`, `isize::MAX` /
+  `MIN` are the ghost `usize_max`, `usize_bits`, `isize_max`, `isize_min`
+  (`ok Usize.max` …); the fixed widths' bounds are literals.
 - **User enums** appear as the Aeneas inductive (`NS.spec.Token`, constructors
   positional, `.Lit x` / `.Match d l`); a `match` in the specification is a
-  Lean `match`. `cases t` in proofs. `Inhabited` is derived in `Spec.lean`
-  so `l[i]!` works on lists of them.
+  Lean `match`; `cases t` in proofs. Equality on them in a leaf is the ghost
+  `eq a b = ok (decide (a = b))`; a leaf building a value (`Token::Lit(ch)`)
+  converts its `Z` arguments with `Z.to_u8` (fails out of range).
 - **Strings** are byte sequences: `&str` is `Aeneas.Std.Str` (= `Slice U8`),
-  a `String` is Lean's `String` viewed as `Djinn.Vocab.bytes s` (its UTF-8
-  bytes; `length_bytes` is a simp lemma), `"ab"` is `[97#u8, 98#u8]`;
-  `char` is Lean's `Char`, compared through `.toNat`. The `String` methods
+  a `String` is Lean's `String`, read by the leaves as `Djinn.Vocab.bytes s`
+  (its UTF-8 bytes; `length_bytes` is a simp lemma: ghost `str_len`,
+  `str_bytes`), `"ab"` is `[97#u8, 98#u8]`; `char` is Lean's `Char`,
+  compared through `.toNat`. The `String` methods
   you may use in Rust (`new`, `push`, `push_str`, `len`, `is_empty`,
   `as_bytes`, `as_str`, `into_bytes`, `from_utf8`, `String::from`, `clone`,
   `==`) have trusted models in `Code/FunsExternal.lean`: `unfold` them.
@@ -438,8 +507,8 @@ in a scratch file before building a proof on them.
   `memchr` calls stops at every match). Add `memchr = "2"` to the crate's
   dependencies if it is not there (it is in `grep-searcher`).
 - **Maps.** `HashMap<K, V>` is modeled as `⟨entries⟩`, an association list
-  without duplicate keys; the specification sees `m.entries` and
-  `Djinn.Vocab.mapGet m k`. The Rust methods `new`, `insert`, `get`,
+  without duplicate keys; the leaves see `m.get(&k)` as the ghost `map_get m
+  k = ok (Djinn.Vocab.mapGet m.entries k)`. The Rust methods `new`, `insert`, `get`,
   `contains_key`, `remove`, `len`, `is_empty` have models built on
   `Djinn.Vocab.find` with Rust's `Eq` instance. For scalar keys, after
   unfolding the model (`unfold std.collections.hash.map.HashMap.get
@@ -454,12 +523,12 @@ in a scratch file before building a proof on them.
   `Option<String>` element also gets the UTF-8 fact of a `String` parameter);
   use it where a model branches on the bound.
 - **Ambient functions.** A constraint may call an ordinary Rust function of
-  a specification file; `Spec.lean` writes `NS.spec.f x = ok v` (the
-  module is the file's: `NS.a.b.f` for `src/a/b.rs`). In
-  `impl_correct`, `unfold NS.spec.f` and reason about its body (it is also
-  what your Rust calls).
-- **Constants** of the specification files are inlined as literals, except
-  array constants (`const K: &[u32] = &[…]`, `[i16; N]`): those are tables,
+  a specification file; the leaf calls it directly, so its Aeneas model
+  `NS.spec.f` (the module is the file's: `NS.a.b.f` for `src/a/b.rs`) is
+  bound in the leaf's `do` block. `unfold NS.spec.f` and reason about its
+  body (it is also what your Rust calls).
+- **Constants** of the specification files are Aeneas globals in a leaf
+  (`WINDOW : U32`, `@[global_simps]`; `Z.of_u32 WINDOW`), except array constants (`const K: &[u32] = &[…]`, `[i16; N]`): those are tables,
   in the generated `{ns}/Tables.lean` (trusted, `import {ns}.Tables`). `K` is
   a `List U32` decoded from numbers that pack the entries; use only
   `K_length` (simp) and `K_getElem! i h : K[i]! = ⟨BitVec.ofNat 32 (K_entry i)⟩`,

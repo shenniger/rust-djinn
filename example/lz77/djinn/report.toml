@@ -6,20 +6,23 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-21 23:45:56 UTC"
-unix_time = 1792626356
-duration_secs = 36
+time = "2026-12-06 16:57:57 UTC"
+unix_time = 1796576277
+duration_secs = 977
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:e9abaf596568a850:6
+fnv1a64v2:44a2093e8ffdf7a6:8
 927ac7b73fbfbbff djinn/proofs/Lz77.lean
-7585f6850e5769bf djinn/proofs/Lz77/Proofs.lean
-c0044527d82e96dc djinn/proofs/lake-manifest.json
+84b5a3ebea2df845 djinn/proofs/Lz77/Conjecture.lean
+137003b62418588d djinn/proofs/Lz77/Proofs.lean
+f3e2d0958a8c45e9 djinn/proofs/Lz77/Proofs/Leaves.lean
+eb0a25beaeeb4730 djinn/proofs/lake-manifest.json
 d9248a23de664456 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 319f2e1312404f52 djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "copies"

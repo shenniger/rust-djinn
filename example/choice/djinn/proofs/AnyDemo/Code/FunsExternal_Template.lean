@@ -12,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -28,4 +29,137 @@ open AnyDemo
   "alloc::string::{core::convert::From<alloc::string::String, &'0 str>}::from"]
 axiom alloc.string.String.Insts.CoreConvertFromShared0Str.from
   : Str → Result String
+
+/-- [choice::spec::djinn_ghost_checked_div::{choice::spec::djinn_ghost_checked_div::Z}::eq]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.Z.eq
+  :
+  spec.djinn_ghost_checked_div.Z → spec.djinn_ghost_checked_div.Z → Result Bool
+
+/-- [choice::spec::djinn_ghost_checked_div::{choice::spec::djinn_ghost_checked_div::Z}::lit]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.Z.lit
+  : Std.I128 → Result spec.djinn_ghost_checked_div.Z
+
+/-- [choice::spec::djinn_ghost_checked_div::{choice::spec::djinn_ghost_checked_div::Z}::of_u32]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.Z.of_u32
+  : Std.U32 → Result spec.djinn_ghost_checked_div.Z
+
+/-- [choice::spec::djinn_ghost_checked_div::{choice::spec::djinn_ghost_checked_div::Z}::ge]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.Z.ge
+  :
+  spec.djinn_ghost_checked_div.Z → spec.djinn_ghost_checked_div.Z → Result Bool
+
+/-- [choice::spec::djinn_ghost_checked_div::str_len]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.str_len
+  : String → Result spec.djinn_ghost_checked_div.Z
+
+/-- [choice::spec::djinn_ghost_checked_div::eq]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.eq {T : Type _} : T → T → Result Bool
+
+/-- [choice::spec::djinn_ghost_checked_div::unwrap_err]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.unwrap_err
+  {T : Type _} {E : Type _} : core.result.Result T E → Result E
+
+/-- [choice::spec::djinn_ghost_checked_div::is_err]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.is_err
+  {T : Type _} {E : Type _} : core.result.Result T E → Result Bool
+
+/-- [choice::spec::djinn_ghost_checked_div::{choice::spec::djinn_ghost_checked_div::Z}::div]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.Z.div
+  :
+  spec.djinn_ghost_checked_div.Z → spec.djinn_ghost_checked_div.Z → Result
+    spec.djinn_ghost_checked_div.Z
+
+/-- [choice::spec::djinn_ghost_checked_div::unwrap_ok]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.unwrap_ok
+  {T : Type _} {E : Type _} : core.result.Result T E → Result T
+
+/-- [choice::spec::djinn_ghost_checked_div::is_ok]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.is_ok
+  {T : Type _} {E : Type _} : core.result.Result T E → Result Bool
+
+/-- [choice::spec::djinn_ghost_checked_div::len]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.len
+  {T : Type _} : Slice T → Result spec.djinn_ghost_checked_div.Z
+
+/-- [choice::spec::djinn_ghost_checked_div::{choice::spec::djinn_ghost_checked_div::Z}::le]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.Z.le
+  :
+  spec.djinn_ghost_checked_div.Z → spec.djinn_ghost_checked_div.Z → Result Bool
+
+/-- [choice::spec::djinn_ghost_checked_div::at]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.at
+  {T : Type _} : Slice T → spec.djinn_ghost_checked_div.Z → Result T
+
+/-- [choice::spec::djinn_ghost_checked_div::{choice::spec::djinn_ghost_checked_div::Z}::of_u8]:
+    Source: 'src/spec.rs', lines 5:0-39:1
+    Visibility: public -/
+axiom spec.djinn_ghost_checked_div.Z.of_u8
+  : Std.U8 → Result spec.djinn_ghost_checked_div.Z
+
+/-- [choice::spec::djinn_ghost_pick::{choice::spec::djinn_ghost_pick::Z}::le]:
+    Source: 'src/spec.rs', lines 41:0-61:1
+    Visibility: public -/
+axiom spec.djinn_ghost_pick.Z.le
+  : spec.djinn_ghost_pick.Z → spec.djinn_ghost_pick.Z → Result Bool
+
+/-- [choice::spec::djinn_ghost_pick::{choice::spec::djinn_ghost_pick::Z}::of_i32]:
+    Source: 'src/spec.rs', lines 41:0-61:1
+    Visibility: public -/
+axiom spec.djinn_ghost_pick.Z.of_i32 : Std.I32 → Result spec.djinn_ghost_pick.Z
+
+/-- [choice::spec::djinn_ghost_pick::{choice::spec::djinn_ghost_pick::Z}::eq]:
+    Source: 'src/spec.rs', lines 41:0-61:1
+    Visibility: public -/
+axiom spec.djinn_ghost_pick.Z.eq
+  : spec.djinn_ghost_pick.Z → spec.djinn_ghost_pick.Z → Result Bool
+
+/-- [choice::spec::djinn_ghost_pick::{choice::spec::djinn_ghost_pick::Z}::sub]:
+    Source: 'src/spec.rs', lines 41:0-61:1
+    Visibility: public -/
+axiom spec.djinn_ghost_pick.Z.sub
+  :
+  spec.djinn_ghost_pick.Z → spec.djinn_ghost_pick.Z → Result
+    spec.djinn_ghost_pick.Z
+
+/-- [choice::spec::djinn_ghost_pick::{choice::spec::djinn_ghost_pick::Z}::add]:
+    Source: 'src/spec.rs', lines 41:0-61:1
+    Visibility: public -/
+axiom spec.djinn_ghost_pick.Z.add
+  :
+  spec.djinn_ghost_pick.Z → spec.djinn_ghost_pick.Z → Result
+    spec.djinn_ghost_pick.Z
+
+/-- [choice::spec::djinn_ghost_pick::{choice::spec::djinn_ghost_pick::Z}::ge]:
+    Source: 'src/spec.rs', lines 41:0-61:1
+    Visibility: public -/
+axiom spec.djinn_ghost_pick.Z.ge
+  : spec.djinn_ghost_pick.Z → spec.djinn_ghost_pick.Z → Result Bool
 

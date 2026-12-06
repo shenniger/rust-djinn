@@ -2,7 +2,7 @@ import Gzip.Proofs.Dyn
 import Mathlib.Tactic.IntervalCases
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.Proofs.Writer Gzip.Proofs.Codes Gzip.Proofs.Dyn
+open Gzip.Old Gzip.Proofs.Writer Gzip.Proofs.Codes Gzip.Proofs.Dyn
 
 set_option maxHeartbeats 2000000
 

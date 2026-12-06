@@ -1,7 +1,7 @@
 import Gzip.Proofs.Decode.BaseImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.BaseImpl
 
 namespace Gzip.Proofs.Decode.CodewordImpl

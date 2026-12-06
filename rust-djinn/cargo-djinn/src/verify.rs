@@ -3,7 +3,7 @@
 use crate::config::*;
 use crate::jail;
 use djinn_syntax::emit::{self, EmitCx};
-use djinn_syntax::lower::Lowered;
+use djinn_syntax::lowered::Lowered;
 use djinn_syntax::project::SpecFile;
 use djinn_syntax::types::TypeNames;
 use djinn_syntax::project::Backend;
@@ -429,7 +429,7 @@ fn impl_names_from_json(cfg: &Config) -> HashMap<String, String> {
         let (Some(rust), Some(lean)) = (f["rust_name"].as_str(), f["lean_name"].as_str()) else { continue };
         if let Some(short) = paths.get(rust) {
             // keyed as `Lowered::name`: a dependency's `ukanren::append` is `ukanren.append`
-            m.insert(djinn_syntax::lower::lean_decl(short), lean.to_string());
+            m.insert(djinn_syntax::lowered::lean_decl(short), lean.to_string());
         }
     }
     m
@@ -470,6 +470,21 @@ pub fn spec_entries(cfg: &Config) -> Vec<djinn_syntax::project::Entry> {
         .unwrap_or_default()
 }
 
+/// What the leaf lowering does not cover yet (docs/LEAVES.md, "Follow-up"):
+/// the leaves of a Djinn dependency's declarations live in that crate, and a
+/// constraint produced by a macro is not seen by the `djinn!` macro that
+/// emits the leaves. Both need the leaves written by `cargo djinn` into a
+/// file the crate includes; until then the Lean backend refuses them.
+pub fn leaf_lowering_supports(prog: &Program) -> Result<(), String> {
+    if let Some(d) = prog.decls.iter().find(|d| d.krate.is_some()) {
+        return Err(format!("the Lean backend's leaf lowering does not support Djinn dependencies yet (`{}` comes from the dependency `{}`); see docs/LEAVES.md", d.name, d.krate.clone().unwrap_or_default()));
+    }
+    if prog.macro_calls || prog.decls.iter().any(|d| !d.calls.is_empty()) {
+        return Err("the Lean backend's leaf lowering does not support specification produced by macros yet (the `djinn!` macro emits a constraint's leaf and cannot see a macro's expansion); see docs/LEAVES.md".to_string());
+    }
+    Ok(())
+}
+
 /// Parse and lower the specification.
 pub fn lower_spec(cfg: &Config) -> Result<Vec<Lowered>, String> {
     let prog = parse_spec(cfg)?;
@@ -477,7 +492,20 @@ pub fn lower_spec(cfg: &Config) -> Result<Vec<Lowered>, String> {
     if cfg.is_verus() {
         return djinn_syntax::lower_verus::lower_program(&prog, &names).map_err(|e| fail_at(cfg, e));
     }
-    djinn_syntax::lower_program_named(&prog, &names).map_err(|e| fail_at(cfg, e))
+    djinn_syntax::lower_program_named(&prog, &lean_names(cfg, &prog)).map_err(|e| fail_at(cfg, e))
+}
+
+/// The Lean names the leaf lowering refers to: the user types and ambient
+/// functions (`type_names`), and each declaration's module as a namespace
+/// prefix, under which Aeneas names its leaves (`Lz77.spec`).
+pub fn lean_names(cfg: &Config, prog: &Program) -> djinn_syntax::spec::LeanNames {
+    let specs = cfg.specs();
+    let mut prefix = HashMap::new();
+    for d in &prog.decls {
+        let p = cfg.lean_name(module_of(&specs, prog, &d.name).as_deref(), "");
+        prefix.insert(d.name.clone(), p.trim_end_matches('.').to_string());
+    }
+    djinn_syntax::spec::LeanNames { types: type_names(cfg, prog), prefix }
 }
 
 /// `DJINN_AUDIT_KERNEL=1` (opt-in): the kernel audit. `lake build` builds `<ns>.Proofs` and
@@ -578,6 +606,39 @@ fn has_map(t: &djinn_syntax::RType) -> bool {
         RType::Result(a, b) => has_map(a) || has_map(b),
         _ => false,
     }
+}
+
+/// The leaves of the specification, as the macro prints them: every change
+/// of a constraint changes this text. `aeneas_pipeline` records it in the
+/// scratch space; `leaves_available` compares.
+fn leaves_record(prog: &Program, lowered: &[Lowered]) -> String {
+    let callees = djinn_syntax::spec::callee_sigs(prog);
+    let mut out = String::new();
+    for l in lowered {
+        for leaf in &l.leaves {
+            out.push_str(&leaf.name);
+            out.push('\n');
+            out.push_str(&djinn_syntax::leaf::leaf_fn(prog, &callees, leaf).map(|t| t.to_string()).unwrap_or_default());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn leaves_record_path(cfg: &Config) -> std::path::PathBuf {
+    cfg.state_dir().join("leaves.translated")
+}
+
+/// Has Aeneas translated the specification's leaves as they are now
+/// (`Code/Funs.lean` exists and the recorded leaves are the current ones)?
+/// Any edit of a constraint changes its leaf, so this is also the staleness
+/// check of `Spec.lean`'s imports.
+pub fn leaves_available(cfg: &Config, lowered: &[Lowered]) -> bool {
+    if !cfg.lean_dir().join("Code").join("Funs.lean").exists() {
+        return false;
+    }
+    let Ok(prog) = parse_spec(cfg) else { return false };
+    fs::read_to_string(leaves_record_path(cfg)).ok().as_deref() == Some(leaves_record(&prog, lowered).as_str())
 }
 
 /// Does the specification need Aeneas's `Types` module (user types)?
@@ -1321,8 +1382,8 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result
         return crate::verify_verus::translate_opts(cfg, log, archive_rust);
     }
     let prog = parse_spec(cfg)?;
-    let tn = type_names(cfg, &prog);
-    let lowered = djinn_syntax::lower_program_named(&prog, &tn).map_err(|e| fail_at(cfg, e))?;
+    leaf_lowering_supports(&prog)?;
+    let lowered = djinn_syntax::lower_program_named(&prog, &lean_names(cfg, &prog)).map_err(|e| fail_at(cfg, e))?;
     let dir = cfg.lean_dir();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // the work directory: a placeholder solution so the crate builds and the
@@ -1336,12 +1397,12 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result
     // code: `Spec.lean` needs their Aeneas translation, so the pipeline runs
     // once before the first translate
     let ambient_stale = !ambient_used(&prog).is_empty() && !types_recorded(cfg, &prog);
-    if (needs_types(&lowered) && !types_available(cfg, &prog)) || !ambient_available(cfg, &prog) || ambient_stale {
-        log.line("the specification mentions user types or ambient functions whose Lean translation Aeneas has not produced yet: running Charon and Aeneas once");
+    if (needs_types(&lowered) && !types_available(cfg, &prog)) || !ambient_available(cfg, &prog) || ambient_stale || !leaves_available(cfg, &lowered) {
+        log.line("the specification's leaves (or its user types and ambient functions) have no Lean translation yet: running Charon and Aeneas once");
         aeneas_pipeline(cfg, log).map_err(|(_, e)| e)?;
     }
     let tn = type_names(cfg, &prog);
-    let lowered = djinn_syntax::lower_program_named(&prog, &tn).map_err(|e| fail_at(cfg, e))?;
+    let lowered = djinn_syntax::lower_program_named(&prog, &lean_names(cfg, &prog)).map_err(|e| fail_at(cfg, e))?;
     let names = impl_names(cfg);
     let cx = emit_cx(cfg, &lowered, &names, &tn);
     archive_stale(cfg, &lowered, &cx, log, archive_rust)?;
@@ -1356,6 +1417,15 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result
         w("Tables.lean", emit::tables_lean(&cfg.ns, &tables))?;
     }
     w("Spec.lean", emit::spec_lean(&cx, &lowered))?;
+    // untrusted, for the implementer: the relations in the former first-order
+    // form and the conjecture that each equals its leaf-based relation
+    match djinn_syntax::conjecture::emit_conjecture::lower_old_program(&prog, &tn) {
+        Ok(olds) => w("Conjecture.lean", djinn_syntax::conjecture::emit_conjecture::conjecture_lean(&cx, &olds, &lowered))?,
+        Err(e) => {
+            let _ = fs::remove_file(dir.join("Conjecture.lean"));
+            log.line(&format!("no Conjecture.lean: the former lowering does not cover this specification ({})", e.msg));
+        }
+    }
     w("Obligations.lean", emit::obligations_lean(&cx, &lowered))?;
     w("Statements.lean", emit::statements_lean(&cx, &lowered))?;
     w("Audit.lean", emit::audit_lean(&cx, &lowered))?;
@@ -2215,6 +2285,24 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     for n in table_names(&prog) {
         charon.arg(format!("--opaque={}::{n}", cfg.rust_module("crate", module_of(&specs, &prog, &n).as_deref())));
     }
+    // the leaves: every constraint as a Rust function the macro emitted,
+    // whose Aeneas model `Spec.lean` is stated over; and the ghost modules
+    // they use, opaque (the model library gives each item its meaning)
+    let lowered = djinn_syntax::lower_program_named(&prog, &lean_names(cfg, &prog)).map_err(|e| stage("specification", fail_at(cfg, e)))?;
+    let mut ghosts: Vec<String> = Vec::new();
+    for l in &lowered {
+        let module = module_of(&specs, &prog, &l.name);
+        for leaf in &l.leaves {
+            charon.arg(format!("--start-from={}::{}", cfg.rust_module("crate", module.as_deref()), leaf.name));
+        }
+        let g = format!("{}::{}::_", cfg.rust_module("crate", module.as_deref()), djinn_syntax::leaf::ghost_mod_name(&l.block));
+        if !ghosts.contains(&g) {
+            ghosts.push(g);
+        }
+    }
+    for g in ghosts {
+        charon.arg(format!("--opaque={g}"));
+    }
     // and only the library target: binaries (`src/main.rs`, `src/bin/`) are
     // drivers, which Charon must not even compile
     charon.args(["--", "--lib"]).args(&feat_args);
@@ -2261,7 +2349,9 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     let tj = fs::read_to_string(cfg.translation_path()).map_err(|e| stage("aeneas", format!("translation.json: {e}")))?;
     let json: serde_json::Value = serde_json::from_str(&tj).map_err(|e| stage("aeneas", e.to_string()))?;
     for f in json["functions"].as_array().into_iter().flatten() {
-        if f["is_local"].as_bool() == Some(true) && f["is_opaque"].as_bool() == Some(true) {
+        // (the ghost modules of the leaves are opaque by design: modeled, not translated)
+        let ghost = f["rust_name"].as_str().is_some_and(|n| n.contains("djinn_ghost_"));
+        if f["is_local"].as_bool() == Some(true) && f["is_opaque"].as_bool() == Some(true) && !ghost {
             return Err(stage("escape hatch", format!("FAIL: local function {} is opaque (no escape hatches)", f["rust_name"])));
         }
         // a Djinn dependency's function is translated like the crate's own
@@ -2289,18 +2379,19 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     if code_dir.join("FunsExternal_Template.lean").exists() || code_dir.join("TypesExternal_Template.lean").exists() {
         // externals with a model in the library are written as definitions
         // (trusted); any other is a failure with an explanation
-        let patterns = external_patterns(&code_dir);
-        match crate::models::cover(&cfg.ns, &patterns, &table_models(cfg, &prog)) {
+        let externals = external_patterns(&code_dir);
+        match crate::models::cover(&cfg.ns, &externals, &table_models(cfg, &prog)) {
             Ok((funs, types)) => {
                 fs::write(code_dir.join("FunsExternal.lean"), funs).map_err(|e| stage("externals", e.to_string()))?;
                 fs::write(code_dir.join("TypesExternal.lean"), types).map_err(|e| stage("externals", e.to_string()))?;
-                log.line(&format!("modeled {} item(s) the solution uses (standard-library methods and types, the specification's tables), from the trusted model library", patterns.len()));
+                log.line(&format!("modeled {} item(s) the solution and the leaves use (the ghost vocabulary, standard-library methods and types, the specification's tables), from the trusted model library", externals.len()));
             }
             Err(uncovered) => return Err(stage("externals", explain_externals(cfg, &uncovered))),
         }
     }
-    // what `Code/` now translates (see `types_available`)
+    // what `Code/` now translates (see `types_available`, `leaves_available`)
     fs::write(types_record_path(cfg), types_record(cfg, &prog)).map_err(|e| stage("aeneas", e.to_string()))?;
+    fs::write(leaves_record_path(cfg), leaves_record(&prog, &lowered)).map_err(|e| stage("aeneas", e.to_string()))?;
     Ok(())
 }
 
@@ -2592,36 +2683,65 @@ fn kernel_str_literals(text: &str) -> String {
 }
 
 /// The `Name pattern`s of the items Aeneas could not model.
-fn external_patterns(code_dir: &Path) -> Vec<String> {
-    let mut patterns: Vec<String> = Vec::new();
+/// An item Aeneas has no model for, read from a `*External_Template.lean`:
+/// its name pattern, the Lean name of the axiom Aeneas declared for it, and
+/// the rest of that declaration (its signature), which a model keeps.
+pub struct External {
+    pub pattern: String,
+    pub lean: String,
+    pub sig: String,
+}
+
+fn external_patterns(code_dir: &Path) -> Vec<External> {
+    let mut out: Vec<External> = Vec::new();
     for f in ["TypesExternal_Template.lean", "FunsExternal_Template.lean"] {
-        if let Ok(text) = fs::read_to_string(code_dir.join(f)) {
-            // each item's doc comment opens `/-- [path]`; functions and types
-            // also name a `Name pattern`, globals (the opaque tables) do not
-            let mut header: Option<String> = None;
-            let push = |pat: String, patterns: &mut Vec<String>| {
-                if !patterns.contains(&pat) {
-                    patterns.push(pat);
-                }
-            };
-            for l in text.lines() {
-                let l = l.trim();
-                if let Some(rest) = l.strip_prefix("/-- [") {
-                    if let Some(h) = header.take() {
-                        push(h, &mut patterns);
+        let Ok(text) = fs::read_to_string(code_dir.join(f)) else { continue };
+        // each item's doc comment opens `/-- [path]`; functions and types
+        // also name a `Name pattern`, globals (the opaque tables) do not;
+        // the `axiom` that follows is the item
+        let mut pattern: Option<String> = None;
+        let lines: Vec<&str> = text.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            let l = lines[i].trim();
+            if let Some(rest) = l.strip_prefix("/-- [") {
+                pattern = rest.split(']').next().map(|h| h.to_string());
+            } else if let Some(rest) = l.strip_prefix("Name pattern: [") {
+                pattern = Some(rest.trim_end_matches(']').to_string());
+            } else if l == "axiom" || l.starts_with("axiom ") {
+                // `axiom NAME sig…`, or `axiom` with the name on the next line
+                let rest = l.strip_prefix("axiom").unwrap_or("").trim_start();
+                let mut j = i + 1;
+                let rest = if rest.is_empty() && j < lines.len() {
+                    j += 1;
+                    lines[j - 1].trim().to_string()
+                } else {
+                    rest.to_string()
+                };
+                let mut words = rest.splitn(2, char::is_whitespace);
+                let lean = words.next().unwrap_or("").to_string();
+                let mut sig = words.next().unwrap_or("").to_string();
+                while j < lines.len() {
+                    let t = lines[j].trim();
+                    if t.is_empty() || t.starts_with("/-") || t.starts_with("@[") || t.starts_with("axiom ") || t.starts_with("--") {
+                        break;
                     }
-                    header = rest.split(']').next().map(|h| h.to_string());
-                } else if let Some(rest) = l.strip_prefix("Name pattern: [") {
-                    header = None;
-                    push(rest.trim_end_matches(']').to_string(), &mut patterns);
+                    sig.push('\n');
+                    sig.push_str(lines[j]);
+                    j += 1;
                 }
+                if let Some(p) = pattern.take() {
+                    if !out.iter().any(|e| e.pattern == p) {
+                        out.push(External { pattern: p, lean, sig });
+                    }
+                }
+                i = j;
+                continue;
             }
-            if let Some(h) = header {
-                push(h, &mut patterns);
-            }
+            i += 1;
         }
     }
-    patterns
+    out
 }
 
 /// What the solution used that Aeneas has no model for, read from the
@@ -3159,7 +3279,14 @@ mod tests {
         .unwrap();
         let p = super::external_patterns(&dir);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(p, vec!["core::num::{u64}::count_ones".to_string(), "bits::spec::K".to_string()]);
+        let got: Vec<(String, String, String)> = p.into_iter().map(|e| (e.pattern, e.lean, e.sig)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("core::num::{u64}::count_ones".to_string(), "core.num.U64.count_ones".to_string(), ": Std.U64 → Result Std.U32".to_string()),
+                ("bits::spec::K".to_string(), "spec.K".to_string(), ": Result (Slice Std.U32)".to_string()),
+            ]
+        );
     }
 
     #[test]

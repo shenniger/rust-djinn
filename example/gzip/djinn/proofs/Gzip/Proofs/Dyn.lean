@@ -2,7 +2,7 @@ import Gzip.Proofs.Codes
 import Gzip.Proofs.Encoding
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.Proofs.Writer Gzip.Proofs.Codes Gzip.Proofs.Indices Gzip.Proofs.Matches
+open Gzip.Old Gzip.Proofs.Writer Gzip.Proofs.Codes Gzip.Proofs.Indices Gzip.Proofs.Matches
 
 namespace Gzip.Proofs.Dyn
 

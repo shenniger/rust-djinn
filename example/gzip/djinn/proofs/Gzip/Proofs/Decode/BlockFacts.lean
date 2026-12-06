@@ -2,7 +2,7 @@ import Gzip.Proofs.Decode.DynamicImpl
 import Gzip.Proofs.Decode.SymbolsImpl
 
 open Aeneas Std Result Classical
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.Parsing Gzip.Proofs.Decode.RoundTrip Gzip.Proofs.Decode.SymbolsFacts
 open Gzip.Proofs.Decode.DynamicFacts Gzip.Proofs.Decode.StoredImpl
 

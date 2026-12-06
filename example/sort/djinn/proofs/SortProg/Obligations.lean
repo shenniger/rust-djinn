@@ -6,13 +6,15 @@
     helpers, but cannot weaken it: if the type does not match, this file fails
     to elaborate. `Audit.lean` then checks every theorem here, outside the
     reach of `Proofs`: its statement against `Statements.lean`, its proof in
-    the kernel, its axioms against {propext, Classical.choice, Quot.sound}. -/
+    the kernel, its axioms against {propext, Classical.choice, Quot.sound,
+    Djinn.Vocab.platform_64 (the 64-bit target)}. -/
 import SortProg.Spec
 import SortProg.Code.Funs
 import SortProg.Proofs
 
-open Aeneas Std
+open Aeneas Std Result
 open SortProg.Spec
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 
@@ -23,7 +25,7 @@ namespace SortProg.Obligations
 /-- GUARANTEE: realizability — for every input satisfying the preconditions,
     at least one output satisfies the relation. -/
 theorem perm.exists :
-    ∀ (list : List I32), perm_pre list → ∃ t, perm_spec list t :=
+    ∀ (list : Aeneas.Std.Slice I32), perm_pre list → ∃ t, perm_spec list t :=
   SortProg.Proofs.perm.exists
 
 /-! ### permsuperset  (rel, total) -/
@@ -31,7 +33,7 @@ theorem perm.exists :
 /-- GUARANTEE: realizability — for every input satisfying the preconditions,
     at least one output satisfies the relation. -/
 theorem permsuperset.exists :
-    ∀ (list : List I32), permsuperset_pre list → ∃ t, permsuperset_spec list t :=
+    ∀ (list : Aeneas.Std.Slice I32), permsuperset_pre list → ∃ t, permsuperset_spec list t :=
   SortProg.Proofs.permsuperset.exists
 
 /-! ### sort  (func) -/
@@ -40,30 +42,31 @@ theorem permsuperset.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem sort.unambiguous :
-    ∀ (v_old : List I32) («o₁» : List I32) («o₂» : List I32),
+    ∀ (v_old : alloc.vec.Vec I32) («o₁» : alloc.vec.Vec I32) («o₂» : alloc.vec.Vec I32),
       sort_spec v_old «o₁» → sort_spec v_old «o₂» → o₁ = o₂ :=
   SortProg.Proofs.sort.unambiguous
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem sort.wf :
-    ∀ (v_old : List I32) (v : List I32),
+    ∀ (v_old : alloc.vec.Vec I32) (v : alloc.vec.Vec I32),
       sort_spec v_old v →
-      ∀ i : ℤ, 0 ≤ i → i < ((v.length : ℤ) - 1) → (0 ≤ i ∧ i < (v.length : ℤ)) ∧ (0 ≤ (i + 1) ∧ (i + 1) < (v.length : ℤ)) :=
+      (∀ sel_perm : (Aeneas.Std.Slice I32) → Result (alloc.vec.Vec I32), Djinn.Vocab.Selects (fun a_ v_ => perm_spec a_ v_) sel_perm → ∃ r_, (SortProg.spec.djinn_leaf_sort_0 ⟨fun _ a0 => sel_perm (a0)⟩ () (alloc.vec.Vec.deref v_old) (alloc.vec.Vec.deref v)) = ok r_) ∧
+      ((∃ (sel_perm : (Aeneas.Std.Slice I32) → Result (alloc.vec.Vec I32)), Djinn.Vocab.Selects (fun a_ v_ => perm_spec a_ v_) sel_perm ∧ (SortProg.spec.djinn_leaf_sort_0 ⟨fun _ a0 => sel_perm (a0)⟩ () (alloc.vec.Vec.deref v_old) (alloc.vec.Vec.deref v)) = ok true) → ∀ v_0 : ℤ, (SortProg.spec.djinn_leaf_sort_1 (alloc.vec.Vec.deref v_old) (alloc.vec.Vec.deref v)) = ok v_0 → ∀ i : ℤ, (0 : ℤ) ≤ i → i < v_0 → ∃ r_, (SortProg.spec.djinn_leaf_sort_2 (alloc.vec.Vec.deref v_old) (alloc.vec.Vec.deref v) i) = ok r_) :=
   SortProg.Proofs.sort.wf
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem sort.impl_correct :
-    ∀ (v : alloc.vec.Vec I32), sort_pre v.val →
-      SortProg.spec.sort v ⦃ v' => sort_spec v.val v'.val ⦄ :=
+    ∀ (v : alloc.vec.Vec I32), sort_pre v →
+      SortProg.spec.sort v ⦃ v' => sort_spec v v' ⦄ :=
   SortProg.Proofs.sort.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem sort.exists :
-    ∀ (v : alloc.vec.Vec I32), sort_pre v.val → ∃ v', sort_spec v.val v' :=
+    ∀ (v : alloc.vec.Vec I32), sort_pre v → ∃ v', sort_spec v v' :=
   by
   intro v h_pre_
   have h_impl_ := sort.impl_correct v h_pre_
@@ -77,28 +80,28 @@ theorem sort.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem max.unambiguous :
-    ∀ (list : List I32) («o₁» : I32) («o₂» : I32),
+    ∀ (list : Aeneas.Std.Slice I32) («o₁» : I32) («o₂» : I32),
       max_spec list «o₁» → max_spec list «o₂» → o₁ = o₂ :=
   SortProg.Proofs.max.unambiguous
 
 /-- GUARANTEE: `ensures` clause 0 follows from the relation itself. -/
 theorem max.ens_0 :
-    ∀ (list : List I32) (r : I32),
-      max_spec list r → r ∈ list :=
+    ∀ (list : Aeneas.Std.Slice I32) (r : I32),
+      max_spec list r → (SortProg.spec.djinn_leaf_max_3 list r) = ok true :=
   SortProg.Proofs.max.ens_0
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem max.impl_correct :
-    ∀ (list : Aeneas.Std.Slice I32), max_pre list.val →
-      SortProg.spec.max list ⦃ r => max_spec list.val r ⦄ :=
+    ∀ (list : Aeneas.Std.Slice I32), max_pre list →
+      SortProg.spec.max list ⦃ r => max_spec list r ⦄ :=
   SortProg.Proofs.max.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem max.exists :
-    ∀ (list : Aeneas.Std.Slice I32), max_pre list.val → ∃ r, max_spec list.val r :=
+    ∀ (list : Aeneas.Std.Slice I32), max_pre list → ∃ r, max_spec list r :=
   by
   intro list h_pre_
   have h_impl_ := max.impl_correct list h_pre_

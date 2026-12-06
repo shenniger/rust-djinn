@@ -3,7 +3,7 @@ import Gzip.Proofs.Decode.BaseImpl
 import Gzip.Proofs.Decode.PeekFacts
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.BaseImpl Gzip.Proofs.Decode.PeekFacts
 
 namespace Gzip.Proofs.Decode.PeekImpl

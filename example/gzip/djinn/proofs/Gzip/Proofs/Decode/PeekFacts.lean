@@ -1,9 +1,9 @@
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 import Mathlib.Data.Nat.Bitwise
 import Mathlib.Tactic.IntervalCases
 
 open Aeneas Std Result
-open Gzip.Spec
+open Gzip.Old
 
 namespace Gzip.Proofs.Decode.PeekFacts
 

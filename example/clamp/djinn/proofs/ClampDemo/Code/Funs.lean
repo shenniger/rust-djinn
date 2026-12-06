@@ -3,6 +3,7 @@
 module
 public import Aeneas
 public import ClampDemo.Code.Types
+public import ClampDemo.Code.FunsExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -11,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -18,10 +20,13 @@ set_option maxHeartbeats 1000000
 /- You can set the `maxRecDepth` value with the `-max-recdepth` CLI option -/
 set_option maxRecDepth 2048
 
+/- You can remove the following line by using the CLI option `-all-computable`: -/
+noncomputable section
+
 namespace ClampDemo
 
 /-- [clampdemo::solution::clamp]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-5:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
@@ -32,7 +37,7 @@ def solution.clamp
        else ok x
 
 /-- [clampdemo::solution::count_negative]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 10:4-15:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.count_negative_loop.body
@@ -51,7 +56,7 @@ def solution.count_negative_loop.body
   else ok (done count)
 
 /-- [clampdemo::solution::count_negative]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 10:4-15:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.count_negative_loop
@@ -63,14 +68,14 @@ def solution.count_negative_loop
     (count, i)
 
 /-- [clampdemo::solution::count_negative]:
-    Source: 'src/../djinn/solution/mod.rs', lines 7:0-17:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[reducible]
 def solution.count_negative (v : Slice Std.I32) : Result Std.Usize := do
   solution.count_negative_loop v 0#usize 0#usize
 
 /-- [clampdemo::solution::min]:
-    Source: 'src/../djinn/solution/mod.rs', lines 19:0-21:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.min (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   if a <= b
@@ -78,7 +83,7 @@ def solution.min (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   else ok b
 
 /-- [clampdemo::solution::max]:
-    Source: 'src/../djinn/solution/mod.rs', lines 23:0-25:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.max (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   if a >= b
@@ -86,28 +91,193 @@ def solution.max (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   else ok b
 
 /-- [clampdemo::spec::clamp]:
-    Source: 'src/spec.rs', lines 5:0-29:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.clamp x lo hi
 
 /-- [clampdemo::spec::count_negative]:
-    Source: 'src/spec.rs', lines 5:0-29:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.count_negative (v : Slice Std.I32) : Result Std.Usize := do
   solution.count_negative v
 
 /-- [clampdemo::spec::min]:
-    Source: 'src/spec.rs', lines 5:0-29:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.min (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   solution.min a b
 
 /-- [clampdemo::spec::max]:
-    Source: 'src/spec.rs', lines 5:0-29:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.max (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   solution.max a b
+
+/-- [clampdemo::spec::djinn_leaf_clamp_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_0
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+  spec.djinn_ghost_clamp.Z.le z z1
+
+/-- [clampdemo::spec::djinn_leaf_clamp_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_1
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let b ← spec.djinn_ghost_clamp.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+    spec.djinn_ghost_clamp.Z.le z1 z2
+  else ok false
+
+/-- [clampdemo::spec::djinn_leaf_clamp_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_2
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 x
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  spec.djinn_ghost_clamp.Z.lt z z1
+
+/-- [clampdemo::spec::djinn_leaf_clamp_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_3
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  spec.djinn_ghost_clamp.Z.eq z z1
+
+/-- [clampdemo::spec::djinn_leaf_clamp_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_4
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 x
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+  spec.djinn_ghost_clamp.Z.gt z z1
+
+/-- [clampdemo::spec::djinn_leaf_clamp_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_5
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+  spec.djinn_ghost_clamp.Z.eq z z1
+
+/-- [clampdemo::spec::djinn_leaf_clamp_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_6
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 lo
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 x
+  let b ← spec.djinn_ghost_clamp.Z.le z z1
+  if b
+  then
+    let z2 ← spec.djinn_ghost_clamp.Z.of_i32 hi
+    spec.djinn_ghost_clamp.Z.le z1 z2
+  else ok false
+
+/-- [clampdemo::spec::djinn_leaf_clamp_7]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_clamp_7
+  (x : Std.I32) (lo : Std.I32) (hi : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 x
+  spec.djinn_ghost_clamp.Z.eq z z1
+
+/-- [clampdemo::spec::djinn_leaf_count_negative_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_count_negative_0
+  (v : Slice Std.I32) (r : Std.Usize) (y : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 y
+  let z1 ← spec.djinn_ghost_clamp.Z.lit 0#i128
+  spec.djinn_ghost_clamp.Z.lt z z1
+
+/-- [clampdemo::spec::djinn_leaf_count_negative_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_count_negative_1
+  (v : Slice Std.I32) (r : Std.Usize) (q_0 : spec.djinn_ghost_clamp.Z) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_clamp.Z.of_usize r
+  spec.djinn_ghost_clamp.Z.eq z q_0
+
+/-- [clampdemo::spec::djinn_leaf_min_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_min_0
+  (a : Std.I32) (b : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 a
+  spec.djinn_ghost_clamp.Z.le z z1
+
+/-- [clampdemo::spec::djinn_leaf_min_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_min_1
+  (a : Std.I32) (b : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 b
+  spec.djinn_ghost_clamp.Z.le z z1
+
+/-- [clampdemo::spec::djinn_leaf_min_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_min_2
+  (a : Std.I32) (b : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 a
+  let b1 ← spec.djinn_ghost_clamp.Z.eq z z1
+  if b1
+  then ok true
+  else
+    let z2 ← spec.djinn_ghost_clamp.Z.of_i32 b
+    spec.djinn_ghost_clamp.Z.eq z z2
+
+/-- [clampdemo::spec::djinn_leaf_max_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_max_0
+  (a : Std.I32) (b : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 a
+  spec.djinn_ghost_clamp.Z.ge z z1
+
+/-- [clampdemo::spec::djinn_leaf_max_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_max_1
+  (a : Std.I32) (b : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 b
+  spec.djinn_ghost_clamp.Z.ge z z1
+
+/-- [clampdemo::spec::djinn_leaf_max_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_max_2
+  (a : Std.I32) (b : Std.I32) (r : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_clamp.Z.of_i32 r
+  let z1 ← spec.djinn_ghost_clamp.Z.of_i32 a
+  let b1 ← spec.djinn_ghost_clamp.Z.eq z z1
+  if b1
+  then ok true
+  else
+    let z2 ← spec.djinn_ghost_clamp.Z.of_i32 b
+    spec.djinn_ghost_clamp.Z.eq z z2
 
 end ClampDemo

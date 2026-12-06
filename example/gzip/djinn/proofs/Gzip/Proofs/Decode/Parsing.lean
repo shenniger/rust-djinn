@@ -2,7 +2,7 @@ import Gzip.Proofs.Decode.Huffman
 import Mathlib.Tactic.IntervalCases
 
 open Aeneas Std
-open Gzip.Spec Gzip.Proofs.Decode.Decoding Gzip.Proofs.Decode.Huffman
+open Gzip.Old Gzip.Proofs.Decode.Decoding Gzip.Proofs.Decode.Huffman
 
 namespace Gzip.Proofs.Decode.Parsing
 

@@ -1,7 +1,7 @@
 import Gzip.Proofs.Crc
 
 open Aeneas Std Result
-open Gzip.Spec
+open Gzip.Old
 
 namespace Gzip.Proofs.Crc
 

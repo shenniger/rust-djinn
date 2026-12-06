@@ -156,6 +156,10 @@ pub struct Decl {
     /// The Rust module of the dependency's file defining it (`spec` for
     /// `src/spec.rs`), for the Rust path of its implementation.
     pub module: Option<String>,
+    /// The block the declaration is in, named by its first declaration: the
+    /// macro emits one ghost module and one set of relation traits per block,
+    /// and the leaves of this declaration refer to that block's (`leaf`).
+    pub block: String,
     // Raw tokens the macro needs to emit the delegation stub.
     pub vis_tokens: TokenStream,
     pub params_tokens: TokenStream,

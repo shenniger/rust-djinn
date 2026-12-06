@@ -2,6 +2,7 @@
 -- [lz77]: type definitions
 module
 public import Aeneas
+public import Lz77.Code.TypesExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -10,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -20,11 +22,56 @@ set_option maxRecDepth 2048
 namespace Lz77
 
 /-- [lz77::spec::Token]
-    Source: 'src/spec.rs', lines 25:0-28:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 @[discriminant isize]
 inductive spec.Token where
 | Lit : Std.U8 → spec.Token
 | Match : Std.U32 → Std.U32 → spec.Token
+
+/-- Trait declaration: [lz77::spec::DjinnRel_copies_copies]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_copies_copies (Self : Type _) where
+  call : Self → spec.djinn_ghost_copies.Z → Slice Std.U8 →
+    spec.djinn_ghost_copies.Z → spec.djinn_ghost_copies.Z → Result Bool
+
+/-- Trait declaration: [lz77::spec::DjinnRel_copies_encoded]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_copies_encoded (Self : Type _) where
+  call : Self → Slice spec.Token → Result spec.djinn_ghost_copies.Z
+
+/-- Trait declaration: [lz77::spec::DjinnRel_copies_toklen]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_copies_toklen (Self : Type _) where
+  call : Self → spec.Token → Result Std.U32
+
+/-- Trait declaration: [lz77::spec::DjinnRel_copies_decode]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_copies_decode (Self : Type _) where
+  call : Self → Slice spec.Token → Result (alloc.vec.Vec Std.U8)
+
+/-- Trait declaration: [lz77::spec::DjinnRel_copies_mincost]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_copies_mincost (Self : Type _) where
+  call : Self → spec.djinn_ghost_copies.Z → Slice Std.U8 → Result
+    spec.djinn_ghost_copies.Z
+
+/-- Trait declaration: [lz77::spec::DjinnRel_copies_ismatch]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_copies_ismatch (Self : Type _) where
+  call : Self → Slice Std.U8 → spec.djinn_ghost_copies.Z →
+    spec.djinn_ghost_copies.Z → spec.djinn_ghost_copies.Z → Result Bool
+
+/-- Trait declaration: [lz77::spec::DjinnRel_copies_besttoken]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_copies_besttoken (Self : Type _) where
+  call : Self → spec.djinn_ghost_copies.Z → Slice Std.U8 → Result spec.Token
 
 end Lz77

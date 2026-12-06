@@ -3,6 +3,7 @@
 module
 public import Aeneas
 public import SortProg.Code.Types
+public import SortProg.Code.FunsExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -11,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -18,10 +20,13 @@ set_option maxHeartbeats 1000000
 /- You can set the `maxRecDepth` value with the `-max-recdepth` CLI option -/
 set_option maxRecDepth 2048
 
+/- You can remove the following line by using the CLI option `-all-computable`: -/
+noncomputable section
+
 namespace SortProg
 
 /-- [sortprog::solution::insert]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-16:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.insert
   (list : Slice Std.I32) (n : Std.Usize) (x : Std.I32) :
   Result (alloc.vec.Vec Std.I32)
@@ -39,7 +44,7 @@ def solution.insert
 partial_fixpoint
 
 /-- [sortprog::solution::sort_prefix]:
-    Source: 'src/../djinn/solution/mod.rs', lines 18:0-27:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.sort_prefix
   (list : Slice Std.I32) (n : Std.Usize) : Result (alloc.vec.Vec Std.I32) := do
   if n = 0#usize
@@ -53,7 +58,7 @@ def solution.sort_prefix
 partial_fixpoint
 
 /-- [sortprog::solution::sort]:
-    Source: 'src/../djinn/solution/mod.rs', lines 29:0-31:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.sort
   (v : alloc.vec.Vec Std.I32) : Result (alloc.vec.Vec Std.I32) := do
@@ -62,7 +67,7 @@ def solution.sort
   solution.sort_prefix s i
 
 /-- [sortprog::solution::max_prefix]:
-    Source: 'src/../djinn/solution/mod.rs', lines 33:0-42:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.max_prefix
   (list : Slice Std.I32) (n : Std.Usize) : Result Std.I32 := do
   if n <= 1#usize
@@ -77,23 +82,209 @@ def solution.max_prefix
 partial_fixpoint
 
 /-- [sortprog::solution::max]:
-    Source: 'src/../djinn/solution/mod.rs', lines 44:0-46:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.max (list : Slice Std.I32) : Result Std.I32 := do
   let i := Slice.len list
   solution.max_prefix list i
 
 /-- [sortprog::spec::sort]:
-    Source: 'src/spec.rs', lines 8:0-46:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.sort
   (v : alloc.vec.Vec Std.I32) : Result (alloc.vec.Vec Std.I32) := do
   solution.sort v
 
 /-- [sortprog::spec::max]:
-    Source: 'src/spec.rs', lines 8:0-46:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.max (list : Slice Std.I32) : Result Std.I32 := do
   solution.max list
+
+/-- [sortprog::spec::djinn_leaf_perm_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_perm_0
+  (list : Slice Std.I32) (t : Slice Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_perm.len t
+  let z1 ← spec.djinn_ghost_perm.len list
+  spec.djinn_ghost_perm.Z.eq z z1
+
+/-- [sortprog::spec::djinn_leaf_perm_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_perm_1
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32) (y : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_perm.Z.of_i32 y
+  let z1 ← spec.djinn_ghost_perm.Z.of_i32 x
+  spec.djinn_ghost_perm.Z.eq z z1
+
+/-- [sortprog::spec::djinn_leaf_perm_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_perm_2
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32)
+  (q_0 : spec.djinn_ghost_perm.Z) (y : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_perm.Z.of_i32 y
+  let z1 ← spec.djinn_ghost_perm.Z.of_i32 x
+  spec.djinn_ghost_perm.Z.eq z z1
+
+/-- [sortprog::spec::djinn_leaf_perm_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_perm_3
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32)
+  (q_0 : spec.djinn_ghost_perm.Z) (q_1 : spec.djinn_ghost_perm.Z) :
+  Result Bool
+  := do
+  spec.djinn_ghost_perm.Z.eq q_0 q_1
+
+/-- [sortprog::spec::djinn_leaf_perm_4]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_perm_4
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32) (y : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_perm.Z.of_i32 y
+  let z1 ← spec.djinn_ghost_perm.Z.of_i32 x
+  spec.djinn_ghost_perm.Z.eq z z1
+
+/-- [sortprog::spec::djinn_leaf_perm_5]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_perm_5
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32)
+  (q_2 : spec.djinn_ghost_perm.Z) (y : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_perm.Z.of_i32 y
+  let z1 ← spec.djinn_ghost_perm.Z.of_i32 x
+  spec.djinn_ghost_perm.Z.eq z z1
+
+/-- [sortprog::spec::djinn_leaf_perm_6]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_perm_6
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32)
+  (q_2 : spec.djinn_ghost_perm.Z) (q_3 : spec.djinn_ghost_perm.Z) :
+  Result Bool
+  := do
+  spec.djinn_ghost_perm.Z.eq q_2 q_3
+
+/-- [sortprog::spec::djinn_leaf_permsuperset_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_permsuperset_0
+  (list : Slice Std.I32) (t : Slice Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_perm.len t
+  let z1 ← spec.djinn_ghost_perm.len list
+  spec.djinn_ghost_perm.Z.ge z z1
+
+/-- [sortprog::spec::djinn_leaf_permsuperset_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_permsuperset_1
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32) (y : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_perm.Z.of_i32 y
+  let z1 ← spec.djinn_ghost_perm.Z.of_i32 x
+  spec.djinn_ghost_perm.Z.eq z z1
+
+/-- [sortprog::spec::djinn_leaf_permsuperset_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_permsuperset_2
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32)
+  (q_0 : spec.djinn_ghost_perm.Z) (y : Std.I32) :
+  Result Bool
+  := do
+  let z ← spec.djinn_ghost_perm.Z.of_i32 y
+  let z1 ← spec.djinn_ghost_perm.Z.of_i32 x
+  spec.djinn_ghost_perm.Z.eq z z1
+
+/-- [sortprog::spec::djinn_leaf_permsuperset_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_permsuperset_3
+  (list : Slice Std.I32) (t : Slice Std.I32) (x : Std.I32)
+  (q_0 : spec.djinn_ghost_perm.Z) (q_1 : spec.djinn_ghost_perm.Z) :
+  Result Bool
+  := do
+  spec.djinn_ghost_perm.Z.eq q_0 q_1
+
+/-- [sortprog::spec::djinn_leaf_sort_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_sort_0
+  {R0 : Type _} (DjinnRel_perm_permInst : spec.DjinnRel_perm_perm R0)
+  (__d0 : R0) (v_old : Slice Std.I32) (v : Slice Std.I32) :
+  Result Bool
+  := do
+  let v1 ← DjinnRel_perm_permInst.call __d0 v_old
+  let s ← spec.djinn_ghost_perm.as_slice v1
+  spec.djinn_ghost_perm.seq_eq s v
+
+/-- [sortprog::spec::djinn_leaf_sort_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_sort_1
+  (v_old : Slice Std.I32) (v : Slice Std.I32) :
+  Result spec.djinn_ghost_perm.Z
+  := do
+  let z ← spec.djinn_ghost_perm.len v
+  let z1 ← spec.djinn_ghost_perm.Z.lit 1#i128
+  spec.djinn_ghost_perm.Z.sub z z1
+
+/-- [sortprog::spec::djinn_leaf_sort_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_sort_2
+  (v_old : Slice Std.I32) (v : Slice Std.I32) (i : spec.djinn_ghost_perm.Z) :
+  Result Bool
+  := do
+  let i1 ← spec.djinn_ghost_perm.at v i
+  let z ← spec.djinn_ghost_perm.Z.of_i32 i1
+  let z1 ← spec.djinn_ghost_perm.Z.lit 1#i128
+  let z2 ← spec.djinn_ghost_perm.Z.add i z1
+  let i2 ← spec.djinn_ghost_perm.at v z2
+  let z3 ← spec.djinn_ghost_perm.Z.of_i32 i2
+  spec.djinn_ghost_perm.Z.le z z3
+
+/-- [sortprog::spec::djinn_leaf_max_0]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_max_0 (list : Slice Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_perm.len list
+  let z1 ← spec.djinn_ghost_perm.Z.lit 1#i128
+  spec.djinn_ghost_perm.Z.ge z z1
+
+/-- [sortprog::spec::djinn_leaf_max_1]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_max_1
+  (list : Slice Std.I32) (r : Std.I32) : Result Bool := do
+  spec.djinn_ghost_perm.contains list r
+
+/-- [sortprog::spec::djinn_leaf_max_2]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_max_2
+  (list : Slice Std.I32) (r : Std.I32) (x : Std.I32) : Result Bool := do
+  let z ← spec.djinn_ghost_perm.Z.of_i32 x
+  let z1 ← spec.djinn_ghost_perm.Z.of_i32 r
+  spec.djinn_ghost_perm.Z.le z z1
+
+/-- [sortprog::spec::djinn_leaf_max_3]:
+    Source: 'src/spec.rs'
+    Visibility: public -/
+def spec.djinn_leaf_max_3
+  (list : Slice Std.I32) (r : Std.I32) : Result Bool := do
+  spec.djinn_ghost_perm.contains list r
 
 end SortProg

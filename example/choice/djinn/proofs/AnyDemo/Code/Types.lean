@@ -2,6 +2,7 @@
 -- [choice]: type definitions
 module
 public import Aeneas
+public import AnyDemo.Code.TypesExternal
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 set_option linter.dupNamespace false
@@ -10,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -18,5 +20,17 @@ set_option maxHeartbeats 1000000
 set_option maxRecDepth 2048
 
 namespace AnyDemo
+
+/-- Trait declaration: [choice::spec::DjinnRel_checked_div_checked_div]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_checked_div_checked_div (Self : Type _) where
+  call : Self → Std.U32 → Std.U32 → Result (core.result.Result Std.U32 String)
+
+/-- Trait declaration: [choice::spec::DjinnRel_pick_pick]
+    Source: 'src/spec.rs'
+    Visibility: public -/
+structure spec.DjinnRel_pick_pick (Self : Type _) where
+  call : Self → Std.I32 → Std.I32 → Result Std.I32
 
 end AnyDemo

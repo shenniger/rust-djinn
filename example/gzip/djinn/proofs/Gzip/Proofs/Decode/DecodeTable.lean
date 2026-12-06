@@ -5,7 +5,7 @@ import Gzip.Proofs.Decode.BaseImpl
 import Gzip.Vocab
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.BaseImpl Gzip.Proofs.Decode.PeekFacts Gzip.Proofs.Decode.TablesImpl Gzip.Proofs.Decode.RevFacts
 open Djinn.Vocab
 

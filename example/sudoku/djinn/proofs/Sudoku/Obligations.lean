@@ -6,13 +6,15 @@
     helpers, but cannot weaken it: if the type does not match, this file fails
     to elaborate. `Audit.lean` then checks every theorem here, outside the
     reach of `Proofs`: its statement against `Statements.lean`, its proof in
-    the kernel, its axioms against {propext, Classical.choice, Quot.sound}. -/
+    the kernel, its axioms against {propext, Classical.choice, Quot.sound,
+    Djinn.Vocab.platform_64 (the 64-bit target)}. -/
 import Sudoku.Spec
 import Sudoku.Code.Funs
 import Sudoku.Proofs
 
-open Aeneas Std
+open Aeneas Std Result
 open Sudoku.Spec
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 
@@ -25,10 +27,7 @@ namespace Sudoku.Obligations
 theorem sameunit.wf :
     ∀ (i : ℤ) (j : ℤ) (b : Bool),
       sameunit_spec i j b →
-      ((9 ≠ 0) ∧ (9 ≠ 0)) ∧
-      (¬((i / 9) = (j / 9)) → (9 ≠ 0) ∧ (9 ≠ 0)) ∧
-      (¬(((i / 9) = (j / 9) ∨ (i % 9) = (j % 9))) → (27 ≠ 0) ∧ (27 ≠ 0)) ∧
-      (¬(((i / 9) = (j / 9) ∨ (i % 9) = (j % 9))) → (i / 27) = (j / 27) → (9 ≠ 0) ∧ (3 ≠ 0) ∧ (9 ≠ 0) ∧ (3 ≠ 0)) :=
+      ∃ r_, (Sudoku.spec.djinn_leaf_sameunit_1 i j b) = ok r_ :=
   Sudoku.Proofs.sameunit.wf
 
 /-! ### completion  (rel) -/
@@ -36,14 +35,13 @@ theorem sameunit.wf :
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem completion.wf :
-    ∀ (g : List U8) (c : List U8),
+    ∀ (g : Aeneas.Std.Slice U8) (c : alloc.vec.Vec U8),
       completion_spec g c →
-      (∀ i : ℤ, 0 ≤ i → i < 81 → (0 ≤ i ∧ i < (c.length : ℤ))) ∧
-      (∀ i : ℤ, 0 ≤ i → i < 81 → 1 ≤ ((c[i.toNat]!).val : ℤ) → (0 ≤ i ∧ i < (c.length : ℤ))) ∧
-      (∀ i : ℤ, 0 ≤ i → i < 81 → (0 ≤ i ∧ i < (g.length : ℤ))) ∧
-      (∀ i : ℤ, 0 ≤ i → i < 81 → ((g[i.toNat]!).val : ℤ) ≠ 0 → (0 ≤ i ∧ i < (c.length : ℤ)) ∧ (0 ≤ i ∧ i < (g.length : ℤ))) ∧
-      (∀ i : ℤ, 0 ≤ i → i < 81 → ∀ j : ℤ, 0 ≤ j → j < 81 → i ≠ j → (sameunit_pre i j)) ∧
-      (∀ i : ℤ, 0 ≤ i → i < 81 → ∀ j : ℤ, 0 ≤ j → j < 81 → (i ≠ j ∧ sameunit_spec i j true) → (0 ≤ i ∧ i < (c.length : ℤ)) ∧ (0 ≤ j ∧ j < (c.length : ℤ))) :=
+      ((Sudoku.spec.djinn_leaf_completion_1 g (alloc.vec.Vec.deref c)) = ok true → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ∃ r_, (Sudoku.spec.djinn_leaf_completion_2 g (alloc.vec.Vec.deref c) i) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_completion_1 g (alloc.vec.Vec.deref c)) = ok true → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → (Sudoku.spec.djinn_leaf_completion_2 g (alloc.vec.Vec.deref c) i) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_completion_3 g (alloc.vec.Vec.deref c) i) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_completion_1 g (alloc.vec.Vec.deref c)) = ok true → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → (Sudoku.spec.djinn_leaf_completion_2 g (alloc.vec.Vec.deref c) i) = ok true → ∀ b_0 : Bool, (Sudoku.spec.djinn_leaf_completion_3 g (alloc.vec.Vec.deref c) i) = ok b_0 → b_0 = true → ∃ r_, (Sudoku.spec.djinn_leaf_completion_4 g (alloc.vec.Vec.deref c) i) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_completion_1 g (alloc.vec.Vec.deref c)) = ok true → (∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ((Sudoku.spec.djinn_leaf_completion_2 g (alloc.vec.Vec.deref c) i) = ok true ∧ (∃ (b_0 : Bool), (Sudoku.spec.djinn_leaf_completion_3 g (alloc.vec.Vec.deref c) i) = ok b_0 ∧ (b_0 = true → (Sudoku.spec.djinn_leaf_completion_4 g (alloc.vec.Vec.deref c) i) = ok true)))) → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ∀ j : ℤ, (0 : ℤ) ≤ j → j < (81 : ℤ) → ∀ sel_sameunit : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => sameunit_spec a_.1 a_.2 v_) sel_sameunit → ∃ r_, (Sudoku.spec.djinn_leaf_completion_5 ⟨fun _ a0 a1 => sel_sameunit (a0, a1)⟩ () g (alloc.vec.Vec.deref c) i j) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_completion_1 g (alloc.vec.Vec.deref c)) = ok true → (∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ((Sudoku.spec.djinn_leaf_completion_2 g (alloc.vec.Vec.deref c) i) = ok true ∧ (∃ (b_0 : Bool), (Sudoku.spec.djinn_leaf_completion_3 g (alloc.vec.Vec.deref c) i) = ok b_0 ∧ (b_0 = true → (Sudoku.spec.djinn_leaf_completion_4 g (alloc.vec.Vec.deref c) i) = ok true)))) → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ∀ j : ℤ, (0 : ℤ) ≤ j → j < (81 : ℤ) → ∀ sel_sameunit : ℤ × ℤ → Result Bool, Djinn.Vocab.Selects (fun a_ v_ => sameunit_spec a_.1 a_.2 v_) sel_sameunit → ∀ b_1 : Bool, (Sudoku.spec.djinn_leaf_completion_5 ⟨fun _ a0 a1 => sel_sameunit (a0, a1)⟩ () g (alloc.vec.Vec.deref c) i j) = ok b_1 → b_1 = true → ∃ r_, (Sudoku.spec.djinn_leaf_completion_6 g (alloc.vec.Vec.deref c) i j) = ok r_) :=
   Sudoku.Proofs.completion.wf
 
 /-! ### prefixthen  (rel) -/
@@ -51,11 +49,11 @@ theorem completion.wf :
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem prefixthen.wf :
-    ∀ (g : List U8) (c : List U8) (i : ℤ) (d : ℤ) (h : List U8),
+    ∀ (g : Aeneas.Std.Slice U8) (c : Aeneas.Std.Slice U8) (i : ℤ) (d : ℤ) (h : alloc.vec.Vec U8),
       prefixthen_spec g c i d h →
-      (∀ j : ℤ, 0 ≤ j → j < i → (0 ≤ j ∧ j < (h.length : ℤ)) ∧ (0 ≤ j ∧ j < (c.length : ℤ))) ∧
-      ((0 ≤ i ∧ i < (h.length : ℤ))) ∧
-      (∀ j : ℤ, (i + 1) ≤ j → j < 81 → (0 ≤ j ∧ j < (h.length : ℤ)) ∧ (0 ≤ j ∧ j < (g.length : ℤ))) :=
+      ((Sudoku.spec.djinn_leaf_prefixthen_1 g c i d (alloc.vec.Vec.deref h)) = ok true → ∀ j : ℤ, (0 : ℤ) ≤ j → j < i → ∃ r_, (Sudoku.spec.djinn_leaf_prefixthen_2 g c i d (alloc.vec.Vec.deref h) j) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_prefixthen_1 g c i d (alloc.vec.Vec.deref h)) = ok true → (∀ j : ℤ, (0 : ℤ) ≤ j → j < i → (Sudoku.spec.djinn_leaf_prefixthen_2 g c i d (alloc.vec.Vec.deref h) j) = ok true) → ∃ r_, (Sudoku.spec.djinn_leaf_prefixthen_3 g c i d (alloc.vec.Vec.deref h)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_prefixthen_1 g c i d (alloc.vec.Vec.deref h)) = ok true → (∀ j : ℤ, (0 : ℤ) ≤ j → j < i → (Sudoku.spec.djinn_leaf_prefixthen_2 g c i d (alloc.vec.Vec.deref h) j) = ok true) → (Sudoku.spec.djinn_leaf_prefixthen_3 g c i d (alloc.vec.Vec.deref h)) = ok true → ∀ v_0 : ℤ, (Sudoku.spec.djinn_leaf_prefixthen_4 g c i d (alloc.vec.Vec.deref h)) = ok v_0 → ∀ j : ℤ, v_0 ≤ j → j < (81 : ℤ) → ∃ r_, (Sudoku.spec.djinn_leaf_prefixthen_5 g c i d (alloc.vec.Vec.deref h) j) = ok r_) :=
   Sudoku.Proofs.prefixthen.wf
 
 /-! ### solve  (func) -/
@@ -64,46 +62,47 @@ theorem prefixthen.wf :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem solve.unambiguous :
-    ∀ (g : List U8) («o₁» : Option (List U8)) («o₂» : Option (List U8)),
+    ∀ (g : Aeneas.Std.Slice U8) («o₁» : Option (alloc.vec.Vec U8)) («o₂» : Option (alloc.vec.Vec U8)),
       solve_spec g «o₁» → solve_spec g «o₂» → o₁ = o₂ :=
   Sudoku.Proofs.solve.unambiguous
 
 /-- GUARANTEE: `ensures` clause 0 follows from the relation itself. -/
 theorem solve.ens_0 :
-    ∀ (g : List U8) (a : Option (List U8)),
-      solve_spec g a → (a.isSome = true ↔ (completion_pre g ∧ ∃ (o0 : List U8), completion_spec g o0)) :=
+    ∀ (g : Aeneas.Std.Slice U8) (a : Option (alloc.vec.Vec U8)),
+      solve_spec g a → (∃ (q_6 : Bool), ok (decide (∃ v_, completion_spec g v_)) = ok q_6 ∧ (Sudoku.spec.djinn_leaf_solve_9 g a q_6) = ok true) :=
   Sudoku.Proofs.solve.ens_0
 
 /-- GUARANTEE: `ensures` clause 1 follows from the relation itself. -/
 theorem solve.ens_1 :
-    ∀ (g : List U8) (a : Option (List U8)),
-      solve_spec g a → (a.isSome = true → completion_spec g a.get!) :=
+    ∀ (g : Aeneas.Std.Slice U8) (a : Option (alloc.vec.Vec U8)),
+      solve_spec g a → (∃ (sel_completion : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => completion_spec a_ v_) sel_completion ∧ (Sudoku.spec.djinn_leaf_solve_10 ⟨fun _ a0 => sel_completion (a0)⟩ () g a) = ok true) :=
   Sudoku.Proofs.solve.ens_1
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem solve.wf :
-    ∀ (g : List U8) (a : Option (List U8)),
+    ∀ (g : Aeneas.Std.Slice U8) (a : Option (alloc.vec.Vec U8)),
       solve_spec g a →
-      ((completion_pre g ∧ ∃ (o0 : List U8), completion_spec g o0) → (a.isSome = true) ∧ (completion_pre g)) ∧
-      ((completion_pre g ∧ ∃ (o0 : List U8), completion_spec g o0) → ∀ i : ℤ, 0 ≤ i → i < 81 → (0 ≤ i ∧ i < (g.length : ℤ))) ∧
-      ((completion_pre g ∧ ∃ (o0 : List U8), completion_spec g o0) → ∀ i : ℤ, 0 ≤ i → i < 81 → ((g[i.toNat]!).val : ℤ) = 0 → (a.isSome = true) ∧ (0 ≤ i ∧ i < (a.get!.length : ℤ))) ∧
-      ((completion_pre g ∧ ∃ (o0 : List U8), completion_spec g o0) → ∀ i : ℤ, 0 ≤ i → i < 81 → ((g[i.toNat]!).val : ℤ) = 0 → ∀ d : ℤ, 1 ≤ d → d < ((a.get![i.toNat]!).val : ℤ) → (a.isSome = true) ∧ (prefixthen_pre g a.get! i d)) ∧
-      (a.isSome = true → (a.isSome = true) ∧ (completion_pre g)) :=
+      (∀ q_0 : Bool, ok (decide (∃ v_, completion_spec g v_)) = ok q_0 → ∀ b_1 : Bool, (Sudoku.spec.djinn_leaf_solve_1 g a q_0) = ok b_1 → b_1 = true → (Sudoku.spec.djinn_leaf_solve_2 g a q_0) = ok true → ∀ sel_completion : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun a_ v_ => completion_spec a_ v_) sel_completion → ∃ r_, (Sudoku.spec.djinn_leaf_solve_3 ⟨fun _ a0 => sel_completion (a0)⟩ () g a q_0) = ok r_) ∧
+      (∀ q_0 : Bool, ok (decide (∃ v_, completion_spec g v_)) = ok q_0 → ∀ b_1 : Bool, (Sudoku.spec.djinn_leaf_solve_1 g a q_0) = ok b_1 → b_1 = true → (Sudoku.spec.djinn_leaf_solve_2 g a q_0) = ok true → (∃ (sel_completion : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => completion_spec a_ v_) sel_completion ∧ (Sudoku.spec.djinn_leaf_solve_3 ⟨fun _ a0 => sel_completion (a0)⟩ () g a q_0) = ok true) → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ∃ r_, (Sudoku.spec.djinn_leaf_solve_4 g a q_0 i) = ok r_) ∧
+      (∀ q_0 : Bool, ok (decide (∃ v_, completion_spec g v_)) = ok q_0 → ∀ b_1 : Bool, (Sudoku.spec.djinn_leaf_solve_1 g a q_0) = ok b_1 → b_1 = true → (Sudoku.spec.djinn_leaf_solve_2 g a q_0) = ok true → (∃ (sel_completion : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => completion_spec a_ v_) sel_completion ∧ (Sudoku.spec.djinn_leaf_solve_3 ⟨fun _ a0 => sel_completion (a0)⟩ () g a q_0) = ok true) → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ∀ b_2 : Bool, (Sudoku.spec.djinn_leaf_solve_4 g a q_0 i) = ok b_2 → b_2 = true → ∃ r_, (Sudoku.spec.djinn_leaf_solve_5 g a q_0 i) = ok r_) ∧
+      (∀ q_0 : Bool, ok (decide (∃ v_, completion_spec g v_)) = ok q_0 → ∀ b_1 : Bool, (Sudoku.spec.djinn_leaf_solve_1 g a q_0) = ok b_1 → b_1 = true → (Sudoku.spec.djinn_leaf_solve_2 g a q_0) = ok true → (∃ (sel_completion : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8)), Djinn.Vocab.Selects (fun a_ v_ => completion_spec a_ v_) sel_completion ∧ (Sudoku.spec.djinn_leaf_solve_3 ⟨fun _ a0 => sel_completion (a0)⟩ () g a q_0) = ok true) → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ∀ b_2 : Bool, (Sudoku.spec.djinn_leaf_solve_4 g a q_0 i) = ok b_2 → b_2 = true → ∀ v_3 : ℤ, (Sudoku.spec.djinn_leaf_solve_5 g a q_0 i) = ok v_3 → ∀ d : ℤ, (1 : ℤ) ≤ d → d < v_3 → ∀ sel_prefixthen : (Aeneas.Std.Slice U8) × (Aeneas.Std.Slice U8) × ℤ × ℤ → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun a_ v_ => prefixthen_spec a_.1 a_.2.1 a_.2.2.1 a_.2.2.2 v_) sel_prefixthen → ∃ r_, (Sudoku.spec.djinn_leaf_solve_6 ⟨fun _ a0 a1 a2 a3 => sel_prefixthen (a0, a1, a2, a3)⟩ () g a q_0 i d) = ok r_) ∧
+      (∀ q_0 : Bool, ok (decide (∃ v_, completion_spec g v_)) = ok q_0 → ∀ b_1 : Bool, (Sudoku.spec.djinn_leaf_solve_1 g a q_0) = ok b_1 → b_1 = false → ∃ r_, (Sudoku.spec.djinn_leaf_solve_8 g a q_0) = ok r_) ∧
+      (∀ sel_completion : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun a_ v_ => completion_spec a_ v_) sel_completion → ∃ r_, (Sudoku.spec.djinn_leaf_solve_10 ⟨fun _ a0 => sel_completion (a0)⟩ () g a) = ok r_) :=
   Sudoku.Proofs.solve.wf
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem solve.impl_correct :
-    ∀ (g : Aeneas.Std.Slice U8), solve_pre g.val →
-      Sudoku.spec.solve g ⦃ a => solve_spec g.val a ⦄ :=
+    ∀ (g : Aeneas.Std.Slice U8), solve_pre g →
+      Sudoku.spec.solve g ⦃ a => solve_spec g a ⦄ :=
   Sudoku.Proofs.solve.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem solve.exists :
-    ∀ (g : Aeneas.Std.Slice U8), solve_pre g.val → ∃ a, solve_spec g.val a :=
+    ∀ (g : Aeneas.Std.Slice U8), solve_pre g → ∃ a, solve_spec g a :=
   by
   intro g h_pre_
   have h_impl_ := solve.impl_correct g h_pre_
@@ -124,7 +123,7 @@ theorem digitof.unambiguous :
 /-- GUARANTEE: `ensures` clause 0 follows from the relation itself. -/
 theorem digitof.ens_0 :
     ∀ (ch : U8) (d : U8),
-      digitof_spec ch d → (0 ≤ (d.val : ℤ) ∧ (d.val : ℤ) ≤ 9) :=
+      digitof_spec ch d → (Sudoku.spec.djinn_leaf_digitof_1 ch d) = ok true :=
   Sudoku.Proofs.digitof.ens_0
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
@@ -152,36 +151,36 @@ theorem digitof.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem parsepuzzle.unambiguous :
-    ∀ (s : List U8) («o₁» : List U8) («o₂» : List U8),
+    ∀ (s : Aeneas.Std.Slice U8) («o₁» : alloc.vec.Vec U8) («o₂» : alloc.vec.Vec U8),
       parsepuzzle_spec s «o₁» → parsepuzzle_spec s «o₂» → o₁ = o₂ :=
   Sudoku.Proofs.parsepuzzle.unambiguous
 
 /-- GUARANTEE: `ensures` clause 0 follows from the relation itself. -/
 theorem parsepuzzle.ens_0 :
-    ∀ (s : List U8) (g : List U8),
-      parsepuzzle_spec s g → (g.length : ℤ) = 81 :=
+    ∀ (s : Aeneas.Std.Slice U8) (g : alloc.vec.Vec U8),
+      parsepuzzle_spec s g → (Sudoku.spec.djinn_leaf_parsepuzzle_3 s (alloc.vec.Vec.deref g)) = ok true :=
   Sudoku.Proofs.parsepuzzle.ens_0
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem parsepuzzle.wf :
-    ∀ (s : List U8) (g : List U8),
+    ∀ (s : Aeneas.Std.Slice U8) (g : alloc.vec.Vec U8),
       parsepuzzle_spec s g →
-      ∀ i : ℤ, 0 ≤ i → i < 81 → (0 ≤ i ∧ i < (g.length : ℤ)) ∧ (0 ≤ i ∧ i < (s.length : ℤ)) :=
+      (Sudoku.spec.djinn_leaf_parsepuzzle_1 s (alloc.vec.Vec.deref g)) = ok true → ∀ i : ℤ, (0 : ℤ) ≤ i → i < (81 : ℤ) → ∀ sel_digitof : U8 → Result U8, Djinn.Vocab.Selects (fun a_ v_ => digitof_spec a_ v_) sel_digitof → ∃ r_, (Sudoku.spec.djinn_leaf_parsepuzzle_2 ⟨fun _ a0 => sel_digitof (a0)⟩ () s (alloc.vec.Vec.deref g) i) = ok r_ :=
   Sudoku.Proofs.parsepuzzle.wf
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem parsepuzzle.impl_correct :
-    ∀ (s : Aeneas.Std.Slice U8), parsepuzzle_pre s.val →
-      Sudoku.spec.parsepuzzle s ⦃ g => parsepuzzle_spec s.val g.val ⦄ :=
+    ∀ (s : Aeneas.Std.Slice U8), parsepuzzle_pre s →
+      Sudoku.spec.parsepuzzle s ⦃ g => parsepuzzle_spec s g ⦄ :=
   Sudoku.Proofs.parsepuzzle.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem parsepuzzle.exists :
-    ∀ (s : Aeneas.Std.Slice U8), parsepuzzle_pre s.val → ∃ g, parsepuzzle_spec s.val g :=
+    ∀ (s : Aeneas.Std.Slice U8), parsepuzzle_pre s → ∃ g, parsepuzzle_spec s g :=
   by
   intro s h_pre_
   have h_impl_ := parsepuzzle.impl_correct s h_pre_
@@ -224,37 +223,37 @@ theorem digitchar.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem showgrid.unambiguous :
-    ∀ (c : List U8) («o₁» : List U8) («o₂» : List U8),
+    ∀ (c : Aeneas.Std.Slice U8) («o₁» : alloc.vec.Vec U8) («o₂» : alloc.vec.Vec U8),
       showgrid_spec c «o₁» → showgrid_spec c «o₂» → o₁ = o₂ :=
   Sudoku.Proofs.showgrid.unambiguous
 
 /-- GUARANTEE: `ensures` clause 0 follows from the relation itself. -/
 theorem showgrid.ens_0 :
-    ∀ (c : List U8) (s : List U8),
-      showgrid_spec c s → (s.length : ℤ) = ((c.length : ℤ) + 1) :=
+    ∀ (c : Aeneas.Std.Slice U8) (s : alloc.vec.Vec U8),
+      showgrid_spec c s → (Sudoku.spec.djinn_leaf_showgrid_5 c (alloc.vec.Vec.deref s)) = ok true :=
   Sudoku.Proofs.showgrid.ens_0
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem showgrid.wf :
-    ∀ (c : List U8) (s : List U8),
+    ∀ (c : Aeneas.Std.Slice U8) (s : alloc.vec.Vec U8),
       showgrid_spec c s →
-      (∀ i : ℤ, 0 ≤ i → i < (c.length : ℤ) → (0 ≤ i ∧ i < (s.length : ℤ)) ∧ (0 ≤ i ∧ i < (c.length : ℤ))) ∧
-      ((0 ≤ (c.length : ℤ) ∧ (c.length : ℤ) < (s.length : ℤ))) :=
+      ((Sudoku.spec.djinn_leaf_showgrid_1 c (alloc.vec.Vec.deref s)) = ok true → ∀ v_0 : ℤ, (Sudoku.spec.djinn_leaf_showgrid_2 c (alloc.vec.Vec.deref s)) = ok v_0 → ∀ i : ℤ, (0 : ℤ) ≤ i → i < v_0 → ∀ sel_digitchar : U8 → Result U8, Djinn.Vocab.Selects (fun a_ v_ => digitchar_spec a_ v_) sel_digitchar → ∃ r_, (Sudoku.spec.djinn_leaf_showgrid_3 ⟨fun _ a0 => sel_digitchar (a0)⟩ () c (alloc.vec.Vec.deref s) i) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_showgrid_1 c (alloc.vec.Vec.deref s)) = ok true → (∃ (v_0 : ℤ), (Sudoku.spec.djinn_leaf_showgrid_2 c (alloc.vec.Vec.deref s)) = ok v_0 ∧ (∀ i : ℤ, (0 : ℤ) ≤ i → i < v_0 → (∃ (sel_digitchar : U8 → Result U8), Djinn.Vocab.Selects (fun a_ v_ => digitchar_spec a_ v_) sel_digitchar ∧ (Sudoku.spec.djinn_leaf_showgrid_3 ⟨fun _ a0 => sel_digitchar (a0)⟩ () c (alloc.vec.Vec.deref s) i) = ok true))) → ∃ r_, (Sudoku.spec.djinn_leaf_showgrid_4 c (alloc.vec.Vec.deref s)) = ok r_) :=
   Sudoku.Proofs.showgrid.wf
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem showgrid.impl_correct :
-    ∀ (c : Aeneas.Std.Slice U8), showgrid_pre c.val →
-      Sudoku.spec.showgrid c ⦃ s => showgrid_spec c.val s.val ⦄ :=
+    ∀ (c : Aeneas.Std.Slice U8), showgrid_pre c →
+      Sudoku.spec.showgrid c ⦃ s => showgrid_spec c s ⦄ :=
   Sudoku.Proofs.showgrid.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem showgrid.exists :
-    ∀ (c : Aeneas.Std.Slice U8), showgrid_pre c.val → ∃ s, showgrid_spec c.val s :=
+    ∀ (c : Aeneas.Std.Slice U8), showgrid_pre c → ∃ s, showgrid_spec c s :=
   by
   intro c h_pre_
   have h_impl_ := showgrid.impl_correct c h_pre_
@@ -267,20 +266,20 @@ theorem showgrid.exists :
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem nosolutiontext.wf :
-    ∀  (s : List U8),
+    ∀  (s : alloc.vec.Vec U8),
       nosolutiontext_spec  s →
-      ((0 < (s.length : ℤ))) ∧
-      ((1 < (s.length : ℤ))) ∧
-      ((2 < (s.length : ℤ))) ∧
-      ((3 < (s.length : ℤ))) ∧
-      ((4 < (s.length : ℤ))) ∧
-      ((5 < (s.length : ℤ))) ∧
-      ((6 < (s.length : ℤ))) ∧
-      ((7 < (s.length : ℤ))) ∧
-      ((8 < (s.length : ℤ))) ∧
-      ((9 < (s.length : ℤ))) ∧
-      ((10 < (s.length : ℤ))) ∧
-      ((11 < (s.length : ℤ))) :=
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_5 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_5 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_6 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_5 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_6 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_7 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_5 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_6 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_7 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_8 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_5 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_6 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_7 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_8 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_9 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_5 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_6 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_7 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_8 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_9 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_10 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_5 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_6 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_7 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_8 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_9 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_10 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_11 (alloc.vec.Vec.deref s)) = ok r_) ∧
+      ((Sudoku.spec.djinn_leaf_nosolutiontext_0 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_1 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_2 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_3 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_4 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_5 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_6 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_7 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_8 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_9 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_10 (alloc.vec.Vec.deref s)) = ok true → (Sudoku.spec.djinn_leaf_nosolutiontext_11 (alloc.vec.Vec.deref s)) = ok true → ∃ r_, (Sudoku.spec.djinn_leaf_nosolutiontext_12 (alloc.vec.Vec.deref s)) = ok r_) :=
   Sudoku.Proofs.nosolutiontext.wf
 
 /-- GUARANTEE: realizability — for every input satisfying the preconditions,
@@ -295,17 +294,18 @@ theorem nosolutiontext.exists :
     equal — the declaration denotes a (partial) function. Ambiguity inherited
     from mentioned rels must be resolved here. -/
 theorem showanswer.unambiguous :
-    ∀ (a : Option (List U8)) («o₁» : List U8) («o₂» : List U8),
+    ∀ (a : Option (alloc.vec.Vec U8)) («o₁» : alloc.vec.Vec U8) («o₂» : alloc.vec.Vec U8),
       showanswer_spec a «o₁» → showanswer_spec a «o₂» → o₁ = o₂ :=
   Sudoku.Proofs.showanswer.unambiguous
 
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem showanswer.wf :
-    ∀ (a : Option (List U8)) (s : List U8),
+    ∀ (a : Option (alloc.vec.Vec U8)) (s : alloc.vec.Vec U8),
       showanswer_spec a s →
-      (a.isSome = true → (a.isSome = true)) ∧
-      (a.isSome = true → (a.isSome = true) ∧ (showgrid_pre a.get!)) :=
+      (∃ r_, (Sudoku.spec.djinn_leaf_showanswer_0 a) = ok r_) ∧
+      (∀ b_0 : Bool, (Sudoku.spec.djinn_leaf_showanswer_1 a (alloc.vec.Vec.deref s)) = ok b_0 → b_0 = true → ∀ sel_showgrid : (Aeneas.Std.Slice U8) → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun a_ v_ => showgrid_spec a_ v_) sel_showgrid → ∃ r_, (Sudoku.spec.djinn_leaf_showanswer_2 ⟨fun _ a0 => sel_showgrid (a0)⟩ () a (alloc.vec.Vec.deref s)) = ok r_) ∧
+      (∀ b_0 : Bool, (Sudoku.spec.djinn_leaf_showanswer_1 a (alloc.vec.Vec.deref s)) = ok b_0 → b_0 = false → ∀ sel_nosolutiontext : Unit → Result (alloc.vec.Vec U8), Djinn.Vocab.Selects (fun (_ : Unit) v_ => nosolutiontext_spec  v_) sel_nosolutiontext → ∃ r_, (Sudoku.spec.djinn_leaf_showanswer_3 ⟨fun _ => sel_nosolutiontext ()⟩ () a (alloc.vec.Vec.deref s)) = ok r_) :=
   Sudoku.Proofs.showanswer.wf
 
 /-- GUARANTEE: the implementation meets the relation, TERMINATES and NEVER
@@ -313,7 +313,7 @@ theorem showanswer.wf :
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem showanswer.impl_correct :
     ∀ (a : Option (alloc.vec.Vec U8)), showanswer_pre a →
-      Sudoku.spec.showanswer a ⦃ s => showanswer_spec a s.val ⦄ :=
+      Sudoku.spec.showanswer a ⦃ s => showanswer_spec a s ⦄ :=
   Sudoku.Proofs.showanswer.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`

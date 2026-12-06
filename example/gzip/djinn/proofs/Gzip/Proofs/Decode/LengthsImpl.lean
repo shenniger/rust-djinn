@@ -2,7 +2,7 @@ import Gzip.Proofs.Decode.LengthsFacts
 import Gzip.Proofs.Decode.RepeatImpl
 
 open Aeneas Std Result
-open Gzip.Spec Gzip.solution
+open Gzip.Old Gzip.solution
 open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.RunImpl Gzip.Proofs.Decode.RepeatImpl Gzip.Proofs.Decode.LengthsFacts
 open Gzip.Proofs.Decode.CodewordTable Gzip.Proofs.Decode.DecodeTable
 

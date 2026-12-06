@@ -15,6 +15,7 @@ set_option linter.style.longLine false
 set_option maxHeartbeats 1000000
 
 open StrMap
+open scoped Classical
 
 def core.borrow.Borrow.Blanket.borrow {T : Type} : T → Result T := fun x => ok x
 
@@ -53,4 +54,31 @@ def std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher.build_has
 
 def alloc.string.String.len (s : String) : Result Std.Usize :=
   if h : s.utf8ByteSize ≤ Usize.max then ok (Usize.ofNatCore s.utf8ByteSize (by scalar_tac)) else fail .panic
+
+/-- ghost `Z::eq` -/
+@[djinn_leaves] noncomputable def spec.djinn_ghost_byte_len.Z.eq : spec.djinn_ghost_byte_len.Z → spec.djinn_ghost_byte_len.Z → Result Bool :=
+  fun a b => ok (decide (a = b))
+
+/-- ghost `str_len` -/
+@[djinn_leaves] noncomputable def spec.djinn_ghost_byte_len.str_len : String → Result spec.djinn_ghost_byte_len.Z :=
+  fun s => ok ((Djinn.Vocab.bytes s).length : Int)
+
+/-- ghost `Z::of_usize` -/
+@[djinn_leaves] noncomputable def spec.djinn_ghost_byte_len.Z.of_usize : Std.Usize → Result spec.djinn_ghost_byte_len.Z :=
+  fun x => ok x.val
+
+/-- ghost `map_contains_key` -/
+@[djinn_leaves] noncomputable def spec.djinn_ghost_byte_len.map_contains_key {K : Type _} {V : Type _} {S : Type _} :
+  std.collections.hash.map.HashMap K V S alloc.alloc.Global → K → Result Bool :=
+  fun m k => ok (Djinn.Vocab.mapGet m.entries k).isSome
+
+/-- ghost `eq` -/
+@[djinn_leaves] noncomputable def spec.djinn_ghost_byte_len.eq {T : Type _} : T → T → Result Bool :=
+  fun a b => ok (decide (a = b))
+
+/-- ghost `map_get` -/
+@[djinn_leaves] noncomputable def spec.djinn_ghost_byte_len.map_get {K : Type _} {V : Type _} {S : Type _} :
+  std.collections.hash.map.HashMap K V S alloc.alloc.Global → K → Result
+    (Option V) :=
+  fun m k => ok (Djinn.Vocab.mapGet m.entries k)
 

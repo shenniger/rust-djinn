@@ -6,16 +6,17 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-12-06 00:03:56 UTC"
-unix_time = 1796515436
-duration_secs = 178
+time = "2026-12-06 16:56:59 UTC"
+unix_time = 1796576219
+duration_secs = 14
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:6312b05a58195828:6
+fnv1a64v2:37ff8bf105388f0c:7
 476930879aad69ab djinn/proofs/CheckedCall.lean
-460ed4228ee780b4 djinn/proofs/CheckedCall/Proofs.lean
+fbccd43191ec054e djinn/proofs/CheckedCall/Conjecture.lean
+96eea3af294fd406 djinn/proofs/CheckedCall/Proofs.lean
 6c92b7f3827d1f08 djinn/proofs/lake-manifest.json
 4efca2d3c27fd2dd djinn/proofs/lakefile.lean
 9e815189fac6df14 djinn/proofs/lean-toolchain

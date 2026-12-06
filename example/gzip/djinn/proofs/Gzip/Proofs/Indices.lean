@@ -1,8 +1,8 @@
 import Gzip.Proofs.Costs
-import Gzip.Spec
+import Gzip.Proofs.OldSpec
 
 open Aeneas Std Result
-open Gzip.solution Gzip.Spec
+open Gzip.solution Gzip.Old
 
 namespace Gzip.Proofs.Indices
 

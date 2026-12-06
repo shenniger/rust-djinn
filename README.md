@@ -47,6 +47,7 @@ annotations and proofs on the Rust itself.
 - **Checked calls at the glue boundary:** [docs/CHECKED_CALLS.md](docs/CHECKED_CALLS.md)
 - **The kernel audit:** [docs/KERNEL_AUDIT.md](docs/KERNEL_AUDIT.md)
 - **Macros that produce specification (new):** [docs/MACROS.md](docs/MACROS.md)
+- **Leaves, and what is trusted:** [docs/LEAVES.md](docs/LEAVES.md)
 
 _Note: This is research code and far from production-ready. Use at your own peril._
 
@@ -144,9 +145,10 @@ somehow and the result is the fastest possible program.
 ## How it works
 
 ```
-spec.rs ──djinn!──▶ Spec.lean, Obligations.lean       (trusted: generated from the spec)
-    │                        ▲
-    ▼                        │ Lean checks
+spec.rs ──djinn!──▶ leaves: one Rust fn per constraint   ──Charon, Aeneas──▶ Code/Funs.lean
+    │                                                                            │
+    │               Spec.lean = the structure around the leaves (trusted, small) ◀┘
+    ▼                        ▲
 cargo djinn implement ──▶ solution/mod.rs + Proofs.lean   (untrusted: written by the agent)
     │
     ▼
@@ -154,10 +156,14 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
 ```
 
 1. The `djinn!` macro parses the specification, checks it, and expands to
-   Rust signatures that the implementation must provide.
-2. `cargo djinn translate` lowers the specification to Lean (`Spec.lean`), runs
-   Charon and Aeneas on the implementation to obtain its Lean model, and
-   generates the obligations. With `--backend verus` it lowers the
+   Rust signatures that the implementation must provide, plus one Rust
+   function per constraint (a *leaf*) over a small ghost vocabulary
+   ([docs/LEAVES.md](docs/LEAVES.md)).
+2. `cargo djinn translate` runs Charon and Aeneas on the implementation and
+   on the leaves, and writes `Spec.lean`: the quantifiers and relation calls
+   around the leaves' Aeneas models, and the obligations. The meaning of an
+   expression is Rust's as Aeneas models it; `cargo djinn` decides only the
+   structure. With `--backend verus` it lowers the
    specification to Verus `spec fn`s instead and generates a verification
    crate in which the obligations are pinned contracts and Verus verifies the
    implementation directly ([docs/VERUS.md](docs/VERUS.md)).
@@ -183,7 +189,9 @@ with Rust.
 ```
 docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
 rust-djinn/        the tools (Cargo workspace)
-  syntax/            parser, checks, lowering to Lean and to Verus, emitters
+  syntax/            trusted/: parser, the leaf printer and ghost module, the structural
+                     lowering, the emitters; beside it the checks, the fingerprints and
+                     the Verus backend
   macros/            the `djinn! { … }` macro
   cargo-djinn/       translate | verify | implement | status | smoke-test | bench | optimize
   lsp/               rust-djinn-lsp

@@ -131,6 +131,16 @@ allowed, and everything it uses passed the kernel.
 | a theorem `bogusF : False` added past the kernel (`debug.skipKernelTC` + `addDecl`), used by `safe_div.ens_0` | the statements phase passes it (as the default route's does); FAIL in the replay |
 | `pick_twice.ens_0` stated as `lo.val ≤ out.val` instead of `out.val ≥ lo.val` (definitionally equal) | PASS (the default route passes it too) |
 
+### Reading the package's modules
+
+Both routes read the package's own modules as data (`readModuleDataParts`
+on the `.olean` and, for a `module`, its `.olean.private`). A `.olean.private`
+that is only the 96-byte olean header holds nothing (a module every
+definition of which is exposed, such as `Code/TypesExternal.lean` with the
+ghost `Z`); reading it beside a base part with constants crashes the reader
+in Lean 4.35, so the audit skips a header-only private part. Nothing is
+lost: such a part has no constants.
+
 ## 2. `wf` statements with shared guards
 
 ### The form
