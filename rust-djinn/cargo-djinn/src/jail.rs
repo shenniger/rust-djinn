@@ -28,9 +28,14 @@ pub fn proofs_in(cfg: &Config, jail: &Path) -> PathBuf {
     jail.join(cfg.proof_root_rel())
 }
 
+/// `copying SRC -> DST: err` (both paths: a full disk shows on the destination's filesystem, not the source's).
+fn copy_err(src: &Path, dst: &Path, e: std::io::Error) -> String {
+    format!("copying {} -> {}: {e}", src.display(), dst.display())
+}
+
 fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-    for e in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?.flatten() {
+    fs::create_dir_all(dst).map_err(|e| format!("copying {} -> {}: creating the destination: {e}", src.display(), dst.display()))?;
+    for e in fs::read_dir(src).map_err(|e| format!("copying {} -> {}: reading the source: {e}", src.display(), dst.display()))?.flatten() {
         let p = e.path();
         let name = e.file_name();
         if name == ".lake" || name == "target" || name == ".djinn" || name == ".verus-log" {
@@ -40,7 +45,7 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
         if p.is_dir() {
             copy_dir(&p, &d)?;
         } else {
-            fs::copy(&p, &d).map_err(|e| format!("{}: {e}", p.display()))?;
+            fs::copy(&p, &d).map_err(|e| copy_err(&p, &d, e))?;
         }
     }
     Ok(())
@@ -160,7 +165,7 @@ pub fn create(cfg: &Config, id: &str, bin: &Path) -> Result<PathBuf, String> {
     }
     // the guide and Aeneas's name table, at the jail's root
     if cfg.guide_path().exists() {
-        fs::copy(cfg.guide_path(), dir.join("GUIDE.md")).map_err(|e| e.to_string())?;
+        fs::copy(cfg.guide_path(), dir.join("GUIDE.md")).map_err(|e| copy_err(&cfg.guide_path(), &dir.join("GUIDE.md"), e))?;
     }
     if cfg.translation_path().exists() {
         let _ = fs::copy(cfg.translation_path(), dir.join("translation.json"));
@@ -327,7 +332,7 @@ pub fn sync_back(cfg: &Config, jail: &Path) -> Result<Vec<String>, String> {
         fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     if jmain.exists() {
-        fs::copy(&jmain, cfg.proof_main()).map_err(|e| e.to_string())?;
+        fs::copy(&jmain, cfg.proof_main()).map_err(|e| copy_err(&jmain, &cfg.proof_main(), e))?;
         notes.push(format!("synced {} from the jail", cfg.proof_main_rel()));
     }
     if jhelpers.is_dir() {
@@ -364,7 +369,7 @@ pub fn sync_forward(cfg: &Config, jail: &Path) -> Result<(), String> {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         set_readonly(dst, false);
-        fs::copy(src, dst).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))?;
+        fs::copy(src, dst).map(|_| ()).map_err(|e| copy_err(src, dst, e))?;
         set_readonly(dst, true);
         Ok(())
     };
