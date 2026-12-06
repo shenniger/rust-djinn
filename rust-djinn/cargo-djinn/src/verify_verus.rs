@@ -1227,6 +1227,8 @@ pub fn local_states(cfg: &Config, proofs_root: &Path, timeout_secs: u64) -> Opti
             break child.wait_with_output().ok()?;
         }
         if start.elapsed().as_secs() > timeout_secs {
+            // verus runs z3 as its children: they would outlive the probe (see status::kill_descendants)
+            crate::status::kill_descendants(child.id());
             let _ = child.kill();
             return None;
         }

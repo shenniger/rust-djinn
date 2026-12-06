@@ -114,11 +114,29 @@ pub fn job_state(job: &Job) -> JobState {
         return JobState::Finished(if c == "limit" || c == "interrupted" || c == "driver-died" { 0 } else { c.parse().unwrap_or(-1) });
     }
     let alive = Command::new("kill").args(["-0", &job.pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(false);
-    if alive {
+    if alive && pid_is_this_job(job.pid, &job.jail) {
         JobState::Running
     } else {
         JobState::Gone
     }
+}
+
+/// A live pid is the job's own only if its command line names the jail (the
+/// wrapper is `bash <jail>/run.sh`): a stale record of a dead job whose pid
+/// number was reused by an unrelated process is not "running". Without
+/// `/proc` the pid is trusted.
+fn pid_is_this_job(pid: u32, jail: &Path) -> bool {
+    let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else { return true };
+    if raw.is_empty() {
+        // an empty command line is a kernel thread or a zombie; a zombie is a dead process whose pid number a stale
+        // record may share (`kill -0` succeeds on zombies), so it is never a running job
+        let zombie = fs::read_to_string(format!("/proc/{pid}/status"))
+            .map(|st| st.lines().any(|l| l.starts_with("State:") && l.split_whitespace().nth(1).is_some_and(|c| c.starts_with('Z'))))
+            .unwrap_or(false);
+        return !zombie;
+    }
+    let cmd = String::from_utf8_lossy(&raw).replace('\0', " ");
+    cmd.contains(&jail.to_string_lossy().to_string()) || jail.file_name().map(|n| cmd.contains(&n.to_string_lossy().to_string())).unwrap_or(false)
 }
 
 /// What an agent run cost, from its JSON log.
@@ -470,6 +488,35 @@ impl ObState {
     }
 }
 
+/// SIGKILL every live descendant of `pid` (children first found through /proc, then their children), so that a
+/// timed-out probe does not leave its workers behind (lake's lean, verus's z3). Linux only; elsewhere a no-op.
+pub fn kill_descendants(pid: u32) {
+    let Ok(entries) = fs::read_dir("/proc") else { return };
+    let mut children: Vec<(u32, u32)> = Vec::new(); // (pid, ppid)
+    for e in entries.flatten() {
+        let Ok(p) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+        let Ok(stat) = fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
+        // "<pid> (<comm>) <state> <ppid> ...": comm may hold spaces and parentheses, so split after the last ')'
+        let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else { continue };
+        if let Some(pp) = rest.split_whitespace().nth(1).and_then(|x| x.parse::<u32>().ok()) {
+            children.push((p, pp));
+        }
+    }
+    let mut todo = vec![pid];
+    let mut victims = Vec::new();
+    while let Some(parent) = todo.pop() {
+        for &(p, pp) in &children {
+            if pp == parent && !victims.contains(&p) {
+                victims.push(p);
+                todo.push(p);
+            }
+        }
+    }
+    for p in victims {
+        let _ = Command::new("kill").args(["-9", &p.to_string()]).status();
+    }
+}
+
 /// Type-check a `Proofs.lean` and classify every theorem in it.
 /// Returns `None` if Lean could not be run.
 pub fn local_states(ns: &str, proofs: &Path, timeout_secs: u64) -> Option<std::collections::HashMap<String, ObState>> {
@@ -509,6 +556,9 @@ pub fn local_states(ns: &str, proofs: &Path, timeout_secs: u64) -> Option<std::c
             break child.wait_with_output().ok()?;
         }
         if start.elapsed().as_secs() > timeout_secs {
+            // `lake env lean` runs lean as its child: killing lake alone leaves lean running to completion with
+            // nobody to read it (and holding its memory). The descendants go first.
+            kill_descendants(child.id());
             let _ = child.kill();
             return None;
         }
