@@ -169,7 +169,9 @@ pub fn spec_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
             };
             let unfold: Vec<&String> = defined.iter().filter(|n| cx.unfoldable.contains(n)).collect();
             let unfold = if unfold.is_empty() { String::new() } else { format!(" (try simp only [{}] at *);", unfold.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ")) };
-            let lens = "List.length_take, List.length_drop, List.length_append, List.length_cons, List.length_nil, List.length_map, List.length_reverse, eq_self_iff_true, true_iff, iff_true, true_and, and_true";
+            // `exists_eq_*`: a call `f(x) == l` lifted to `∃ v, f_spec x v ∧ v = l`
+            // becomes `f_spec x l`, so that omega sees the lengths it relates
+            let lens = "List.length_take, List.length_drop, List.length_append, List.length_cons, List.length_nil, List.length_map, List.length_reverse, eq_self_iff_true, true_iff, iff_true, true_and, and_true, exists_eq_right, exists_eq_right', exists_eq_left, exists_eq_left', exists_eq, exists_prop";
             s.push_str(&format!(
                 // first without unfolding the callees' relations: the spelled-out
                 // precondition and the guards are usually enough, and a smaller
