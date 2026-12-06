@@ -905,19 +905,23 @@ impl<'a> Lw<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn body_into(&mut self, ss: &[Stmt], rn: Option<&str>, label: &syn::Lifetime, out: &mut Vec<TokenStream>, value: &mut Option<V>, pending: &mut Vec<(String, RType)>) -> R<()> {
+    /// `pending`: the `some` binders no equation has given yet, each with the index of the scope
+    /// its `some` opened (an equation inside a nested `some` defines it there: its `let` is
+    /// emitted in order into the one `out`, and the name must stay visible after the inner body).
+    fn body_into(&mut self, ss: &[Stmt], rn: Option<&str>, label: &syn::Lifetime, out: &mut Vec<TokenStream>, value: &mut Option<V>, pending: &mut Vec<(String, RType, usize)>) -> R<()> {
         let mentions = |s: &Stmt, n: &str| s.any_expr(&|e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v == n));
         let expr_mentions = |e: &Expr, n: &str| e.calls_var(n);
         for s in ss {
             if let StmtKind::Some { binders, body } = &s.kind {
                 let base = pending.len();
-                pending.extend(binders.iter().cloned());
                 self.scopes.push(HashMap::new());
+                let scope = self.scopes.len() - 1;
+                pending.extend(binders.iter().map(|(n, t)| (n.clone(), t.clone(), scope)));
                 let r = self.body_into(body, rn, label, out, value, pending);
                 self.scopes.pop();
                 r?;
                 if pending.len() > base {
-                    return Err(format!("`some {}` (an existential not given by an equation)", pending[base..].iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+                    return Err(format!("`some {}` (an existential not given by an equation)", pending[base..].iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
                 }
                 continue;
             }
@@ -925,12 +929,12 @@ impl<'a> Lw<'a> {
             if let StmtKind::Constraint(Expr { kind: ExprKind::Bin(BinOp::Eq, l, r), .. }) = &s.kind {
                 let def = |a: &Expr, b: &Expr| -> Option<usize> {
                     let ExprKind::Var(v) = &a.kind else { return None };
-                    let i = pending.iter().position(|(n, _)| n == v)?;
-                    (!pending.iter().any(|(n, _)| expr_mentions(b, n))).then_some(i)
+                    let i = pending.iter().position(|(n, _, _)| n == v)?;
+                    (!pending.iter().any(|(n, _, _)| expr_mentions(b, n))).then_some(i)
                 };
                 let found = def(l, r).map(|i| (i, r)).or_else(|| def(r, l).map(|i| (i, l)));
                 if let Some((i, e)) = found {
-                    let (n, ty) = pending.remove(i);
+                    let (n, ty, scope) = pending.remove(i);
                     let x = self.fresh(&n);
                     let v = match ty {
                         RType::Int { .. } | RType::MathInt => {
@@ -945,11 +949,11 @@ impl<'a> Lw<'a> {
                         }
                         t => return Err(format!("`some {n}: {}` (only integer and `bool` binders are computed)", crate::types::rust_type(&t))),
                     };
-                    self.scopes.last_mut().unwrap().insert(n, v);
+                    self.scopes[scope].insert(n, v);
                     continue;
                 }
             }
-            if let Some((n, _)) = pending.iter().find(|(n, _)| mentions(s, n)) {
+            if let Some((n, _, _)) = pending.iter().find(|(n, _, _)| mentions(s, n)) {
                 return Err(format!("`some {n}` is used before an equation gives it"));
             }
             match rn {
@@ -1383,6 +1387,19 @@ mod tests {
                 pub fn root(y: u64) -> r: u32 { r * r == y; }
             }";
         assert!(pre(src, "root").unwrap_err().contains("range"));
+    }
+
+    /// A binder of an outer `some` given by an equation inside an inner one stays in scope for
+    /// the rest of the outer body.
+    #[test]
+    fn a_some_binder_defined_in_a_nested_some_stays_in_scope() {
+        let src = "djinn! {
+                pub rel ok(n: int) { some k: int { some j: int { k == n + 1; j == k * 2; j > 0; } k < 10; } }
+                #[requires(ok(x))]
+                pub fn f(x: u8) -> r: u8 { r == x; }
+            }";
+        let s = pre(src, "f").unwrap();
+        assert!(s.contains("let __djinn_k") && s.contains("< 10i128"), "{s}");
     }
 
     #[test]

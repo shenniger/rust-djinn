@@ -498,6 +498,15 @@ fn same_tree(a: &Path, b: &Path) -> bool {
 
 /// Restore the last known-good state and re-run the verifier so the report
 /// and the generated code match it again.
+/// The idea a round was given goes back to the bank: the round never reached a verdict.
+fn rebank(log: &mut OptimizeLog, idea_id: Option<usize>) {
+    if let Some(i) = idea_id.and_then(|id| log.ideas.iter_mut().find(|i| i.id == id)) {
+        if i.status == "suggested" {
+            i.status = "banked".into();
+        }
+    }
+}
+
 fn revert(cfg: &Config, why: &str) -> Result<(), String> {
     eprintln!("== reverting to the last known-good checkpoint ({why})");
     let d = checkpoint_dir(cfg);
@@ -814,10 +823,11 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
 
     let tools_dir = toolbox::ensure(cfg)?;
     let mut previous_analysis: Option<String> = log.attempts.iter().rev().find_map(|a| a.analysis.clone());
-    // ideas left "suggested" by a round that never finished go back to the bank
-    let tried_ideas: Vec<usize> = log.attempts.iter().filter_map(|a| a.idea_id).collect();
+    // an idea left "suggested" went to a round that never reached its verdict (interrupted, an API
+    // error, a run that ended on an error; every round that does sets `tried`, `confirmed` or
+    // `refuted`): back to the bank, to be offered again
     for i in log.ideas.iter_mut() {
-        if i.status == "suggested" && !tried_ideas.contains(&i.id) {
+        if i.status == "suggested" {
             i.status = "banked".into();
         }
     }
@@ -909,6 +919,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         };
         if run.interrupted {
             attempt.verdict = "interrupted".into();
+            rebank(&mut log, idea_id);
             log.attempts.push(attempt);
             log.interrupted = true;
             log.save(cfg);
@@ -920,6 +931,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         if let Some(e) = &run.usage.api_error {
             eprintln!("cycle {cycle}: the agent stopped on an API error: {e}");
             attempt.verdict = API_ERROR_VERDICT.into();
+            rebank(&mut log, idea_id);
             log.attempts.push(attempt);
             log.save(cfg);
             revert(cfg, "the agent stopped on an API error")?;
@@ -932,13 +944,15 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         let (ckmain, ckhelpers) = (ck.join("Proofs.main"), ck.join("Proofs"));
         let diff = postmortem::tree_diff(&[(ck.join("solution").as_path(), jsol.as_path()), (ckmain.as_path(), jmain.as_path()), (ckhelpers.as_path(), jhelpers.as_path())]);
         let mut round_report: Option<String> = None;
+        // a revert or checkpoint that fails ends the run, after the round is on record
+        let restore: Result<(), String>;
         let accepted = 'judge: {
             // (1) it must verify, with the agent's files synced from its jail
             let r = verify::verify(cfg, Some(&jail), &mut Log::new(false));
             if !r.pass {
                 attempt.verdict = format!("did not verify (stage: {})", r.stage);
                 eprintln!("cycle {cycle}: {}", attempt.verdict);
-                revert(cfg, "verification failed")?;
+                restore = revert(cfg, "verification failed");
                 break 'judge false;
             }
             // (2) it must be better beyond noise and threshold: faster, for a
@@ -948,7 +962,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 Err(e) if e.starts_with(bench::TIMED_OUT) => {
                     attempt.verdict = format!("slower: {e}");
                     eprintln!("cycle {cycle}: {}", attempt.verdict);
-                    revert(cfg, "the benchmark ran past its time limit")?;
+                    restore = revert(cfg, "the benchmark ran past its time limit");
                     break 'judge false;
                 }
                 r => r?,
@@ -978,17 +992,27 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                     log.current_ns = current.median_ns;
                     log.current_points = point_list(&current);
                     log.accepted += 1;
-                    checkpoint(cfg)?;
+                    restore = checkpoint(cfg);
                     true
                 }
                 Err(why) => {
                     attempt.verdict = why;
                     eprintln!("cycle {cycle}: {} — reverting", attempt.verdict);
-                    revert(cfg, "not better")?;
+                    restore = revert(cfg, "not better");
                     false
                 }
             }
         };
+        if let Err(e) = restore {
+            // the round is on record (its verdict, its cost, its idea as tried) before the error
+            // ends the run: a restart resumes this history and the spending it counts
+            if let Some(i) = idea_id.and_then(|id| log.ideas.iter_mut().find(|i| i.id == id)) {
+                i.status = "tried".into();
+            }
+            log.attempts.push(attempt);
+            log.save(cfg);
+            return Err(e);
+        }
         // the post-mortem, the toolbox and the hand-over
         if let Some(pa) = opts.side.postmortem_for(agent_opts.agent) {
             let transcript = postmortem::transcript_digest(&run.job.log, 40_000);
