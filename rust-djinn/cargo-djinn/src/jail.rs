@@ -422,3 +422,153 @@ pub fn sync_forward(cfg: &Config, jail: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+// ------------------------------------------------------------- pruning finished jails' build output
+
+/// How many of the newest jails keep their build output (`DJINN_KEEP_JAIL_BUILDS`, default 2).
+pub fn keep_jail_builds() -> usize {
+    std::env::var("DJINN_KEEP_JAIL_BUILDS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(2)
+}
+
+/// The jails (by directory name) whose build output may be pruned: every jail except the `keep` newest
+/// (jail names start with their `YYYYMMDD-HHMMSS` stamp, so name order is age order) and the protected ones
+/// (a running job's). Pure, for the tests.
+pub fn select_prunable(names: &[String], protected: &std::collections::HashSet<String>, keep: usize) -> Vec<String> {
+    let mut v: Vec<&String> = names.iter().collect();
+    v.sort();
+    let cut = v.len().saturating_sub(keep);
+    v[..cut].iter().filter(|n| !protected.contains(n.as_str())).map(|n| n.to_string()).collect()
+}
+
+/// A jail's rebuildable build output: the Lean project's `.lake/build`, and every Cargo target directory
+/// (a directory holding `CACHEDIR.TAG`) at the jail's root or the proof project's root (`target`, `target-head`, ...).
+/// Sources, the solution, proofs, logs and analyses are never in it.
+pub fn build_output_dirs(cfg: &Config, jail: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    let proofs = proofs_in(cfg, jail);
+    let lb = proofs.join(".lake").join("build");
+    if lb.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        v.push(lb);
+    }
+    for root in [jail.to_path_buf(), proofs] {
+        for e in fs::read_dir(&root).into_iter().flatten().flatten() {
+            let p = e.path();
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir && e.file_name().to_string_lossy().starts_with("target") && p.join("CACHEDIR.TAG").is_file() && !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+/// Bytes under `p` (symbolic links not followed).
+fn tree_bytes(p: &Path) -> u64 {
+    let Ok(md) = p.symlink_metadata() else { return 0 };
+    if md.is_dir() {
+        fs::read_dir(p).into_iter().flatten().flatten().map(|e| tree_bytes(&e.path())).sum()
+    } else {
+        md.len()
+    }
+}
+
+/// Remove the build output (`build_output_dirs`) of every finished jail but the `keep` newest and the
+/// `protected` ones (directory names). Best effort: errors are logged and skipped. Returns
+/// (jails pruned, bytes freed).
+pub fn prune_build_outputs(cfg: &Config, protected: &std::collections::HashSet<String>, keep: usize) -> (usize, u64) {
+    let dir = jails_dir(cfg);
+    let names: Vec<String> = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let (mut pruned, mut freed) = (0usize, 0u64);
+    for name in select_prunable(&names, protected, keep) {
+        let jail = dir.join(&name);
+        let mut any = false;
+        for d in build_output_dirs(cfg, &jail) {
+            let b = tree_bytes(&d);
+            match fs::remove_dir_all(&d) {
+                Ok(()) => {
+                    freed += b;
+                    any = true;
+                }
+                Err(e) => {
+                    // partly removed: count what is gone
+                    freed += b.saturating_sub(tree_bytes(&d));
+                    eprintln!("== pruning {}: {e} (skipped)", d.display());
+                }
+            }
+        }
+        if any {
+            pruned += 1;
+        }
+    }
+    (pruned, freed)
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn keeps_the_newest_and_the_protected() {
+        let n = names(&["20261204-163613-opt58-claude", "20261203-010101-opt50-claude", "20261204-092347-opt55-claude", "20261204-114347-opt56-claude", "20261204-140805-opt57-claude"]);
+        let held: HashSet<String> = ["20261203-010101-opt50-claude".to_string()].into();
+        let p = select_prunable(&n, &held, 2);
+        assert_eq!(p, names(&["20261204-092347-opt55-claude", "20261204-114347-opt56-claude"]));
+        assert_eq!(select_prunable(&n, &HashSet::new(), 0).len(), 5);
+        assert!(select_prunable(&n, &HashSet::new(), 5).is_empty());
+        assert!(select_prunable(&n, &HashSet::new(), 9).is_empty());
+        assert!(select_prunable(&[], &HashSet::new(), 2).is_empty());
+    }
+
+    #[test]
+    fn prunes_build_output_only() {
+        let root = std::env::temp_dir().join(format!("djinn-prune-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cd = root.join("crate");
+        fs::create_dir_all(cd.join("src")).unwrap();
+        fs::write(cd.join("Cargo.toml"), "[package]\nname = \"x-y\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[package.metadata.djinn]\nspec = \"src/spec.rs\"\nnamespace = \"X\"\n").unwrap();
+        fs::write(cd.join("src/spec.rs"), "").unwrap();
+        let cfg = crate::config::load_config_with(&cd.join("Cargo.toml"), Some(Backend::Lean)).unwrap();
+        let jails = jails_dir(&cfg);
+        for j in ["20261201-000000-opt1-claude", "20261202-000000-opt2-claude", "20261203-000000-opt3-claude"] {
+            let jd = jails.join(j);
+            let jp = proofs_in(&cfg, &jd);
+            fs::create_dir_all(jp.join(".lake").join("build").join("lib")).unwrap();
+            fs::write(jp.join(".lake").join("build").join("lib").join("x.olean"), vec![0u8; 1000]).unwrap();
+            fs::create_dir_all(jp.join(".lake").join("config")).unwrap();
+            fs::write(jp.join("Proofs.lean"), "theorem t : True := trivial").unwrap();
+            fs::create_dir_all(jd.join("target").join("release")).unwrap();
+            fs::write(jd.join("target").join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+            fs::write(jd.join("target").join("release").join("a.rlib"), vec![0u8; 500]).unwrap();
+            // not a Cargo target directory: kept
+            fs::create_dir_all(jd.join("targets-notes")).unwrap();
+            fs::create_dir_all(jd.join("src")).unwrap();
+            fs::write(jd.join("src").join("lib.rs"), "").unwrap();
+            fs::write(jd.join("ANALYSIS.md"), "a").unwrap();
+        }
+        let held: HashSet<String> = ["20261201-000000-opt1-claude".to_string()].into();
+        let (k, b) = prune_build_outputs(&cfg, &held, 1);
+        assert_eq!((k, b), (1, 1500 + 43));
+        let j2 = jails.join("20261202-000000-opt2-claude");
+        let jp2 = proofs_in(&cfg, &j2);
+        assert!(!jp2.join(".lake").join("build").exists() && !j2.join("target").exists());
+        assert!(jp2.join(".lake").join("config").is_dir() && jp2.join("Proofs.lean").is_file());
+        assert!(j2.join("src").join("lib.rs").is_file() && j2.join("ANALYSIS.md").is_file() && j2.join("targets-notes").is_dir());
+        for j in ["20261201-000000-opt1-claude", "20261203-000000-opt3-claude"] {
+            assert!(jails.join(j).join("target").join("release").join("a.rlib").is_file());
+        }
+        // a second pass finds nothing left to prune
+        assert_eq!(prune_build_outputs(&cfg, &held, 1), (0, 0));
+        let _ = fs::remove_dir_all(&root);
+    }
+}

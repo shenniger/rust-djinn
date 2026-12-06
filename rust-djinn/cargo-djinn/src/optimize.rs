@@ -11,7 +11,8 @@
 //!    but not the noise is re-measured with twice the batches first). Points
 //!    with sizes are judged by their trade-off curve; points without (or all
 //!    of one size) one by one: faster at some, slower at none. An accepted
-//!    attempt becomes the new baseline and checkpoint.
+//!    attempt becomes the new baseline and checkpoint. Finished jails' build
+//!    output is pruned (`DJINN_KEEP_JAIL_BUILDS`, default 2: the newest keep it).
 //! 4. Stop after `--cycles`, when the estimated spend reaches `--limit`, when
 //!    the agent stops on an API error (a usage limit: exit status 5, with the
 //!    error printed), or on Ctrl-C, which kills the agent and restores the
@@ -523,6 +524,21 @@ fn size_threshold(opts: &OptOpts) -> f64 {
     (opts.threshold / 6.0).max(0.001)
 }
 
+/// Remove the build output of finished jails (`jail::prune_build_outputs`): every jail but the
+/// `DJINN_KEEP_JAIL_BUILDS` newest (default 2) and a running job's. Sources, proofs, logs and
+/// analyses stay.
+fn prune_jail_builds(cfg: &Config) {
+    let protected: std::collections::HashSet<String> = status::load_jobs(cfg)
+        .iter()
+        .filter(|j| matches!(status::job_state(j), status::JobState::Running))
+        .filter_map(|j| j.jail.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let (k, bytes) = crate::jail::prune_build_outputs(cfg, &protected, crate::jail::keep_jail_builds());
+    if k > 0 {
+        eprintln!("== pruned the build output of {k} finished jail(s): {:.1} GB freed", bytes as f64 / 1e9);
+    }
+}
+
 // -------------------------------------------------------------------- loop
 
 /// Exit status: 0 some attempt (in this run or an earlier one of the same
@@ -621,6 +637,8 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         }
         let cycle = log.next_cycle();
         eprintln!("\n== cycle {cycle}{}: current {}", opts.cycles.map(|n| format!(" ({} of {n})", log.cycles_done() + 1)).unwrap_or_default(), fmt_ns(current.median_ns));
+        // the previous rounds' verdicts are final: finished jails' build output goes (sources, proofs, logs stay)
+        prune_jail_builds(cfg);
         let mut agent_opts = Opts {
             agent: opts.agent.agent,
             model: opts.agent.model.clone(),
