@@ -191,6 +191,13 @@ it) writes a guard that several well-formedness items share once instead of once
 item. Both are opt-in; [KERNEL_AUDIT.md](KERNEL_AUDIT.md) says what they change and
 why a `PASS` means what it meant before.
 
+Lake has no job flag: it runs its jobs on the Lean runtime's task pool, sized by
+`LEAN_NUM_THREADS` (default: the core count), which every `lean` it starts inherits.
+`DJINN_LAKE_JOBS=N` sets `LEAN_NUM_THREADS=N` for `lake build` (at most N Lean
+processes at once), `DJINN_LEAN_THREADS=N` for `lake env lean` (the audit, `status`)
+and, when `DJINN_LAKE_JOBS` is unset, for `lake build` too. Both reach the agent's own
+`lake` calls and the jail's `./verify` and MCP server. Unset, nothing is set.
+
 ### Checking the installation
 
 ```sh

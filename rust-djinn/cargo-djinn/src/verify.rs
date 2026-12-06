@@ -1395,6 +1395,65 @@ fn is_progress_line(line: &str) -> bool {
             || t.starts_with("error["))
 }
 
+/// The Lean parallelism knobs. Lake has no `-j`/`--jobs` flag and no job variable of its own: it
+/// runs its build jobs on the Lean runtime's task pool, whose size is `LEAN_NUM_THREADS` (default:
+/// the core count), and every `lean` it starts inherits that variable and sizes its own
+/// elaboration pool by it (with `LEAN_NUM_THREADS=N`, at most N lean processes at once). So `DJINN_LAKE_JOBS=N` exports
+/// `LEAN_NUM_THREADS=N` into `lake build` / `lake exe` (concurrent lean processes, and their
+/// threads), `DJINN_LEAN_THREADS=N` into `lake env lean` (the audit) and, when DJINN_LAKE_JOBS is
+/// unset, into `lake build` too. Unset, empty, 0 or not a number: today's behaviour (nothing set).
+pub(crate) fn lean_threads(build: bool) -> Option<(u32, &'static str)> {
+    lean_threads_from(build, std::env::var("DJINN_LAKE_JOBS").ok().as_deref(), std::env::var("DJINN_LEAN_THREADS").ok().as_deref())
+}
+
+fn knob(v: Option<&str>) -> Option<u32> {
+    v.and_then(|s| s.trim().parse::<u32>().ok()).filter(|n| *n > 0)
+}
+
+fn lean_threads_from(build: bool, jobs: Option<&str>, threads: Option<&str>) -> Option<(u32, &'static str)> {
+    let j = knob(jobs).map(|n| (n, "DJINN_LAKE_JOBS"));
+    let t = knob(threads).map(|n| (n, "DJINN_LEAN_THREADS"));
+    if build { j.or(t) } else { t.or(j) }
+}
+
+/// The knobs that are set (valid), as `NAME=N` pairs, for the jail's scripts and MCP config.
+pub(crate) fn lake_knobs() -> Vec<(&'static str, String)> {
+    ["DJINN_LAKE_JOBS", "DJINN_LEAN_THREADS"]
+        .into_iter()
+        .filter_map(|k| knob(std::env::var(k).ok().as_deref()).map(|n| (k, n.to_string())))
+        .collect()
+}
+
+/// Apply [`lean_threads`] to a `lake` command; the note for the log, when a limit was set.
+pub(crate) fn limit_lake(cmd: &mut Command) -> Option<String> {
+    if cmd.get_program() != "lake" {
+        return None;
+    }
+    let build = matches!(cmd.get_args().next().and_then(|a| a.to_str()), Some("build" | "exe"));
+    let (n, from) = lean_threads(build)?;
+    cmd.env("LEAN_NUM_THREADS", n.to_string());
+    Some(format!("LEAN_NUM_THREADS={n} from {from}"))
+}
+
+#[cfg(test)]
+mod lake_knob_tests {
+    use super::lean_threads_from as f;
+    #[test]
+    fn unset_or_invalid_changes_nothing() {
+        assert_eq!(f(true, None, None), None);
+        assert_eq!(f(true, Some(""), Some("0")), None);
+        assert_eq!(f(false, Some("x"), Some("-2")), None);
+    }
+    #[test]
+    fn jobs_for_builds_threads_for_lean() {
+        assert_eq!(f(true, Some("2"), Some("4")), Some((2, "DJINN_LAKE_JOBS")));
+        assert_eq!(f(false, Some("2"), Some("4")), Some((4, "DJINN_LEAN_THREADS")));
+        assert_eq!(f(true, None, Some(" 3 ")), Some((3, "DJINN_LEAN_THREADS")));
+        assert_eq!(f(false, Some("2"), None), Some((2, "DJINN_LAKE_JOBS")));
+    }
+}
+
+
 pub(crate) fn run(cmd: &mut Command, what: &str, log: &mut Log) -> Result<String, String> {
     let (ok, text) = run_capture(cmd, what, log)?;
     if !ok {
@@ -1412,7 +1471,8 @@ pub(crate) fn run_capture(cmd: &mut Command, what: &str, log: &mut Log) -> Resul
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    log.line(&format!("== {what}"));
+    let limit = limit_lake(cmd).map(|l| format!(" [{l}]")).unwrap_or_default();
+    log.line(&format!("== {what}{limit}"));
     if let Some(sf) = &log.stage_file {
         if let Some(p) = sf.parent() {
             let _ = fs::create_dir_all(p);

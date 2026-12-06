@@ -542,8 +542,10 @@ pub fn local_states(ns: &str, proofs: &Path, timeout_secs: u64) -> Option<std::c
             spans.push((name, i + 1, end));
         }
     }
-    let mut child = Command::new("lake")
-        .args(["env", "lean"])
+    let mut lake = Command::new("lake");
+    lake.args(["env", "lean"]);
+    crate::verify::limit_lake(&mut lake);
+    let mut child = lake
         .arg(format!("{ns}/Proofs.lean"))
         .current_dir(proofs)
         .stdout(std::process::Stdio::piped())

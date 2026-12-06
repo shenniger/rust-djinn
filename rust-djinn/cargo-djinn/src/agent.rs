@@ -592,6 +592,12 @@ fn agent_argv(cfg: &Config, opts: &Opts, jail: &Path, bin: &Path, manifest: &Pat
                 s("-c"),
                 s("mcp_servers.djinn.tool_timeout_sec=7200"),
             ];
+            // Codex starts the server without this environment: the Lean parallelism knobs
+            let knobs = crate::verify::lake_knobs();
+            if !knobs.is_empty() {
+                let t: Vec<String> = knobs.iter().map(|(k, v)| format!("{k}={}", toml_str(v))).collect();
+                a.extend([s("-c"), format!("mcp_servers.djinn.env={{{}}}", t.join(","))]);
+            }
             if opts.yolo {
                 a.push(s("--dangerously-bypass-approvals-and-sandbox"));
             } else {
@@ -740,6 +746,10 @@ Option instead), then continue. The failure:\n{e}", x.map(|x| format!("{x}\n\n")
 
     let mut cmd = Command::new("bash");
     cmd.arg(jail.join("run.sh")).current_dir(&jail);
+    // the agent's own `lake build` / `lake env lean` calls (verify::lean_threads)
+    if let Some((n, _)) = crate::verify::lean_threads(true) {
+        cmd.env("LEAN_NUM_THREADS", n.to_string());
+    }
     if opts.background {
         use std::os::unix::process::CommandExt;
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -1004,6 +1014,10 @@ pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop:
     eprintln!("jail: {}", jail.display());
     let mut cmd = Command::new("bash");
     cmd.arg(jail.join("run.sh")).current_dir(&jail);
+    // the agent's own `lake build` / `lake env lean` calls (verify::lean_threads)
+    if let Some((n, _)) = crate::verify::lean_threads(true) {
+        cmd.env("LEAN_NUM_THREADS", n.to_string());
+    }
     cmd.process_group(0);
     cmd.env("DJINN_DRIVER_PID", std::process::id().to_string());
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
