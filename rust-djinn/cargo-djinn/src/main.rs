@@ -29,6 +29,14 @@ fn usage() -> ExitCode {
   translate
   verify [--jail DIR]                          exit status: 0 PASS, 1 FAIL, 3 specification verified
                                                but some fn not implemented yet (not a PASS)
+  verify --quick [--jail DIR]                  NON-AUTHORITATIVE pre-check (Lean): up to lake build only, Charon/Aeneas
+                                               skipped when sources are unchanged; no axiom audit, report.toml untouched
+                                               (with DJINN_AUDIT_KERNEL=1: also the audit's statements phase, which
+                                               replaces the Obligations.lean build as the statement check)
+  verify --no-replay [--jail DIR]              NON-AUTHORITATIVE full check (Lean): everything verify runs, the audit's
+                                               statements phase included (sorry, axioms, statement mismatches), but no
+                                               kernel replay; report.toml untouched. For intermediate checks: the
+                                               harness's own verify always replays
   implement [--agent codex|claude|omp] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
             [--limit USD] [--max-budget-usd N] [--args \"...\"] [--prompt TEXT | --prompt-file F]
             (reuses existing solution/proofs and only completes what is missing; -B starts over)
@@ -88,6 +96,8 @@ fn main() -> ExitCode {
     let mut restore: Option<Option<String>> = None;
     let mut list_backups = false;
     let mut local = false;
+    let mut quick = false;
+    let mut no_replay = false;
     let mut i = 0;
     let next = |i: &mut usize, args: &[String]| -> Result<String, ExitCode> {
         *i += 1;
@@ -120,6 +130,8 @@ fn main() -> ExitCode {
             }
             "--list" => list_backups = true,
             "--local" => local = true,
+            "--quick" => quick = true,
+            "--no-replay" => no_replay = true,
             "--agent" => {
                 opts.agent = match next(&mut i, &args).as_deref() {
                     Ok("claude") => agent::Agent::Claude,
@@ -209,6 +221,21 @@ fn main() -> ExitCode {
             None => agent::clean(&cfg).map(|_| true),
         },
         Some("verify") => {
+            if quick && no_replay {
+                eprintln!("--quick and --no-replay exclude each other (--quick stops after lake build)");
+                return ExitCode::from(2);
+            }
+            if no_replay {
+                // never saved: report.toml is untouched (verify::verify_no_replay)
+                let report = verify::verify_no_replay(&cfg, jail.as_deref(), &mut verify::Log::new(true));
+                if report.pass && !report.unimplemented().is_empty() {
+                    return ExitCode::from(SPEC_ONLY);
+                }
+                return if report.pass { ExitCode::SUCCESS } else { ExitCode::from(1) };
+            }
+            if quick {
+                return if verify::verify_quick(&cfg, jail.as_deref(), &mut verify::Log::new(true)) { ExitCode::SUCCESS } else { ExitCode::from(1) };
+            }
             let report = verify::verify(&cfg, jail.as_deref(), &mut verify::Log::new(true));
             // every obligation so far proved, but not every `fn` implemented:
             // not a PASS (the build gate refuses the crate), and not a FAIL

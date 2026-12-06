@@ -13,11 +13,20 @@ fn tools(cfg: &Config) -> Value {
     } else {
         "Run the Djinn verifier on your current solution and proofs: syncs the solution directory and Proofs.lean from this jail into the real crate, then cargo build → charon → aeneas → regenerate trusted Lean → lake build → axiom audit. Returns PASS or the failing stage with the errors. Also refreshes the generated files in the jail (Code/, Spec.lean, Obligations.lean). Takes 10 s to a few minutes.".to_string()
     };
+    // Lean only: `quick` = `./verify --quick` (verify::verify_quick), a non-authoritative pre-check
+    let quick_prop = if cfg.is_verus() {
+        json!({})
+    } else {
+        json!({
+            "quick": { "type": "boolean", "description": "true: a fast NON-AUTHORITATIVE check (up to lake build only; no audit, report.toml not written; a sorry fails). Run the full verify (no quick) once before you finish." },
+            "no_replay": { "type": "boolean", "description": "true: a NON-AUTHORITATIVE full check: everything verify runs, the axiom audit's statements phase included (sorry, extra axioms, statement mismatches), but no kernel replay (minutes on a big crate); report.toml not written. Use it for intermediate full checks; the harness's own verify at the end of the round replays." }
+        })
+    };
     json!([
         {
             "name": "verify",
             "description": verify_desc,
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "inputSchema": { "type": "object", "properties": quick_prop, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
         },
         {
@@ -71,6 +80,19 @@ pub fn serve(cfg: &Config, jail: &Path) {
             "tools/call" => {
                 let name = req["params"]["name"].as_str().unwrap_or("");
                 let (text, is_error) = match name {
+                    "verify" if !cfg.is_verus() && req["params"]["arguments"]["quick"].as_bool() == Some(true) => {
+                        let mut log = Log::new(false);
+                        let ok = verify::verify_quick(cfg, Some(jail), &mut log);
+                        let tail: Vec<&str> = log.text.lines().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect();
+                        (format!("QUICK CHECK (non-authoritative, lake build only, no audit): {}\n--- verifier output (tail) ---\n{}", if ok { "passed" } else { "FAILED" }, tail.join("\n")), !ok)
+                    }
+                    "verify" if !cfg.is_verus() && req["params"]["arguments"]["no_replay"].as_bool() == Some(true) => {
+                        let mut log = Log::new(false);
+                        let report = verify::verify_no_replay(cfg, Some(jail), &mut log);
+                        let tail: Vec<&str> = log.text.lines().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect();
+                        let ok = report.pass && report.unimplemented().is_empty();
+                        (format!("VERIFY --no-replay (non-authoritative: no kernel replay, report.toml not written): {}\n--- verifier output (tail) ---\n{}", if ok { "passed" } else { "FAILED" }, tail.join("\n")), !ok)
+                    }
                     "verify" => {
                         let mut log = Log::new(false);
                         let report = verify::verify(cfg, Some(jail), &mut log);

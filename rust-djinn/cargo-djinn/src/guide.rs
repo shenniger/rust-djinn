@@ -66,7 +66,14 @@ summary you write at the end is the one thing a human reads.
   you are in `{proofs}/` until you `cd` back.
 - Tools: the MCP server `djinn` has `verify` and `status`; `./verify`,
   `./status` and `./bench` are the same from a shell. `verify` is the only
-  judge; `lake` is for fast iteration.
+  judge; `lake` is for fast iteration. `./verify --quick` (MCP `verify` with
+  `quick: true`) is a fast non-authoritative check (lake build only, no
+  audit). `./verify --no-replay` (MCP `verify` with `no_replay: true`) runs
+  the whole gate, the audit's statement/`sorry`/axiom checks included, but
+  skips the audit's kernel replay (minutes on a big crate): use it for your
+  intermediate full checks. Neither writes the report: run the full
+  `./verify` once before you finish (the harness's own verify always
+  replays).
 - Aeneas facts: a Rust loop becomes a `…_loop…` function built on the `loop`
   combinator (section 5); a *recursive* Rust function becomes a `def` ending
   in `partial_fixpoint` — `unfold f` and `step*` work on it like on any other

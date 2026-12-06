@@ -1610,7 +1610,7 @@ pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Report {
         }
         return rep;
     }
-    let result = verify_inner(cfg, jail, log, &mut report);
+    let result = verify_inner(cfg, jail, log, &mut report, true);
     if !had_stage_file {
         let _ = fs::remove_file(&stage_file);
         log.stage_file = None;
@@ -1648,6 +1648,187 @@ pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Report {
         }
     }
     report
+}
+
+/// `verify --no-replay`: the whole gate except the axiom audit's kernel replay phase,
+/// for an agent's intermediate full checks. It runs everything `verify` runs, including the audit's
+/// statements phase (each obligation's type against `Statements.lean`, `sorry`, axioms beyond the
+/// allowed ones), and skips only the replay of the package's constants in the kernel (minutes on a
+/// big crate). NON-AUTHORITATIVE, like `--quick`: `report.toml` is NOT written, so nothing it
+/// finds reaches the build gate or the optimizer's verdict; the harness's own verify (the end of an optimize
+/// round, implement) calls `verify`, which always replays. The returned report is the run's
+/// (never saved); the last line says it is not a verification.
+pub fn verify_no_replay(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Report {
+    let start = now();
+    let mut report = Report {
+        time: start,
+        duration_secs: 0,
+        pass: false,
+        stage: String::new(),
+        obligations: BTreeMap::new(),
+        declarations: Vec::new(),
+        errors: Vec::new(),
+        log_tail: Vec::new(),
+        evidence: String::new(),
+        backend: cfg.backend,
+    };
+    if cfg.is_verus() {
+        log.line("verify --no-replay is for the Lean backend; run ./verify");
+        report.stage = "usage".into();
+        return report;
+    }
+    let result = verify_inner(cfg, jail, log, &mut report, false);
+    if let Some(j) = jail {
+        if let Err(e) = jail::sync_forward(cfg, j) {
+            log.line(&format!("warning: could not refresh the jail: {e}"));
+        }
+    }
+    report.duration_secs = now() - start;
+    let secs = report.duration_secs;
+    match result {
+        Ok(()) => {
+            report.pass = true;
+            report.stage = "done (no replay)".into();
+            let missing = report.unimplemented();
+            if missing.is_empty() {
+                log.line(&format!("PASS (no replay: not authoritative; the harness's end-of-round verify replays) ({secs} s; report.toml not written)"));
+            } else {
+                log.line(&format!("SPECIFICATION VERIFIED (no replay: not authoritative; report.toml not written): not implemented yet: {}", missing.join(", ")));
+            }
+        }
+        Err((stage, msg)) => {
+            report.stage = stage.clone();
+            for l in msg.lines() {
+                log.line(l);
+            }
+            log.line(&format!("FAIL at {stage} (verify --no-replay, {secs} s; non-authoritative, report.toml not written)"));
+        }
+    }
+    report
+}
+
+/// `verify --quick`: a FAST, NON-AUTHORITATIVE pre-check
+/// for an agent iterating on its proofs. It runs what `verify` runs up to and including `lake
+/// build` (Charon, Aeneas and translate are skipped when the crate's sources, the generated `Code/`
+/// and this binary are what the last quick check left), then stops: no axiom audit (no kernel
+/// replay, no axiom check), no evidence fingerprint, and `report.toml` is NOT written, so nothing
+/// it finds reaches the build gate or the optimizer's verdict. A `sorry` in the build output is a
+/// failure (the audit would reject it). Only `verify` without `--quick` decides.
+pub fn verify_quick(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> bool {
+    let start = now();
+    if cfg.is_verus() {
+        log.line("verify --quick is for the Lean backend; with Verus run ./verus-check (narrowed to a module) or ./verify");
+        return false;
+    }
+    let result = quick_inner(cfg, jail, log);
+    if let Some(j) = jail {
+        if let Err(e) = jail::sync_forward(cfg, j) {
+            log.line(&format!("warning: could not refresh the jail: {e}"));
+        }
+    }
+    let secs = now() - start;
+    match result {
+        Ok(skipped) => {
+            let how = if skipped { ", Charon/Aeneas skipped: sources unchanged" } else { "" };
+            log.line(&format!("QUICK CHECK OK ({secs} s{how}): lake build passed, no `sorry`. NOT a verification: the axiom audit (kernel replay, axioms) did not run and report.toml was not written; `verify` without --quick is the verdict."));
+            true
+        }
+        Err((stage, msg)) => {
+            for l in msg.lines() {
+                log.line(l);
+            }
+            log.line(&format!("QUICK CHECK FAILED at {stage} ({secs} s; non-authoritative, report.toml not written)"));
+            false
+        }
+    }
+}
+
+/// What the generated files depend on: the sources Charon reads, the generated `Code/`, the
+/// trusted files translate writes, this binary and the flags that shape the generated files (a
+/// cache key, not evidence).
+fn quick_key(cfg: &Config, sources: &BTreeMap<std::path::PathBuf, Vec<u8>>) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    sources.hash(&mut h);
+    let mut gen: Vec<(std::path::PathBuf, Vec<u8>)> = fs::read_dir(cfg.lean_dir().join("Code")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).map(|p| (p.clone(), fs::read(&p).unwrap_or_default())).collect();
+    for f in ["Spec.lean", "Obligations.lean", "Statements.lean"] {
+        let p = cfg.lean_dir().join(f);
+        gen.push((p.clone(), fs::read(&p).unwrap_or_default()));
+    }
+    gen.sort();
+    gen.hash(&mut h);
+    let exe = std::env::current_exe().ok().and_then(|e| fs::metadata(e).ok()).and_then(|m| m.modified().ok());
+    format!("{exe:?}").hash(&mut h);
+    // the generated files' form depends on these too
+    (audit_kernel(), wf_linear()).hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// `verify_quick`'s stages; `Ok(true)`: Charon and Aeneas were skipped.
+fn quick_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Result<bool, (String, String)> {
+    let stage = |s: &str, e: String| (s.to_string(), e);
+    lower_spec(cfg).map_err(|e| stage("specification", e))?;
+    if let Some(j) = jail {
+        for note in jail::sync_back(cfg, j).map_err(|e| stage("jail sync", e))? {
+            log.line(&note);
+        }
+    }
+    let key_path = cfg.state_dir().join("quick-check.key");
+    let mut sources = source_snapshot(cfg);
+    let skipped = fs::read_to_string(&key_path).is_ok_and(|k| k.trim() == quick_key(cfg, &sources));
+    if skipped {
+        log.line("== cargo build, charon, aeneas, translate: skipped (sources and generated files as the last quick check left them)");
+    } else {
+        let _ = fs::remove_file(&key_path);
+        aeneas_pipeline(cfg, log)?;
+        translate_opts(cfg, log, jail.is_none()).map_err(|e| stage("translate", e))?;
+        if source_snapshot(cfg) != sources {
+            log.line("the solution changed during translate (archived functions): translating it again");
+            sources = source_snapshot(cfg);
+            aeneas_pipeline(cfg, log)?;
+            translate_opts(cfg, log, jail.is_none()).map_err(|e| stage("translate", e))?;
+        }
+        if source_snapshot(cfg) == sources {
+            let _ = fs::create_dir_all(cfg.state_dir());
+            let _ = fs::write(&key_path, quick_key(cfg, &sources));
+        }
+    }
+    let text = lake_build_with_statements(cfg, log).map_err(|e| stage("lake build", e))?;
+    let sorries: Vec<&str> = text.lines().filter(|l| l.contains("declaration uses 'sorry'") || l.contains("declaration uses `sorry`")).collect();
+    if !sorries.is_empty() {
+        return Err(stage("sorry", format!("FAIL: the proofs still contain sorry ({} declaration(s); the axiom audit would reject them)\n{}", sorries.len(), sorries.iter().take(20).copied().collect::<Vec<_>>().join("\n"))));
+    }
+    // the kernel audit builds no `Obligations.lean`, whose elaboration was what told a quick
+    // check that a theorem in Proofs does not state its obligation: the audit's statements
+    // phase does that now (each `Proofs.X` against Statements.lean's type, in the kernel)
+    if audit_kernel() {
+        let lowered = translate_names(cfg).map_err(|e| stage("specification", e))?;
+        let audit_rel = format!("{}/Audit.lean", cfg.ns);
+        let out = run(Command::new("lake").args(["env", "lean", AUDIT_TSTACK, "--run"]).arg(&audit_rel).arg("statements").current_dir(&cfg.proofs), "axiom audit (statements)", log).map_err(|e| stage("axiom audit", e))?;
+        let bad: Vec<String> = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("djinn-audit "))
+            .filter(|r| !r.ends_with(" ok"))
+            .map(|r| match r.split_once(' ') {
+                Some((i, v)) => format!("{}: {v}", i.parse::<usize>().ok().and_then(|i| lowered.get(i)).cloned().unwrap_or_else(|| i.to_string())),
+                None => r.to_string(),
+            })
+            .collect();
+        if !bad.is_empty() {
+            return Err(stage("axiom audit", format!("FAIL: axiom audit (statements)\n  {}", bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n  "))));
+        }
+    }
+    Ok(skipped)
+}
+
+/// The obligations' short names in the order `Audit.lean` reports them.
+fn translate_names(cfg: &Config) -> Result<Vec<String>, String> {
+    let lowered = lower_spec(cfg)?;
+    let prog = parse_spec(cfg)?;
+    let tn = type_names(cfg, &prog);
+    let names = impl_names(cfg);
+    let cx = emit_cx(cfg, &lowered, &names, &tn);
+    Ok(lowered.iter().flat_map(|d| emit::obligations(&cx, d)).map(|o| o.name).collect())
 }
 
 /// Stages 1–4 of the gate: `cargo build`, the safe-Rust check, Charon, Aeneas
@@ -2153,7 +2334,9 @@ fn explain_externals(cfg: &Config, patterns: &[String]) -> String {
     out
 }
 
-fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut Report) -> Result<(), (String, String)> {
+/// `replay: false` is `verify --no-replay` (see `verify_no_replay`): the audit's kernel replay
+/// phase is skipped. Every caller that decides anything passes `true`.
+fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut Report, replay: bool) -> Result<(), (String, String)> {
     let stage = |s: &str, e: String| (s.to_string(), e);
     // 0. the specification itself, so the report can list declarations
     let lowered = lower_spec(cfg).map_err(|e| stage("specification", e))?;
@@ -2233,14 +2416,18 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     // `importModules` in one process copies every olean into the heap, and
     // the audit then needs more memory than many hosts allow a user)
     let mut audit = String::new();
-    for phase in ["statements", "replay"] {
+    let phases: &[&str] = if replay { &["statements", "replay"] } else { &["statements"] };
+    for phase in phases {
         let out = run(Command::new("lake").args(["env", "lean", AUDIT_TSTACK, "--run"]).arg(&audit_rel).arg(phase).current_dir(&cfg.proofs), &format!("axiom audit ({phase})"), log).map_err(|e| stage("axiom audit", e))?;
         audit.push_str(&out);
         if !audit.ends_with('\n') {
             audit.push('\n');
         }
     }
-    let verdicts = parse_audit(&audit, &short).map_err(|e| {
+    if !replay {
+        log.line("== axiom audit (replay): SKIPPED (--no-replay; not authoritative)");
+    }
+    let verdicts = parse_audit_opts(&audit, &short, replay).map_err(|e| {
         for o in report.obligations.values_mut() {
             *o = "error".into();
         }
@@ -2348,7 +2535,15 @@ enum AuditVerdict {
 /// own records count, each exactly once, and the replay and the end marker
 /// must be there; anything else — a missing, repeated or unknown record, any
 /// other output — fails the audit.
+#[cfg(test)]
 fn parse_audit(out: &str, obligations: &[String]) -> Result<Vec<AuditVerdict>, String> {
+    parse_audit_opts(out, obligations, true)
+}
+
+/// `replayed: false` (`verify --no-replay`): only the statements phase ran, so there is no replay
+/// record and no end marker (the replay phase prints both); the replay counts as not done, never
+/// as failed, and any record of it is unexpected.
+fn parse_audit_opts(out: &str, obligations: &[String], replayed: bool) -> Result<Vec<AuditVerdict>, String> {
     let mut v: Vec<Option<AuditVerdict>> = obligations.iter().map(|_| None).collect();
     let mut replay: Option<Result<(), String>> = None;
     let mut ended = false;
@@ -2362,10 +2557,10 @@ fn parse_audit(out: &str, obligations: &[String]) -> Result<Vec<AuditVerdict>, S
         let rest = line.strip_prefix("djinn-audit ").ok_or_else(|| format!("unexpected output: {line}"))?;
         let (head, tail) = rest.split_once(' ').unwrap_or((rest, ""));
         match head {
-            "replay" if replay.is_none() => {
+            "replay" if replayed && replay.is_none() => {
                 replay = Some(if tail.starts_with("ok ") { Ok(()) } else { Err(tail.strip_prefix("fail ").ok_or_else(|| format!("unexpected output: {line}"))?.to_string()) });
             }
-            "end" if tail == obligations.len().to_string() && replay.is_some() => ended = true,
+            "end" if replayed && tail == obligations.len().to_string() && replay.is_some() => ended = true,
             _ => {
                 let i: usize = head.parse().map_err(|_| format!("unexpected output: {line}"))?;
                 let slot = v.get_mut(i).ok_or_else(|| format!("no obligation {i}: {line}"))?;
@@ -2383,8 +2578,12 @@ fn parse_audit(out: &str, obligations: &[String]) -> Result<Vec<AuditVerdict>, S
             }
         }
     }
-    if !ended {
+    if replayed && !ended {
         return Err("the audit did not finish".into());
+    }
+    if !replayed {
+        // the statements phase alone: every verdict must be there
+        replay = Some(Ok(()));
     }
     let replay = replay.unwrap_or_else(|| Err("no replay".into()));
     v.into_iter()
@@ -2460,6 +2659,25 @@ mod tests {
         ] {
             assert!(super::parse_audit(bad, &obs).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn audit_without_replay_needs_every_statement_verdict_and_no_replay_record() {
+        use super::AuditVerdict as V;
+        let obs = vec!["f.unambiguous".to_string(), "f.ens_0".to_string()];
+        let p = |t: &str| super::parse_audit_opts(t, &obs, false);
+        assert_eq!(p("djinn-audit 0 ok\ndjinn-audit 1 sorry\n").unwrap(), vec![V::Ok, V::Sorry]);
+        assert_eq!(p("djinn-audit 0 statement differs\ndjinn-audit 1 axioms X.y\n").unwrap(), vec![V::Statement("differs".into()), V::Axioms("X.y".into())]);
+        for bad in [
+            "djinn-audit 0 ok\n",                                                        // missing
+            "djinn-audit 0 ok\ndjinn-audit 1 ok\ndjinn-audit replay ok 7\n",            // a replay record
+            "djinn-audit 0 ok\ndjinn-audit 1 ok\ndjinn-audit end 2\n",                  // an end marker
+            "djinn-audit 0 ok\ndjinn-audit 1 ok\nnoise\n",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+        // the full audit still needs the replay
+        assert!(super::parse_audit("djinn-audit 0 ok\ndjinn-audit 1 ok\n", &obs).is_err());
     }
 
     #[test]
