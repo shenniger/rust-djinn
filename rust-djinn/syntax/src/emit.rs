@@ -1087,6 +1087,16 @@ def closureIn (env : Environment) (roots : Array Import) : NameSet := Id.run do
           todo := d.imports.toList.map (·.module) ++ todo
   return seen
 
+/-- Whether a name Statements.lean and the proofs both declare holds the same declaration in
+    each: a definition, theorem or axiom of the same kind, universe parameters, type and value.
+    Lean realizes some constants on demand in whichever module first asks for them (an equation
+    lemma `f.eq_1`, a `Decidable` instance's auxiliary definition), so two modules may
+    legitimately carry one; anything else of a shared name is a clash. -/
+def sameDecl (a b : ConstantInfo) : Bool :=
+  match kernelParts a, kernelParts b with
+  | some (ka, la, ta, va), some (kb, lb, tb, vb) => ka == kb && la == lb && ta == tb && va == vb
+  | _, _ => false
+
 def obligationIndex (k : Name) : Option Nat := obligations.findIdx? (· == k)
 
 /-- The theorem the audit checks for obligation `i`: Statements.lean's
@@ -1197,8 +1207,11 @@ def phaseStatements : IO Unit := do
   let (refC, refImports) ← moduleConstants reference
   let env ← importModules (#[{ module := proofsModule }] ++ refImports) {}
   let closure := closureIn env refImports
-  -- a name both declare: Proofs could stand in for part of a statement
-  let clash := refC.toList.filterMap fun (k, _) => if env.contains k then some k else none
+  -- a name both declare, other than as the same declaration (`sameDecl`: one Lean realized on
+  -- demand in each module): Proofs could stand in for part of a statement
+  let clash := refC.toList.filterMap fun (k, ci) => match env.find? k with
+    | some ci' => if sameDecl ci ci' then none else some k
+    | none => none
   let kenv := env.toKernelEnv
   -- what the axiom walk sees: Statements.lean's constants, each obligation as
   -- `obligationDecl` (its proof put in), then the environment
@@ -1216,6 +1229,8 @@ def phaseStatements : IO Unit := do
     match statementPart env refC closure i with
     | .error e => IO.println s!"djinn-audit {i} statement {clean e}"
     | .ok part =>
+      -- what `env` already holds as the same declaration stays its (the kernel declares a name once)
+      let part := part.filter fun k ci => !(env.find? k).any (sameDecl ci ·)
       match ← (Lean.Kernel.Environment.replay part kenv).toBaseIO with
       | .error e => IO.println s!"djinn-audit {i} statement {clean s!"the kernel does not accept the proof for the statement Statements.lean elaborates without the proofs: {e}"}"
       | .ok _ =>
@@ -1249,7 +1264,7 @@ def replayUntrusted (build : String) : IO Nat := do
         let (cs, is) ← moduleConstants m
         -- a name in two modules (an equation lemma realized in each) keeps the later one, as in
         -- `AUDIT_TEMPLATE`; Statements.lean comes last, and a name it shares with the proofs
-        -- fails the statements phase
+        -- as anything but the same declaration fails the statements phase
         for (k, c) in cs do
           mine := mine.insert k c
         todoM := is.toList.map (·.module) ++ todoM

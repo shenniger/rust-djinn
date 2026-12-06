@@ -75,15 +75,24 @@ impl Config {
         }
     }
     /// Extra Cargo feature arguments (`--no-default-features`, `--features ...`)
-    /// to pass to `cargo build` and `charon cargo -- --lib ...`.
+    /// to pass to `cargo build` and `charon cargo -- --lib ...`. A crate's
+    /// `no_std` opt-in `std` (`cfg::verified_features`: in `features` though
+    /// `--no-default-features` dropped it) goes along, so that every build
+    /// the verifier runs, Charon translates or a jail compiles has `std` on
+    /// and compiles the verified files in place; `no_std_check` alone builds
+    /// without it.
     pub fn cargo_feature_args(&self) -> Vec<String> {
         let mut a = Vec::new();
+        let mut feats = self.features_cli.clone();
         if self.no_default_features {
             a.push("--no-default-features".into());
+            if self.features.contains("std") && !cfg::split_feature_list(&self.features_cli).iter().any(|f| f == "std") {
+                feats.push("std".into());
+            }
         }
-        if !self.features_cli.is_empty() {
+        if !feats.is_empty() {
             a.push("--features".into());
-            a.push(self.features_cli.join(","));
+            a.push(feats.join(","));
         }
         a
     }
@@ -435,6 +444,47 @@ aeneas_lean = "../../tools/aeneas/backends/lean"
         let e = load_config_with_features(&manifest, Some(Backend::Lean), false, &["c".into()]).err().expect("a typo is refused");
         assert!(e.contains("no feature `c`"), "{e}");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cargo_feature_args_keep_the_no_std_opt_in_on() {
+        let dir = std::env::temp_dir().join(format!("djinn-cfg-nostd-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            r#"
+[package]
+name = "nostddemo"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["std"]
+std = []
+fast = []
+
+[package.metadata.djinn]
+namespace = "NoStdDemo"
+"#,
+        )
+        .unwrap();
+        let manifest = dir.join("Cargo.toml");
+        let args = |no_default: bool, cli: &[&str]| {
+            let cli: Vec<String> = cli.iter().map(|s| s.to_string()).collect();
+            load_config_with_features(&manifest, Some(Backend::Lean), no_default, &cli).unwrap().cargo_feature_args()
+        };
+        // the default build has `std` on already
+        assert!(args(false, &[]).is_empty());
+        assert_eq!(args(false, &["fast"]), vec!["--features", "fast"]);
+        // `--no-default-features` names the profile of the verified files (`std` is no profile),
+        // and the builds keep `std` on: the verified files compile in place
+        assert_eq!(args(true, &[]), vec!["--no-default-features", "--features", "std"]);
+        assert_eq!(args(true, &["fast"]), vec!["--no-default-features", "--features", "fast,std"]);
+        // given on the command line: once
+        assert_eq!(args(true, &["std"]), vec!["--no-default-features", "--features", "std"]);
+        assert_eq!(args(true, &["fast,std"]), vec!["--no-default-features", "--features", "fast,std"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

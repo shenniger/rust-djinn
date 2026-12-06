@@ -63,8 +63,11 @@ allowed, and everything it uses passed the kernel.
      (`impl_correct`) becomes that obligation's `D`; only its type is walked,
      because its value is the implementer's proof.
    - Name clash: if `Proofs` declares any name that Statements.lean declares,
-     every obligation fails. Otherwise `Proofs` could stand in for part of a
-     statement.
+     every obligation fails, unless both hold the same declaration (the same
+     kind, universe parameters, type and value: an equation lemma or an
+     instance's auxiliary definition, which Lean realizes on demand in
+     whichever module first asks for it). Otherwise `Proofs` could stand in
+     for part of a statement.
    - The kernel (`Kernel.Environment.replay` of `D_X` with its Statements
      part) accepts `D_X` on that environment. This is the same
      `type(Proofs.X) =?= S_R` check the kernel did for `Obligations.lean`, now

@@ -108,7 +108,7 @@ opam install dune calendar core_unix domainslib easy_logging logs menhir \
 # in the checkout:
 mkdir -p tools && cd tools
 git clone https://github.com/AeneasVerif/aeneas
-cd aeneas && git checkout 557eff83
+cd aeneas && git checkout 16f463e6
 make setup-charon        # clones Charon at the commit in ./charon-pin and builds it (Rust + OCaml)
 make                     # builds ./bin/aeneas
 ```
@@ -121,7 +121,8 @@ where the example crates look.
 ### Lean and the Aeneas library
 
 Install [elan](https://github.com/leanprover/elan); it picks the Lean version
-from each project's `lean-toolchain` file (Aeneas pins `v4.31.0`). Then
+from each project's `lean-toolchain` file (Aeneas pins `v4.35.0`; the audit
+`cargo djinn verify` runs needs 4.35 or later). Then
 build the Aeneas Lean backend once. Mathlib comes from its cache; the Aeneas
 library itself compiles from source and takes a quarter of an hour on a
 laptop.
