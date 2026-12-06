@@ -1238,7 +1238,45 @@ impl<'a> L<'a> {
                 let (rt, rty) = self.term(r)?;
                 let numeric = |t: &SType| matches!(t, SType::Int) || matches!(t, SType::Of(RType::Int { .. })) || matches!(t, SType::Of(RType::MathInt));
                 let is_char = |t: &SType| matches!(t, SType::Of(RType::Char));
-                let (ls, rs) = if matches!(op, BinOp::Eq | BinOp::Ne) && lty == rty && !matches!(lty, SType::Int) {
+                // `r == Some(e)` with `r: Option<usize>` (any machine integer) and `e` a
+                // number of the specification (ℤ): compare in ℤ, `Option.map` of the
+                // integer view against `some e` (the plain `r = some e` mixes
+                // `Option Usize` with `Option ℤ` and does not elaborate)
+                let some_num = |me: &mut Self, x: &Expr| -> Result<Option<String>> {
+                    match &x.kind {
+                        ExprKind::Ctor(c, args) if c == "Some" && args.len() == 1 => {
+                            let (at, aty) = me.term(&args[0])?;
+                            // a numeral (`Some(0)`, a constant) elaborates at the option's
+                            // own type already: left as it was
+                            let numeral = at.trim_matches(|c| c == '(' || c == ')').trim_start_matches('-').chars().all(|c| c.is_ascii_digit());
+                            if matches!(aty, SType::Int | SType::Of(RType::MathInt)) && !numeral {
+                                Ok(Some(format!("(some {})", me.num(&args[0])?)))
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                        _ => Ok(None),
+                    }
+                };
+                let opt_int = |t: &SType| match t {
+                    SType::Of(RType::Option(inner)) if matches!(**inner, RType::Int { .. }) => Some((**inner).clone()),
+                    _ => None,
+                };
+                let mut mixed = None;
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    if let Some(inner) = opt_int(&lty) {
+                        if let Some(s) = some_num(self, r)? {
+                            mixed = Some((format!("(Option.map (fun x => {}) {lt})", self.as_num("x".into(), &SType::Of(inner))), s));
+                        }
+                    } else if let Some(inner) = opt_int(&rty) {
+                        if let Some(s) = some_num(self, l)? {
+                            mixed = Some((s, format!("(Option.map (fun x => {}) {rt})", self.as_num("x".into(), &SType::Of(inner)))));
+                        }
+                    }
+                }
+                let (ls, rs) = if let Some(p) = mixed {
+                    p
+                } else if matches!(op, BinOp::Eq | BinOp::Ne) && lty == rty && !matches!(lty, SType::Int) {
                     (lt, rt)
                 } else if numeric(&lty) && numeric(&rty) {
                     (self.as_num(lt, &lty), self.as_num(rt, &rty))
@@ -2213,6 +2251,19 @@ mod bit_tests {
         let tn = crate::types::TypeNames::new();
         let cx = EmitCx { ns: "T", impl_names: &names, type_names: &tn, has_types: false, has_funs: false, unfoldable: vec![] };
         spec_lean(&cx, &l)
+    }
+
+    #[test]
+    fn some_of_a_number_against_an_option_of_a_machine_integer() {
+        let l = lowered("djinn! { pub fn f(s: &[u8]) -> r: Option<usize> { r == Some(s.len()); } }");
+        assert!(l[0].spec[0].contains("(Option.map (fun x => (x.val : ℤ)) r) = (some (s.length : ℤ))"), "{}", l[0].spec[0]);
+        let l = lowered("djinn! { pub fn f(s: &[u8]) -> r: Option<i32> { Some(s.len() - 1) != r; } }");
+        assert!(l[0].spec[0].contains("(some ((s.length : ℤ) - 1)) ≠ (Option.map (fun x => x.val) r)"), "{}", l[0].spec[0]);
+        // a numeral, or a value of the option's own type: unchanged
+        let l = lowered("djinn! { pub fn f(s: &[u8]) -> r: Option<usize> { r == Some(0); } }");
+        assert!(l[0].spec[0].contains("r = (some 0)") || l[0].spec[0].contains("r = some 0"), "{}", l[0].spec[0]);
+        let l = lowered("djinn! { pub fn f(n: usize) -> r: Option<usize> { r == Some(n); } }");
+        assert!(l[0].spec[0].contains("r = (some n)") || l[0].spec[0].contains("r = some n"), "{}", l[0].spec[0]);
     }
 
     #[test]
