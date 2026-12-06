@@ -1,0 +1,26 @@
+[package]
+name = "macrodemo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+djinn = { path = "../../rust-djinn" }
+# the Verus backend (`cargo djinn verify --backend verus`): its solution is written inside `verus! { }`
+vstd = "=0.0.0-2026-10-25-0158"
+
+[features]
+# `wide` adds `clamp_u32` and changes what a `#[cfg]`-gated statement macro
+# contributes: the specification follows the build configuration
+default = ["wide"]
+wide = []
+
+[package.metadata.charon]
+preset = "aeneas"
+
+[package.metadata.djinn]
+spec = "src/spec.rs"
+namespace = "MacroDemo"
+aeneas_lean = "../../../../tools/aeneas/backends/lean"
+charon = "../../tools/aeneas/charon/bin/charon"
+aeneas = "../../tools/aeneas/bin/aeneas"
+verus = "../../tools/verus/verus"

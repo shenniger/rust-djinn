@@ -2878,14 +2878,39 @@ pub fn print_report(r: &SmokeReport, bounds: &Bounds, paths: &[String]) {
 /// Exit status: 0 every check ran and found nothing, 1 problems found, 3 nothing
 /// found but some checks were unsupported or inconclusive (an incomplete result).
 pub fn smoke_test(cfg: &Config, bounds: &Bounds) -> std::result::Result<u8, String> {
+    crate::expand::require(cfg)?;
     let texts = cfg.spec_texts()?;
     if texts.is_empty() {
         return Err(format!("{}: no `djinn! {{ … }}` declarations found", cfg.specs_display()));
     }
-    let paths: Vec<String> = texts.iter().map(|(f, _)| cfg.rel(&f.path)).collect();
+    let mut paths: Vec<String> = texts.iter().map(|(f, _)| cfg.rel(&f.path)).collect();
+    let files: Vec<std::path::PathBuf> = texts.iter().map(|(f, _)| f.path.clone()).collect();
     let srcs: Vec<String> = texts.into_iter().map(|(_, t)| t).collect();
     let deps = cfg.dep_sources()?;
-    let r = smoke_run_crate_with_features(&srcs, bounds, &cfg.features, &deps).map_err(|(i, e)| format!("{}:{e}", paths.get(i).cloned().unwrap_or_default()))?;
+    let r = smoke_run_crate_with_features(&srcs, bounds, &cfg.features, &deps).map_err(|e| match &e {
+        // a parse error in a synthetic file (`crate::expand`): at the user's token
+        (i, msg) => match msg.split_once(": error: ").and_then(|(lc, m)| lc.split_once(':').map(|(l, c)| (l.parse::<usize>().ok(), c.parse::<usize>().ok(), m))) {
+            Some((Some(l), Some(c), m)) if files.get(*i).is_some_and(|f| crate::expand::locate(cfg, f, l, c.saturating_sub(1)).is_some()) => {
+                format!("{}: error: {m}", crate::expand::locate(cfg, &files[*i], l, c.saturating_sub(1)).unwrap_or_default())
+            }
+            _ => format!("{}:{msg}", paths.get(*i).cloned().unwrap_or_default()),
+        },
+    })?;
+    // a declaration of a synthetic file is reported at the user's token
+    let mut r = r;
+    for d in &mut r.decls {
+        if let Some(at) = files.get(d.file).and_then(|f| crate::expand::locate(cfg, f, d.line, d.col.saturating_sub(1))) {
+            let mut parts = at.rsplitn(3, ':');
+            let (_, line, path) = (parts.next(), parts.next().and_then(|l| l.parse().ok()), parts.next());
+            if let (Some(line), Some(path)) = (line, path) {
+                let i = paths.iter().position(|p| p == path).unwrap_or_else(|| {
+                    paths.push(path.to_string());
+                    paths.len() - 1
+                });
+                (d.file, d.line) = (i, line);
+            }
+        }
+    }
     print_report(&r, bounds, &paths);
     Ok(match (r.all_ok, r.coverage().0) {
         (false, _) => 1,

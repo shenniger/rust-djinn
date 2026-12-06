@@ -46,6 +46,7 @@ annotations and proofs on the Rust itself.
 - **`no_std` crates:** [docs/NO_STD.md](docs/NO_STD.md)
 - **Checked calls at the glue boundary:** [docs/CHECKED_CALLS.md](docs/CHECKED_CALLS.md)
 - **The kernel audit:** [docs/KERNEL_AUDIT.md](docs/KERNEL_AUDIT.md)
+- **Macros that produce specification (new):** [docs/MACROS.md](docs/MACROS.md)
 
 _Note: This is research code and far from production-ready. Use at your own peril._
 
@@ -180,7 +181,7 @@ with Rust.
 ## This Repository
 
 ```
-docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md
+docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
 rust-djinn/        the tools (Cargo workspace)
   syntax/            parser, checks, lowering to Lean and to Verus, emitters
   macros/            the `djinn! { … }` macro

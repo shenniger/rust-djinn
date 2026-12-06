@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod bench;
 pub mod config;
+pub mod expand;
 pub mod guide;
 pub mod guide_verus;
 pub mod jail;

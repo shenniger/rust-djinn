@@ -41,6 +41,10 @@ pub(crate) struct Project {
     /// The Djinn dependencies' specifications (MODULES.md), for resolving
     /// `dep::name` and `use dep::name;` and for the staleness closure.
     pub(crate) deps: Vec<djinn_syntax::DepSources>,
+    /// The Djinn dependencies (any depth) whose specification macros
+    /// produce, each with its report: their declarations count as their
+    /// report recorded them (`check`).
+    pub(crate) dep_reports: Vec<(String, PathBuf)>,
 }
 
 pub(crate) fn project() -> Option<Project> {
@@ -86,9 +90,34 @@ pub(crate) fn project() -> Option<Project> {
     let ns = djinn_syntax::project::namespace(get("namespace").as_deref(), name);
     // the Djinn dependencies: from `cargo djinn`'s cache when it is current,
     // else from `cargo metadata` (a crate without dependencies asks nothing)
-    let deps = djinn_syntax::project::deps(&dir, Some(&dir.join(".djinnscratch"))).ok().and_then(|d| djinn_syntax::project::dep_sources(&d).ok()).unwrap_or_default();
+    let mut dep_list = djinn_syntax::project::deps(&dir, Some(&dir.join(".djinnscratch"))).unwrap_or_default();
+    // a dependency whose own files call macros: what it was verified with is
+    // its report (its own gate holds its expansion to it); its names are read
+    // from the synthetic files `cargo djinn` last wrote for it
+    // (`.djinnscratch/expand/deps/<dep>/`, docs/MACROS.md), where there are some
+    let mut dep_reports = Vec::new();
+    fn walk(ds: &mut [djinn_syntax::project::Dep], expanded: &std::path::Path, out: &mut Vec<(String, PathBuf)>) {
+        for d in ds {
+            let features: Features = d.features.iter().cloned().collect();
+            if djinn_syntax::project::uses_macros(&d.dir, &d.specs, &features) {
+                out.push((d.name.clone(), d.work_dir.join("report.toml")));
+                // `specs.json`: the files `cargo djinn expand` read it from, with their modules
+                let listed: Option<Vec<djinn_syntax::project::SpecFile>> = fs::read_to_string(expanded.join(&d.name).join("specs.json"))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+                    .map(|v| v.iter().filter_map(|x| Some(djinn_syntax::project::SpecFile { path: PathBuf::from(x.get("path")?.as_str()?), module: x.get("module").and_then(|m| m.as_str()).map(|m| m.to_string()) })).collect());
+                if let Some(l) = listed.filter(|l| l.iter().all(|f| f.path.is_file())) {
+                    d.specs = l;
+                }
+            }
+            walk(&mut d.deps, expanded, out);
+        }
+    }
+    walk(&mut dep_list, &dir.join(".djinnscratch").join("expand").join("deps"), &mut dep_reports);
+    let deps = djinn_syntax::project::dep_sources(&dep_list).unwrap_or_default();
     Some(Project {
         deps,
+        dep_reports,
         proofs,
         backend,
         ns,
@@ -119,16 +148,26 @@ fn gate_off(p: &Project) -> bool {
 /// The report's entries, and per declaration its `ok` verdict with the
 /// reasons it is not ok.
 fn read_report(p: &Project) -> Option<(HashMap<String, Entry>, HashMap<String, (bool, Vec<String>)>)> {
+    read_report_full(p).map(|(e, v, _)| (e, v))
+}
+
+/// `read_report`, and the canonical text of every macro expansion
+/// (`djinn::stmts!` / `djinn::expr!` piece) the verified declarations were
+/// filled with.
+fn read_report_full(p: &Project) -> Option<(HashMap<String, Entry>, HashMap<String, (bool, Vec<String>)>, Vec<String>)> {
     let text = fs::read_to_string(&p.report).ok()?;
     let v: toml::Value = toml::from_str(&text).ok()?;
     let mut entries = HashMap::new();
     let mut verdicts = HashMap::new();
+    let mut pieces = Vec::new();
     let evidence = v.get("run").and_then(|r| r.get("evidence")).and_then(|x| x.as_str()).unwrap_or("").to_string();
     verdicts.insert(EVIDENCE.to_string(), (true, vec![evidence]));
     for d in v.get("decl").and_then(|d| d.as_array()).into_iter().flatten() {
         let name = d.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
         let kind = d.get("kind").and_then(|x| x.as_str()).unwrap_or("func").to_string();
-        let tokens = d.get("tokens").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        // as the macro sees the declaration: the macro calls it hoists unexpanded
+        let tokens = d.get("written").or_else(|| d.get("tokens")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        pieces.extend(d.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())));
         let uses: Vec<String> = d.get("uses").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
         let ok = d.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
         let implemented = d.get("implemented").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -149,7 +188,34 @@ fn read_report(p: &Project) -> Option<(HashMap<String, Entry>, HashMap<String, (
         entries.insert(name.clone(), Entry { name: name.clone(), kind, tokens, uses });
         verdicts.insert(name, (ok, problems));
     }
-    Some((entries, verdicts))
+    Some((entries, verdicts, pieces))
+}
+
+/// What a `djinn::stmts!` / `djinn::expr!` piece expands to in an ordinary
+/// build: the trackers `check` emits, and a `compile_error!` when the gate
+/// is on and the last verify filled no macro call with this text. The
+/// `djinn!` macro sees a declaration with its macro calls unexpanded; this
+/// is where a change in what such a call expands to (a macro's definition
+/// edited) stops the build, as a change in the declaration itself does.
+pub fn check_piece(kind: &str, canonical: &str, project: Option<&Project>) -> proc_macro2::TokenStream {
+    let mut out = check(&[], project);
+    let Some(p) = project else { return out };
+    if out.is_empty() || gate_off(p) {
+        return out;
+    }
+    let ok = match read_report_full(p) {
+        Some((_, _, pieces)) => pieces.iter().any(|x| x == canonical),
+        None => false,
+    };
+    if !ok {
+        let msg = format!(
+            "djinn: this macro's expansion (`djinn::{kind}! {{ {} }}`) is not the one the declaration using it was verified with ({}); run `cargo djinn implement`",
+            if canonical.len() > 120 { format!("{} …", &canonical[..canonical.char_indices().take_while(|(i, _)| *i < 120).last().map(|(i, c)| i + c.len_utf8()).unwrap_or(0)]) } else { canonical.to_string() },
+            p.report_rel
+        );
+        out.extend(quote! { compile_error!(#msg); });
+    }
+    out
 }
 
 /// The verdicts map's entry for the report's fingerprint (no declaration has this name).
@@ -204,11 +270,46 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     });
     // the current declarations: the whole specification when it parses
     // (a used declaration may live in another block), else this block
-    let current: HashMap<String, Entry> = {
-        let all = p.texts().map(|t| djinn_syntax::project::index_crate_with_features(&t, &p.features, &p.deps)).unwrap_or_default();
+    // — and this block's own that no file declares, as the macro received
+    // them: a block another macro produced has no text in any file
+    let texts = p.texts();
+    let macro_calls = texts.as_ref().and_then(|t| djinn_syntax::parse_crate_with_features(t, &p.features, &p.deps).ok()).is_some_and(|prog| prog.macro_calls);
+    let mut current: HashMap<String, Entry> = {
+        let all = texts.map(|t| djinn_syntax::project::index_crate_with_features(&t, &p.features, &p.deps)).unwrap_or_default();
         let v = if all.is_empty() { index(decls) } else { all };
         v.into_iter().map(|e| (e.name.clone(), e)).collect()
     };
+    for e in index(decls) {
+        current.entry(e.name.clone()).or_insert(e);
+    }
+    // a dependency whose specification macros produce has no full text here
+    // (its files hold the calls, not what they expand to): its declarations
+    // are as its own report records them, which its own build holds its
+    // expansion to
+    for (dep, report) in &p.dep_reports {
+        let Some(v) = fs::read_to_string(report).ok().and_then(|t| toml::from_str::<toml::Value>(&t).ok()) else { continue };
+        // its own declarations (an ambient function keeps its plain name, as here)
+        let decls: Vec<&toml::Value> = v.get("decl").and_then(|d| d.as_array()).into_iter().flatten().filter(|d| d.get("kind").and_then(|x| x.as_str()) != Some("ambient")).collect();
+        let local: std::collections::HashSet<&str> = decls.iter().filter_map(|d| d.get("name").and_then(|x| x.as_str())).filter(|n| !n.contains("::")).collect();
+        let q = |n: &str| if local.contains(n) { format!("{dep}::{n}") } else { n.to_string() };
+        for d in &decls {
+            let Some(name) = d.get("name").and_then(|x| x.as_str()).filter(|n| !n.contains("::")) else { continue };
+            let kind = d.get("kind").and_then(|x| x.as_str()).unwrap_or("func").to_string();
+            let tokens = d.get("tokens").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let uses = d.get("uses").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str()).map(|u| q(u)).collect();
+            current.insert(q(name), Entry { name: q(name), kind, tokens, uses });
+        }
+    }
+    // a callee that another macro produces has no text in any file and is
+    // not in this block: its own invocation's gate judges it, so here it
+    // counts as the report recorded it
+    if macro_calls {
+        if let Some((entries, _)) = &report {
+            for (n, e) in entries {
+                current.entry(n.clone()).or_insert_with(|| e.clone());
+            }
+        }
+    }
     // implementations of functions the specification no longer declares: live,
     // unverifiable code until `translate` archives them — unless other solution
     // code calls them (then they are helpers of verified functions)

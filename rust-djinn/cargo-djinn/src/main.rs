@@ -1,5 +1,6 @@
 //! `cargo djinn` — the Djinn driver (Lean/Aeneas or Verus, `--backend`).
 //!
+//! expand               read the specification from the crate's expansion (djinn-expand) and say what macros add
 //! translate            emit the trusted Lean files and the harness guide
 //! verify [--jail DIR]  the whole gate; exit 0 iff PASS, 3 if only the specification
 //!                      is verified (some `fn` not implemented yet), 1 otherwise
@@ -26,6 +27,9 @@ fn usage() -> ExitCode {
                                                the backend of the last report
   --no-default-features / --features LIST      verify/implement a specific Cargo feature profile (non-default
                                                feature sets use djinn/profiles/<profile>/{{solution,proofs,report.toml}})
+  expand [--show NAME]                         the specification as rustc expands it, declarations macros produce
+                                               included (needs djinn-expand; see docs/MACROS.md); --show: one
+                                               declaration as verified, and where it comes from
   translate
   verify [--jail DIR]                          exit status: 0 PASS, 1 FAIL, 3 specification verified
                                                but some fn not implemented yet (not a PASS)
@@ -103,6 +107,7 @@ fn main() -> ExitCode {
     let mut local = false;
     let mut quick = false;
     let mut no_replay = false;
+    let mut show: Option<String> = None;
     let mut side = optimize::Side::default();
     // `claude|codex|omp`, `none`/`off`
     let parse_agent = |v: &str| -> Option<Option<agent::Agent>> {
@@ -148,6 +153,7 @@ fn main() -> ExitCode {
             "--local" => local = true,
             "--quick" => quick = true,
             "--no-replay" => no_replay = true,
+            "--show" => show = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
             "--postmortem-agent" => match next(&mut i, &args).as_deref().map(|v| parse_agent(v)) {
                 Ok(Some(a)) => {
                     side.postmortem_off = a.is_none();
@@ -243,6 +249,10 @@ fn main() -> ExitCode {
     }
     let r: Result<bool, String> = match cmd.as_deref() {
         Some("translate") => verify::translate(&cfg, &mut verify::Log::new(true)).map(|_| true),
+        Some("expand") => match &show {
+            Some(n) => cargo_djinn::expand::show(&cfg, n),
+            None => cargo_djinn::expand::command(&cfg),
+        },
         Some("clean") if list_backups => agent::list_backups(&cfg).map(|_| true),
         Some("clean") => match restore {
             Some(id) => match agent::restore(&cfg, id.as_deref()) {

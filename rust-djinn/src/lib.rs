@@ -55,4 +55,4 @@ impl core::error::Error for PreconditionFailed {}
 
 #[doc(hidden)]
 pub use djinn_macros::__solution_no_std;
-pub use djinn_macros::{djinn, func, no_std_mod, rel, solution};
+pub use djinn_macros::{djinn, expr, func, no_std_mod, rel, solution, stmts};

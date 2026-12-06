@@ -1,0 +1,5 @@
+# The nightly Charon is built on (tools/aeneas/charon/rust-toolchain): the
+# driver links librustc_driver of exactly this toolchain.
+[toolchain]
+channel = "nightly-2026-09-17"
+components = ["rustc-dev", "llvm-tools", "rust-src"]

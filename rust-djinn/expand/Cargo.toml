@@ -1,0 +1,17 @@
+[package]
+name = "djinn-expand"
+version = "0.1.0"
+edition = "2021"
+description = "rustc as a library, stopped after macro expansion: reads the specification a djinn crate expands to"
+
+# Not a member of the stable workspace: it links rustc's own crates
+# (`rustc_private`) and so is built on the pinned nightly in `rust-toolchain.toml`.
+[workspace]
+
+[[bin]]
+name = "djinn-expand"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

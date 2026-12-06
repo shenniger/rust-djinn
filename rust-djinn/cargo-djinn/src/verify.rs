@@ -53,6 +53,16 @@ pub struct DeclStatus {
     pub obligations: Vec<String>,
     /// The declaration's tokens as verified (canonical text, see `project::canonical`).
     pub tokens: String,
+    /// For a declaration whose macro calls were filled in from the crate's
+    /// expansion: its tokens as written, calls unexpanded — what the
+    /// `djinn!` macro sees, and the build gate compares against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+    /// The canonical text of each expansion it was filled with, as the
+    /// `djinn::stmts!` / `djinn::expr!` macro sees it: the build gate checks
+    /// a macro's expansion against these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<String>,
     /// Declarations it mentions.
     pub uses: Vec<String>,
     /// Implemented (if a func) and every obligation of it and of what it uses proved.
@@ -106,6 +116,10 @@ struct DeclEntry {
     ok: bool,
     uses: Vec<String>,
     tokens: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pieces: Vec<String>,
     /// short obligation name → status
     obligations: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -153,7 +167,7 @@ impl Report {
                 obligations.insert(full.clone(), st);
                 names.push(full);
             }
-            declarations.push(DeclStatus { name: d.name, kind: d.kind, implemented: d.implemented, obligations: names, tokens: d.tokens, uses: d.uses, ok: d.ok, weak: d.weakly_specified });
+            declarations.push(DeclStatus { name: d.name, kind: d.kind, implemented: d.implemented, obligations: names, tokens: d.tokens, written: d.written, pieces: d.pieces, uses: d.uses, ok: d.ok, weak: d.weakly_specified });
         }
         let log_tail = fs::read_to_string(Report::log_path(cfg)).map(|t| t.lines().map(|s| s.to_string()).collect()).unwrap_or_default();
         let backend = Backend::parse(&f.run.backend).unwrap_or(Backend::Lean);
@@ -189,6 +203,8 @@ impl Report {
                 ok: d.ok,
                 uses: d.uses.clone(),
                 tokens: d.tokens.clone(),
+                written: d.written.clone(),
+                pieces: d.pieces.clone(),
                 obligations: d
                     .obligations
                     .iter()
@@ -245,7 +261,12 @@ impl Report {
 
 pub(crate) fn fail_at(cfg: &Config, e: djinn_syntax::Error) -> String {
     let s = e.span.start();
-    let file = cfg.specs().get(e.file).map(|f| f.path.display().to_string()).unwrap_or_else(|| cfg.specs_display());
+    let spec = cfg.specs().get(e.file).cloned();
+    // in a synthetic file (`crate::expand`): at the user's token
+    if let Some(at) = spec.as_ref().and_then(|f| crate::expand::locate(cfg, &f.path, s.line, s.column)) {
+        return format!("{at}: error: {}", e.msg);
+    }
+    let file = spec.map(|f| f.path.display().to_string()).unwrap_or_else(|| cfg.specs_display());
     format!("{file}:{}:{}: error: {}", s.line, s.column + 1, e.msg)
 }
 
@@ -422,6 +443,7 @@ fn rust_paths(cfg: &Config, specs: &[SpecFile], prog: &Program) -> HashMap<Strin
 
 /// Parse the specification files into one program.
 pub fn parse_spec(cfg: &Config) -> Result<Program, String> {
+    crate::expand::require(cfg)?;
     let texts = cfg.spec_texts()?;
     let srcs: Vec<String> = texts.into_iter().map(|(_, t)| t).collect();
     let deps = cfg.dep_sources()?;
@@ -580,6 +602,8 @@ pub fn decl_statuses(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, 
                 implemented: d.kind == Kind::Rel || d.dep.is_some() || fns.contains(&name),
                 obligations: emit::obligations(&cx, d).into_iter().map(|o| o.name).collect(),
                 tokens: entries.get(&name).map(|e| e.tokens.clone()).unwrap_or_default(),
+                written: crate::expand::written(cfg, &name),
+                pieces: crate::expand::pieces(cfg, &name),
                 uses: entries.get(&name).map(|e| e.uses.clone()).unwrap_or_default(),
                 ok: false,
                 weak: d.weakly_specified,
@@ -592,7 +616,7 @@ pub fn decl_statuses(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, 
     let mut ambient: Vec<&djinn_syntax::project::Entry> = entries.values().filter(|e| e.kind == "ambient" && lowered.iter().any(|d| d.ambient_calls.contains(&e.name))).collect();
     ambient.sort_by(|a, b| a.name.cmp(&b.name));
     for e in ambient {
-        v.push(DeclStatus { name: e.name.clone(), kind: "ambient".into(), implemented: true, obligations: vec![], tokens: e.tokens.clone(), uses: e.uses.clone(), ok: true, weak: false });
+        v.push(DeclStatus { name: e.name.clone(), kind: "ambient".into(), implemented: true, obligations: vec![], tokens: e.tokens.clone(), written: None, pieces: vec![], uses: e.uses.clone(), ok: true, weak: false });
     }
     v
 }
@@ -1233,7 +1257,10 @@ fn write_dep_materials(cfg: &Config, prog: &Program, names: &HashMap<String, Str
     let used: std::collections::BTreeSet<&str> = prog.decls.iter().filter_map(|d| d.krate.as_deref()).collect();
     let deps_dir = cfg.lean_dir().join("Deps");
     let _ = fs::remove_dir_all(&deps_dir);
-    for dep in cfg.deps.iter().filter(|d| used.contains(d.name.as_str())) {
+    // as read for the specification: a dependency whose specification macros
+    // produce shows its expansion
+    let deps = crate::expand::deps(cfg)?;
+    for dep in deps.iter().filter(|d| used.contains(d.name.as_str())) {
         let dir = deps_dir.join(&dep.name);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let mut spec = String::new();
@@ -1556,7 +1583,7 @@ pub(crate) fn no_std_check(cfg: &Config, log: &mut Log) -> Result<(), String> {
     if !declares_std_feature(&cfg.crate_dir) {
         return Ok(());
     }
-    let mut files: Vec<std::path::PathBuf> = cfg.specs().into_iter().map(|f| f.path).collect();
+    let mut files: Vec<std::path::PathBuf> = cfg.spec_sources().into_iter().map(|f| f.path).collect();
     rs_files(&cfg.solution_dir(), &mut files);
     let bad = mentions_std_feature(&files);
     if !bad.is_empty() {

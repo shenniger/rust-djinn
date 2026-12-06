@@ -1286,6 +1286,15 @@ mod tests {
     }
 
     #[test]
+    fn a_macro_call_is_never_executable() {
+        // in the `requires` itself, or in a relation it reaches: no `_pre` (fail-closed)
+        assert!(pre("djinn! { #[requires(big!(x))] pub fn f(x: u32) -> r: u32 { r == x; } }", "f").is_err());
+        assert!(pre("djinn! { pub rel ok(x: u32) -> b: bool { b == small!(x); } #[requires(ok(x))] pub fn f(x: u32) -> r: u32 { r == x; } }", "f").is_err());
+        // in the body only: the `requires` is executable as written
+        assert!(pre("djinn! { #[requires(x > 1)] pub fn f(x: u32) -> r: u32 { within!(r, 0, x); } }", "f").is_ok());
+    }
+
+    #[test]
     fn arithmetic_and_chains() {
         let s = pre("djinn! { #[requires(0 <= n <= a.len())] #[requires((n + 3) * 2 - k / 4 % 3 < 2.pow(k) && !(k == 7 || k > 60))] pub fn f(a: &[u8], n: u64, k: u32) -> r: u8 { r == 0; } }", "f").unwrap();
         assert!(s.contains("checked_add") && s.contains("checked_div_euclid") && s.contains("checked_rem_euclid") && s.contains("checked_pow"), "{s}");

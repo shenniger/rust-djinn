@@ -44,6 +44,10 @@ pub struct Config {
     pub aeneas_lean: Option<String>,
     pub charon: String,
     pub aeneas: String,
+    /// The `djinn-expand` driver (`expand` in the metadata, `DJINN_EXPAND`, or
+    /// `djinn-expand` on `PATH`; `off` reads the source files only): see
+    /// `crate::expand`.
+    pub expand: String,
     /// Path of the performance workload function inside the crate, e.g. `bench::workload`.
     pub bench: Option<String>,
     /// `bench_heldout = "bench::workload_heldout"`: the same workload over the held-out set
@@ -183,12 +187,25 @@ impl Config {
     }
     /// The specification files, scanned afresh on each call (a file may
     /// gain or lose its `djinn!` blocks while the LSP runs).
+    ///
+    /// With the crate's expansion (`crate::expand`), a file whose
+    /// declarations macros change is replaced by its synthetic counterpart,
+    /// and macro output elsewhere adds synthetic files; a crate without
+    /// macro-produced specification gets exactly `spec_sources`.
     pub fn specs(&self) -> Vec<SpecFile> {
+        match crate::expand::synthetic(self) {
+            Ok(Some(s)) => s.specs.clone(),
+            _ => self.spec_sources(),
+        }
+    }
+    /// The user's specification files, as written (what a jail protects and
+    /// restores).
+    pub fn spec_sources(&self) -> Vec<SpecFile> {
         djinn_syntax::project::spec_files(&self.crate_dir, self.spec_manual.as_deref())
     }
     /// The specification files' paths, for messages: `src/a.rs, src/b.rs`.
     pub fn specs_display(&self) -> String {
-        let v: Vec<String> = self.specs().iter().map(|f| self.rel(&f.path)).collect();
+        let v: Vec<String> = self.spec_sources().iter().map(|f| self.rel(&f.path)).collect();
         if v.is_empty() {
             match &self.spec_manual {
                 Some(m) => m.join(", "),
@@ -204,7 +221,9 @@ impl Config {
         if let Some(e) = &self.deps_error {
             return Err(format!("the crate's Djinn dependencies could not be resolved: {e}"));
         }
-        djinn_syntax::project::dep_sources(&self.deps)
+        // a dependency whose specification macros produce: its expansion
+        // (`crate::expand::deps`)
+        djinn_syntax::project::dep_sources(&crate::expand::deps(self)?)
     }
     /// The specification files' texts, in the order of `specs`.
     pub fn spec_texts(&self) -> Result<Vec<(SpecFile, String)>, String> {
@@ -355,6 +374,7 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         aeneas_lean,
         charon: abs_tool(&crate_dir, get("charon").or_else(|| env("DJINN_CHARON")).unwrap_or_else(|| "charon".into())),
         aeneas: abs_tool(&crate_dir, get("aeneas").or_else(|| env("DJINN_AENEAS")).unwrap_or_else(|| "aeneas".into())),
+        expand: abs_tool(&crate_dir, get("expand").or_else(|| env("DJINN_EXPAND")).unwrap_or_else(|| "djinn-expand".into())),
         bench: get("bench").or_else(|| env("DJINN_BENCH")),
         bench_heldout: get("bench_heldout"),
         in_jail: meta.get("in_jail").and_then(|v| v.as_bool()).unwrap_or(false),

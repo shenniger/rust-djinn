@@ -158,6 +158,22 @@ brew install z3            # macOS
 sudo apt install z3        # Debian and Ubuntu
 ```
 
+### djinn-expand (only for specifications that macros produce)
+
+`rust-djinn/expand` is a small rustc driver that reads the specification
+from the crate's macro expansion. It is built on Charon's nightly, outside
+the stable workspace:
+
+```sh
+# in the checkout:
+cd rust-djinn/expand && cargo build --release
+```
+
+and named with `DJINN_EXPAND=<checkout>/rust-djinn/expand/target/release/djinn-expand`,
+`expand = "…"` in `[package.metadata.djinn]`, or put on `PATH`. Without it,
+everything works as before except declarations that call macros; see
+[MACROS.md](MACROS.md).
+
 ### Telling the tools where things are
 
 Each crate names its tool paths in `Cargo.toml`, relative to the crate

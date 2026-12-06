@@ -21,7 +21,7 @@
 //!   with `checked_calls = false` in `[package.metadata.djinn]`.
 
 
-use djinn_syntax::{parse_block_with_features, parse_decl_with_features, Decl, Features, Kind, Program};
+use djinn_syntax::{parse_block_full, parse_decl_with_features, Decl, Features, Kind, Program};
 use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
 
@@ -35,14 +35,15 @@ fn active_features(project: Option<&gate::Project>) -> Features {
     }
 }
 
-/// `djinn! { … }`: any number of `fn` / `rel` items.
+/// `djinn! { … }`: any number of `fn` / `rel` items, and macro calls among
+/// them, which are hoisted to item position for rustc to expand.
 #[proc_macro]
 pub fn djinn(input: TokenStream) -> TokenStream {
     let tokens: proc_macro2::TokenStream = input.into();
     let project = gate::project();
     let features = active_features(project.as_ref());
-    match parse_block_with_features(tokens, &features) {
-        Ok(decls) => expand_all_with(&decls, project.as_ref()).into(),
+    match parse_block_full(tokens, &features) {
+        Ok(block) => expand_all_with(&block.decls, &block.hoisted, project.as_ref()).into(),
         Err(e) => {
             let msg = e.msg;
             quote_spanned! { e.span => compile_error!(#msg); }.into()
@@ -180,7 +181,7 @@ fn expand(kind: Kind, input: TokenStream) -> TokenStream {
     let project = gate::project();
     let features = active_features(project.as_ref());
     match parse_decl_with_features(kind, tokens, &features) {
-        Ok(Some(d)) => expand_all_with(std::slice::from_ref(&d), project.as_ref()).into(),
+        Ok(Some(d)) => expand_all_with(std::slice::from_ref(&d), &[], project.as_ref()).into(),
         Ok(None) => TokenStream::new(),
         Err(e) => {
             let msg = e.msg;
@@ -251,25 +252,121 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
     None
 }
 
-fn expand_all_with(decls: &[Decl], project: Option<&gate::Project>) -> proc_macro2::TokenStream {
+/// Is this expansion `djinn-expand`'s (`cargo djinn expand`)? Then each
+/// declaration is also left behind as a trace (`trace`) for it to read. The
+/// rest of the expansion is the ordinary one (rustc resolves the crate's
+/// names before the driver reads it), and every other build (`cargo build`,
+/// Charon's) expands as if the macro system did not exist, apart from the
+/// hoisted calls of a block that has any.
+fn under_driver() -> bool {
+    std::env::var_os("DJINN_EXPAND_OUT").is_some()
+}
+
+fn expand_all_with(decls: &[Decl], hoisted: &[proc_macro2::TokenStream], project: Option<&gate::Project>) -> proc_macro2::TokenStream {
     // the whole specification (every block and file, under the active features), parsed once per block
     let texts = project.and_then(|p| p.texts());
     let whole: Option<Program> = project.zip(texts.as_ref()).and_then(|(p, t)| djinn_syntax::parse_crate_with_features(t, &p.features, &p.deps).ok());
-    if let Some(e) = check_calls(decls, whole.as_ref()) {
-        let msg = e.msg;
-        return quote_spanned! { e.span => compile_error!(#msg); };
+    // a call to a name no file declares may be one a macro produces: then
+    // the judge is `cargo djinn`, once it has read the crate's expansion
+    let hoists = !hoisted.is_empty() || decls.iter().any(|d| !d.calls.is_empty()) || whole.as_ref().is_some_and(|w| w.macro_calls);
+    if !hoists {
+        if let Some(e) = check_calls(decls, whole.as_ref()) {
+            let msg = e.msg;
+            return quote_spanned! { e.span => compile_error!(#msg); };
+        }
     }
     let mut out = gate::check(decls, project);
     // `None` when the project layout is unknown (no Cargo.toml metadata): then
     // every `fn` delegates, as it always did
     let implemented: Option<Vec<String>> = project.map(|p| djinn_syntax::project::solution_fns_in(&p.solution));
     for d in decls {
+        if under_driver() {
+            out.extend(trace(d));
+        }
+        // the macro calls inside a declaration, right after its trace:
+        // rustc expands them in place, so that their pieces follow it in the
+        // expanded crate in the order of the calls (in an ordinary build the
+        // gate checks a piece's text against the report: `gate::check_piece`)
+        for call in &d.calls {
+            out.extend(quote! { #call ; });
+        }
         out.extend(stub(d, &implemented));
+    }
+    // the macro calls among the block's items, in item position
+    for call in hoisted {
+        out.extend(quote! { #call ; });
     }
     if emit_companions(project) {
         out.extend(companions(decls, whole, texts.as_deref().unwrap_or(&[]), project));
     }
     out
+}
+
+/// `djinn::stmts! { … }`: what a macro in statement position expands to —
+/// constraint statements, which `cargo djinn` puts in the place of the call
+/// (read from the crate's expansion, where this leaves them as a trace,
+/// `__djinn_stmts_<hash>`). Macro calls inside are hoisted like a
+/// declaration's. In an ordinary build: the gate's check of the text
+/// against the last verify, and the hoisted calls.
+#[proc_macro]
+pub fn stmts(input: TokenStream) -> TokenStream {
+    piece("stmts", input.into()).into()
+}
+
+/// `djinn::expr! { … }`: what a macro in expression position expands to —
+/// an expression of the constraint language, put in the place of the call
+/// in parentheses (traced as `__djinn_expr_<hash>`).
+#[proc_macro]
+pub fn expr(input: TokenStream) -> TokenStream {
+    piece("expr", input.into()).into()
+}
+
+fn piece(kind: &str, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    let mut calls = Vec::new();
+    let _ = djinn_syntax::parse::strip_macro_calls(tokens.clone(), &mut calls);
+    let canonical = djinn_syntax::project::canonical(&tokens);
+    let mut out = if under_driver() {
+        let name = proc_macro2::Ident::new(&format!("__djinn_{kind}_{:08x}", hash(&canonical)), proc_macro2::Span::call_site());
+        quote! {
+            #[doc(hidden)]
+            #[allow(unused_macros)]
+            macro_rules! #name { () => { #tokens } }
+        }
+    } else {
+        gate::check_piece(kind, &canonical, gate::project().as_ref())
+    };
+    for call in &calls {
+        out.extend(quote! { #call ; });
+    }
+    out
+}
+
+/// FNV-1a, 32 bits: a trace's suffix.
+fn hash(s: &str) -> u32 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h as u32
+}
+
+/// The trace of a declaration: its tokens as written, left in the expansion
+/// as the transcriber of a `macro_rules!` that nothing invokes. Such a body
+/// is balanced token trees that rustc never parses as Rust, so the
+/// specification survives expansion with every token's span, where
+/// `djinn-expand` (rustc as a library, stopped after expansion) reads it
+/// from the crate — whether the block was typed into a source file or
+/// produced by another macro. The suffix keeps two declarations of one name
+/// in different blocks apart.
+fn trace(d: &Decl) -> proc_macro2::TokenStream {
+    let tokens = &d.tokens;
+    let name = proc_macro2::Ident::new(&format!("__djinn_decl_{}_{:08x}", d.name, hash(&d.source)), proc_macro2::Span::call_site());
+    quote! {
+        #[doc(hidden)]
+        #[allow(unused_macros)]
+        macro_rules! #name { () => { #tokens } }
+    }
 }
 
 /// The boundary companions (`<f>_pre`, `<f>_checked`; see
@@ -428,11 +525,11 @@ mod tests {
             pub rel g(n: u8) { n > 0; }
         })
         .unwrap();
-        let normal = expand_all_with(&decls, gate::project().as_ref()).to_string();
+        let normal = expand_all_with(&decls, &[], gate::project().as_ref()).to_string();
         assert!(normal.contains("fn f_pre") && normal.contains("fn f_checked") && normal.contains(":: djinn :: PreconditionFailed"), "{normal}");
         assert!(!normal.contains("g_checked"), "relations have none");
         std::env::set_var("CHARON_DJINN_TEST", "1");
-        let charon = expand_all_with(&decls, gate::project().as_ref()).to_string();
+        let charon = expand_all_with(&decls, &[], gate::project().as_ref()).to_string();
         std::env::remove_var("CHARON_DJINN_TEST");
         assert!(charon.contains("fn f_checked"), "{charon}");
         let implemented = gate::project().map(|p| djinn_syntax::project::solution_fns_in(&p.solution));

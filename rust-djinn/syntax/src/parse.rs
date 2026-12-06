@@ -10,6 +10,35 @@ use quote::ToTokens;
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 
+/// What a macro call inside a declaration is parsed as (`__djinn_macro_call()`):
+/// a call of a function nothing declares, so that the declaration parses
+/// with the call in a statement or an expression position, and anything that
+/// would lower it without its expansion (the Lean lowering, an executable
+/// precondition) refuses it instead of reading it as some constraint.
+pub const MACRO_CALL: &str = "__djinn_macro_call";
+
+/// `__djinn_splice { … }`: statements that stand where one statement stood.
+/// `cargo djinn` writes it in place of a statement macro's call when it puts
+/// the macro's expansion back: in a statement list its statements are
+/// spliced in (all of them under the call's `#[cfg(..)]`), after `c =>` they
+/// are all implied. Not something to write by hand.
+pub const SPLICE: &str = "__djinn_splice";
+
+/// A `djinn! { … }` block: its declarations, and the macro calls among them
+/// (`family!(u8);`), which the block cannot expand itself. The `djinn!`
+/// macro re-emits each call in item position, where rustc expands it; what
+/// it produces (a `djinn!` block, as a rule) joins the specification through
+/// the crate's expansion (`djinn-expand`).
+pub struct Block {
+    pub decls: Vec<Decl>,
+    /// The block's `use dep::…;` items: local name → `dep::name` (see
+    /// `parse_block_items_with_features`).
+    pub imports: Vec<(String, String)>,
+    /// The enabled calls, as written: `path ! (…)` or `path ! { … }`, without
+    /// a trailing `;`.
+    pub hoisted: Vec<TokenStream>,
+}
+
 /// Parse a `djinn! { … }` block: a sequence of items, each
 /// `[#[attr]…] [pub] (fn|rel) name(params) [-> [out:] T] { constraints }`.
 pub fn parse_block(tokens: TokenStream) -> Result<Vec<Decl>> {
@@ -24,9 +53,16 @@ pub fn parse_block_with_features(tokens: TokenStream, features: &Features) -> Re
 /// The block's declarations and its `use dep::{a, b};` / `use dep::*;` items
 /// (local name → `dep::name`; `*` is recorded as `(dep, "dep::*")`).
 pub fn parse_block_items_with_features(tokens: TokenStream, features: &Features) -> Result<(Vec<Decl>, Vec<(String, String)>)> {
+    parse_block_full(tokens, features).map(|b| (b.decls, b.imports))
+}
+
+/// Parse a `djinn! { … }` block under `features`, keeping the macro calls
+/// among its items.
+pub fn parse_block_full(tokens: TokenStream, features: &Features) -> Result<Block> {
     let tts: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = Vec::new();
     let mut imports = Vec::new();
+    let mut hoisted = Vec::new();
     let mut i = 0;
     while i < tts.len() {
         let start = i;
@@ -46,6 +82,21 @@ pub fn parse_block_items_with_features(tokens: TokenStream, features: &Features)
         while i < tts.len() && is_punct(&tts[i], '#') {
             i += 2; // `#` and the `[…]` group
         }
+        // a macro call: a path, `!`, a delimited group, and `;` unless the
+        // group is braced; `#[cfg(..)]` alone may stand before it
+        if let Some(end) = macro_call_end(&tts, i) {
+            let (attrs, _) = cfg::parse_leading_attrs_tts(&tts, start)?;
+            cfg::only_cfg(&attrs, "macro call among the declarations")?;
+            let enabled = cfg::attrs_enabled(&attrs, features, cfg::CfgScope::Spec)?;
+            if enabled {
+                hoisted.push(tts[i..end].iter().cloned().collect());
+            }
+            i = end;
+            if i < tts.len() && is_punct(&tts[i], ';') {
+                i += 1;
+            }
+            continue;
+        }
         // visibility
         if i < tts.len() && is_ident(&tts[i], "pub") {
             i += 1;
@@ -57,7 +108,7 @@ pub fn parse_block_items_with_features(tokens: TokenStream, features: &Features)
         let kind = match tts.get(i) {
             Some(t) if is_ident(t, "fn") => Kind::Func,
             Some(t) if is_ident(t, "rel") => Kind::Rel,
-            Some(t) => return Err(Error::new(t.span(), "expected `fn` or `rel` (after optional attributes and `pub`)")),
+            Some(t) => return Err(Error::new(t.span(), "expected `fn`, `rel`, `use` or a macro call (after optional attributes and `pub`)")),
             None => break,
         };
         // the item ends with its body: the first brace group after the keyword
@@ -68,19 +119,24 @@ pub fn parse_block_items_with_features(tokens: TokenStream, features: &Features)
         if j >= tts.len() {
             return Err(Error::new(tts[kw_pos].span(), "declaration has no `{ … }` body"));
         }
-        let mut item: Vec<TokenTree> = tts[start..=j].to_vec();
+        // doc comments say nothing to the specification: not part of its
+        // text, its trace or its canonical form
+        let mut item: Vec<TokenTree> = strip_doc_attrs(tts[start..=j].to_vec());
         let source = crate::project::canonical_trees(&item);
+        let written: TokenStream = item.iter().cloned().collect();
         // `rel` is our keyword: hand `parse_decl` a Rust-shaped header
         if kind == Kind::Rel {
-            item[kw_pos - start] = TokenTree::Ident(Ident::new("fn", tts[kw_pos].span()));
+            let at = kw_pos - start - (tts[start..=j].len() - item.len());
+            item[at] = TokenTree::Ident(Ident::new("fn", tts[kw_pos].span()));
         }
         if let Some(mut d) = parse_decl_with_features(kind, item.into_iter().collect(), features)? {
             d.source = source;
+            d.tokens = written;
             out.push(d);
         }
         i = j + 1;
     }
-    Ok((out, imports))
+    Ok(Block { decls: out, imports, hoisted })
 }
 
 /// `use dep::name;`, `use dep::{a, b as c};`, `use dep::*;` → (local name,
@@ -118,14 +174,105 @@ fn use_imports(t: &syn::UseTree, krate: Option<&str>, out: &mut Vec<(String, Str
     }
 }
 
+/// Identifiers that are never the name of a macro called in a constraint
+/// (`if !(c) { … }` is no call of `if!`).
+const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "any", "cases", "where", "not", "true", "false", "fn", "rel", "pub"];
+
+/// Is a macro call at `at`: `a::b ! (…)` / `[…]` / `{…}`? The index past its
+/// group. The same rule as `cargo djinn`'s when it fills the calls back in.
+pub fn macro_call_end(tts: &[TokenTree], at: usize) -> Option<usize> {
+    let mut i = at;
+    // the path: `::`? ident (`::` ident)*
+    if i + 1 < tts.len() && is_punct(&tts[i], ':') && is_punct(&tts[i + 1], ':') {
+        i += 2;
+    }
+    loop {
+        match tts.get(i) {
+            Some(TokenTree::Ident(id)) if !NOT_MACROS.contains(&id.to_string().as_str()) => i += 1,
+            _ => return None,
+        }
+        if i + 1 < tts.len() && is_punct(&tts[i], ':') && is_punct(&tts[i + 1], ':') {
+            i += 2;
+            continue;
+        }
+        break;
+    }
+    if !is_punct(tts.get(i)?, '!') {
+        return None;
+    }
+    match tts.get(i + 1) {
+        Some(TokenTree::Group(g)) if g.delimiter() != Delimiter::None => Some(i + 2),
+        _ => None,
+    }
+}
+
+/// The tokens with every macro call (`path ! (…)`, in a constraint or an
+/// attribute, at any depth) replaced by `__djinn_macro_call()` (`MACRO_CALL`);
+/// the calls, in token order, go to `calls`.
+pub fn strip_macro_calls(tokens: TokenStream, calls: &mut Vec<TokenStream>) -> TokenStream {
+    let tts: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tts.len() {
+        if let Some(end) = macro_call_end(&tts, i) {
+            calls.push(tts[i..end].iter().cloned().collect());
+            let sp = tts[i].span();
+            out.push(TokenTree::Ident(Ident::new(MACRO_CALL, sp)));
+            let mut g = Group::new(Delimiter::Parenthesis, TokenStream::new());
+            g.set_span(sp);
+            out.push(TokenTree::Group(g));
+            i = end;
+            continue;
+        }
+        match &tts[i] {
+            TokenTree::Group(g) => {
+                let mut ng = Group::new(g.delimiter(), strip_macro_calls(g.stream(), calls));
+                ng.set_span(g.span());
+                out.push(TokenTree::Group(ng));
+            }
+            t => out.push(t.clone()),
+        }
+        i += 1;
+    }
+    out.into_iter().collect()
+}
+
+/// The declaration without its doc comments (`#[doc = …]` among the leading
+/// attributes).
+pub fn strip_doc_attrs(tts: Vec<TokenTree>) -> Vec<TokenTree> {
+    let is_doc = |g: &TokenTree| match g {
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => matches!(g.stream().into_iter().next(), Some(TokenTree::Ident(i)) if i == "doc"),
+        _ => false,
+    };
+    if !tts.iter().any(is_doc) {
+        return tts;
+    }
+    let mut out = Vec::with_capacity(tts.len());
+    let mut i = 0;
+    while i + 1 < tts.len() && is_punct(&tts[i], '#') && matches!(&tts[i + 1], TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket) {
+        if !is_doc(&tts[i + 1]) {
+            out.push(tts[i].clone());
+            out.push(tts[i + 1].clone());
+        }
+        i += 2;
+    }
+    out.extend(tts[i..].iter().cloned());
+    out
+}
+
 pub fn parse_decl(kind: Kind, tokens: TokenStream) -> Result<Decl> {
     parse_decl_with_features(kind, tokens, &Features::new())?
         .ok_or_else(|| Error::new(Span::call_site(), "declaration disabled by `#[cfg(..)]`"))
 }
 
 pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Features) -> Result<Option<Decl>> {
+    let tokens: TokenStream = strip_doc_attrs(tokens.into_iter().collect()).into_iter().collect();
     let span = tokens.clone().into_iter().next().map(|t| t.span()).unwrap_or_else(Span::call_site);
     let source = crate::project::canonical(&tokens);
+    let written = tokens.clone();
+    // the macro calls inside: parsed as `__djinn_macro_call()`, kept for hoisting
+    let mut calls = Vec::new();
+    let tokens = strip_macro_calls(tokens, &mut calls);
     let header = (|input: ParseStream| -> syn::Result<Header> {
         let attrs = input.call(syn::Attribute::parse_outer)?;
         let vis: syn::Visibility = input.parse()?;
@@ -290,6 +437,8 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         params_tokens: header.params_tokens,
         ret_tokens,
         source,
+        tokens: written,
+        calls,
     };
     if decl.kind == Kind::Rel && !decl.choices().is_empty() {
         return Err(Error::new(name_span, "`any` is for fns: a rel is ambiguous by nature, say `some`"));
@@ -340,6 +489,8 @@ fn convert_type_noref(ty: &syn::Type) -> Result<(RType, bool)> {
         syn::Type::Tuple(t) if t.elems.is_empty() => Ok((RType::Unit, false)),
         syn::Type::Tuple(_) => bad("tuples are not supported in specification signatures; declare a `struct` with named fields next to the block, or pass the components as separate parameters"),
         syn::Type::Paren(p) => convert_type(&p.elem),
+        // a `macro_rules!` fragment (`$t:ty`), invisibly grouped
+        syn::Type::Group(g) => convert_type(&g.elem),
         syn::Type::Path(p) => {
             let seg = p.path.segments.last().unwrap();
             let name = seg.ident.to_string();
@@ -418,22 +569,38 @@ fn parse_stmts_with_features(tts: &[TokenTree], span: Span, features: &Features)
     let mut pos = 0;
     while pos < tts.len() {
         let (attrs, next_pos) = cfg::parse_leading_attrs_tts(tts, pos)?;
+        let mut enabled = true;
         if !attrs.is_empty() {
             pos = next_pos;
             cfg::only_cfg(&attrs, "statement")?;
-            let enabled = cfg::attrs_enabled(&attrs, features, cfg::CfgScope::Spec)?;
+            enabled = cfg::attrs_enabled(&attrs, features, cfg::CfgScope::Spec)?;
             if pos >= tts.len() {
                 return Err(Error::new(span, "expected a statement after `#[cfg(..)]`"));
             }
-            let stmt = parse_one(tts, &mut pos, span, features)?;
+        }
+        // a statement macro's expansion (`SPLICE`): its statements, here
+        if let Some(inner) = splice_at(tts, pos) {
+            let stmts = group_stmts(inner, features)?;
+            pos += 2;
             if enabled {
-                out.push(stmt);
+                out.extend(stmts);
             }
-        } else {
-            out.push(parse_one(tts, &mut pos, span, features)?);
+            continue;
+        }
+        let stmt = parse_one(tts, &mut pos, span, features)?;
+        if enabled {
+            out.push(stmt);
         }
     }
     Ok(out)
+}
+
+/// `__djinn_splice { … }` at `pos`: its group.
+fn splice_at(tts: &[TokenTree], pos: usize) -> Option<&Group> {
+    match tts.get(pos) {
+        Some(t) if is_ident(t, SPLICE) => tts.get(pos + 1).and_then(is_brace),
+        _ => None,
+    }
 }
 
 fn group_stmts(g: &Group, features: &Features) -> Result<Vec<Stmt>> {
@@ -561,6 +728,12 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
             *pos = i + 2;
             if *pos >= tts.len() {
                 return Err(Error::new(fspan, "expected a statement after `=>`"));
+            }
+            // a statement macro's expansion after `=>`: all of it implied
+            if let Some(inner) = splice_at(tts, *pos) {
+                let then = group_stmts(inner, features)?;
+                *pos += 2;
+                return mk(StmtKind::If { cond: c, then, els: None });
             }
             let s = parse_one(tts, pos, span, features)?;
             return mk(StmtKind::Implies(c, Box::new(s)));
@@ -1616,4 +1789,63 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
         }
     }
     Ok(t)
+}
+
+#[cfg(test)]
+mod macro_tests {
+    use super::*;
+
+    fn block(src: &str) -> Block {
+        parse_block_full(src.parse().unwrap(), &Features::new()).unwrap()
+    }
+
+    #[test]
+    fn calls_among_the_declarations_are_hoisted() {
+        let b = block("family!(u8); pub fn f(x: u32) -> r: u32 { r == x; } other::m! { a } #[cfg(feature = \"x\")] gated!(y);");
+        assert_eq!(b.decls.len(), 1);
+        let calls: Vec<String> = b.hoisted.iter().map(crate::project::canonical).collect();
+        assert_eq!(calls, vec!["family ! ( u8 )", "other : : m ! { a }"]);
+        let on: Features = ["x".to_string()].into_iter().collect();
+        assert_eq!(parse_block_full("#[cfg(feature = \"x\")] gated!(y);".parse().unwrap(), &on).unwrap().hoisted.len(), 1);
+        // anything but `#[cfg]` before a call is refused
+        assert!(parse_block_full("#[requires(true)] m!(y);".parse().unwrap(), &Features::new()).is_err());
+    }
+
+    #[test]
+    fn calls_inside_a_declaration_become_placeholders() {
+        let b = block("#[requires(big!(lo, hi))] pub fn f(x: u32, lo: u32, hi: u32) -> r: u32 { within!(r, lo, hi); if !(x > 3) { r == half!(x); } }");
+        let d = &b.decls[0];
+        let calls: Vec<String> = d.calls.iter().map(crate::project::canonical).collect();
+        assert_eq!(calls, vec!["big ! ( lo , hi )", "within ! ( r , lo , hi )", "half ! ( x )"]);
+        // the declaration as written: its canonical text keeps the calls
+        assert!(d.source.contains("within ! ( r , lo , hi ) ;"));
+        assert!(matches!(&d.requires[0].kind, ExprKind::Call(f, a) if f == MACRO_CALL && a.is_empty()));
+        // `if !(…)` is no call of `if!`
+        assert_eq!(d.body.len(), 2);
+    }
+
+    #[test]
+    fn doc_comments_are_not_part_of_a_declaration() {
+        let with = block("/// Says what it does.\n#[requires(x > 0)]\n/// More.\npub fn f(x: u32) -> r: u32 { r == x; }");
+        let without = block("#[requires(x > 0)] pub fn f(x: u32) -> r: u32 { r == x; }");
+        assert_eq!(with.decls[0].source, without.decls[0].source);
+        let rel = block("/// A relation.\npub rel g(x: u32) -> r: u32 { r == x; }");
+        assert_eq!(rel.decls[0].kind, Kind::Rel);
+        assert_eq!(rel.decls[0].source, "pub rel g ( x : u32 ) -> r : u32 { r == x ; }".replace("->", "- >").replace("==", "= ="));
+    }
+
+    #[test]
+    fn a_splice_stands_for_one_statement() {
+        let b = block("pub fn f(x: u32) -> r: u32 { __djinn_splice { r >= x; r <= x; } x > 2 => __djinn_splice { r > 2; r > 1; } }");
+        let d = &b.decls[0];
+        assert_eq!(d.body.len(), 3);
+        assert!(matches!(&d.body[2].kind, StmtKind::If { then, els: None, .. } if then.len() == 2));
+    }
+
+    #[test]
+    fn a_program_knows_it_has_macro_calls() {
+        assert!(!crate::parse_program("djinn! { pub fn f(x: u32) -> r: u32 { r == x; } }").unwrap().macro_calls);
+        assert!(crate::parse_program("family!(u8);\ndjinn! { pub fn f(x: u32) -> r: u32 { r == x; } }").unwrap().macro_calls);
+        assert!(crate::parse_program("djinn! { pub fn f(x: u32) -> r: u32 { within!(r, 0, x); } }").unwrap().macro_calls);
+    }
 }

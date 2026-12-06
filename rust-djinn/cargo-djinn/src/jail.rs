@@ -59,6 +59,18 @@ fn set_readonly(p: &Path, ro: bool) {
     }
 }
 
+/// Every `.rs` file under `d`.
+fn rs_tree(d: &Path, out: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(d).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            rs_tree(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
 fn set_readonly_tree(p: &Path, ro: bool) {
     if p.is_dir() {
         for e in fs::read_dir(p).into_iter().flatten().flatten() {
@@ -95,7 +107,7 @@ fn jail_cargo_toml(cfg: &Config) -> Result<String, String> {
         }
     }
     if let Some(meta) = doc.get_mut("package").and_then(|p| p.get_mut("metadata")).and_then(|m| m.get_mut("djinn")).and_then(|d| d.as_table_mut()) {
-        for k in ["charon", "aeneas", "spec", "lake_packages", "verus"] {
+        for k in ["charon", "aeneas", "spec", "lake_packages", "verus", "expand"] {
             if let Some(v) = meta.get_mut(k) {
                 absolutize(v, &cfg.crate_dir);
             }
@@ -196,8 +208,23 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     };
     // the Lean parallelism knobs of the process that made the jail (verify::lean_threads), as
     // defaults the caller's own environment overrides: the agent's shell may not pass them on
-    let knobs: String = crate::verify::lake_knobs().iter().map(|(k, v)| format!("{k}=\"${{{k}:-{v}}}\" ")).collect();
+    // and the macro expansion driver this process uses (docs/MACROS.md): the
+    // agent's `./verify` must read the same specification as the harness
+    let mut env_defaults: Vec<(String, String)> = crate::verify::lake_knobs().iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    if let Some(d) = crate::expand::driver(cfg) {
+        env_defaults.push(("DJINN_EXPAND".into(), d.to_string_lossy().into_owned()));
+    }
+    let knobs: String = env_defaults.iter().map(|(k, v)| format!("{k}=\"${{{k}:-{v}}}\" ")).collect();
     let script = |cmd: &str| {
+        if cmd == "expand" {
+            return format!(
+                "#!/bin/sh\n# the specification as the crate's macros expand it (`--show NAME`: one declaration's text); also in expanded/\n{knobs}exec '{}' expand --backend {}{} --manifest-path '{}' \"$@\"\n",
+                bin.display(),
+                cfg.backend.name(),
+                feat_sh,
+                manifest.display()
+            );
+        }
         format!(
             "#!/bin/sh\n# {cmd} the real crate from this jail (only the solution directory and {} are taken back).\n{knobs}exec '{}' {cmd} --backend {}{} --jail '{}' --manifest-path '{}' \"$@\"\n",
             cfg.proof_main_rel(),
@@ -208,7 +235,9 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
             manifest.display()
         )
     };
-    for (name, cmd) in [("verify", "verify"), ("status", "status")] {
+    let expands = crate::expand::driver(cfg).is_some();
+    let scripts: &[(&str, &str)] = if expands { &[("verify", "verify"), ("status", "status"), ("expand", "expand")] } else { &[("verify", "verify"), ("status", "status")] };
+    for &(name, cmd) in scripts {
         let p = dir.join(name);
         fs::write(&p, script(cmd)).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -254,7 +283,7 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
         }
     });
     let mut mcp = mcp;
-    let knob_env: serde_json::Map<String, serde_json::Value> = crate::verify::lake_knobs().into_iter().map(|(k, v)| (k.to_string(), v.into())).collect();
+    let knob_env: serde_json::Map<String, serde_json::Value> = env_defaults.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect();
     if !knob_env.is_empty() {
         mcp["mcpServers"]["djinn"]["env"] = knob_env.into();
     }
@@ -281,10 +310,59 @@ a script worth keeping goes into `newtools/` with a module docstring. Before you
 (this directory) as the brief describes: it is handed to the next round.\n",
         );
     }
+    if copy_expansion(cfg, &dir)? {
+        pointer.push_str(
+            "\nPart of this specification is produced by macros (docs/MACROS.md): what the verifier reads is its \
+expansion, in `expanded/` (read-only, refreshed by every verify), not only the files under `src/`. `./expand` \
+says what the macros add, `./expand --show NAME` prints one declaration as verified. `src/` is the \
+specification's: changes there are ignored and restored.\n",
+        );
+    }
     fs::write(dir.join("CLAUDE.md"), &pointer).map_err(|e| e.to_string())?;
     fs::write(dir.join("AGENTS.md"), &pointer).map_err(|e| e.to_string())?;
     protect(cfg, &dir);
     Ok(dir)
+}
+
+/// Copy the specification as the verifier reads it from the crate's
+/// expansion (`crate::expand`: its synthetic files, its dependencies') into
+/// `<jail>/expanded/`, read-only. `false` when nothing of the specification
+/// is macro-produced (then there is no such directory).
+pub fn copy_expansion(cfg: &Config, jail: &Path) -> Result<bool, String> {
+    let out = jail.join("expanded");
+    let base = crate::expand::dir(cfg);
+    // without the expansion (no driver in this process, or the crate does not
+    // expand) the jail keeps what it has
+    let Ok(Some(syn)) = crate::expand::synthetic(cfg) else { return Ok(out.is_dir()) };
+    let mut files: Vec<PathBuf> = syn.layouts.keys().cloned().collect();
+    fn walk(ds: &[djinn_syntax::project::Dep], out: &mut Vec<PathBuf>) {
+        for d in ds {
+            out.extend(d.specs.iter().map(|f| f.path.clone()));
+            walk(&d.deps, out);
+        }
+    }
+    let mut dep_files = Vec::new();
+    walk(&crate::expand::deps(cfg).unwrap_or_default(), &mut dep_files);
+    files.extend(dep_files.into_iter().filter(|p| p.starts_with(&base)));
+    files.sort();
+    files.dedup();
+    if out.exists() {
+        set_readonly_tree(&out, false);
+        let _ = fs::remove_dir_all(&out);
+    }
+    if files.is_empty() {
+        return Ok(false);
+    }
+    for f in files {
+        let rel = f.strip_prefix(&base).unwrap_or(&f);
+        let dst = out.join(rel);
+        if let Some(d) = dst.parent() {
+            fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        fs::copy(&f, &dst).map_err(|e| copy_err(&f, &dst, e))?;
+    }
+    set_readonly_tree(&out, true);
+    Ok(true)
 }
 
 /// The jail's note under `DJINN_NO_LOCAL_RUNS`: what runs where. It supersedes the shell list in
@@ -310,7 +388,7 @@ Shell commands allowed (by prefix; this list supersedes the one in `GUIDE.md`): 
 }
 /// Mark the non-owned files read-only (a reminder, not a security boundary).
 fn protect(cfg: &Config, jail: &Path) {
-    for f in cfg.specs() {
+    for f in cfg.spec_sources() {
         set_readonly_tree(&jail.join(cfg.rel(&f.path)), true);
     }
     let jp = proofs_in(cfg, jail);
@@ -376,8 +454,20 @@ pub fn sync_back(cfg: &Config, jail: &Path) -> Result<Vec<String>, String> {
         copy_dir(&jhelpers, &cfg.proof_helpers())?;
         notes.push(format!("synced {}/ from the jail", cfg.proof_helpers_rel()));
     }
-    // anything else the agent touched is ignored; say so for the spec
-    let specs = cfg.specs();
+    // anything else the agent touched is ignored; say so for the spec — and,
+    // when macros produce part of it, for any file under `src/` (a macro the
+    // specification uses may be defined anywhere there)
+    if jail.join("expanded").is_dir() {
+        let mut ours = Vec::new();
+        rs_tree(&cfg.crate_dir.join("src"), &mut ours);
+        for f in ours {
+            let rel = cfg.rel(&f);
+            if fs::read(jail.join(&rel)).ok() != fs::read(&f).ok() {
+                notes.push(format!("WARNING: {rel} in the jail was modified; the specification is the crate's (its macros included), so the change is ignored and the file restored"));
+            }
+        }
+    }
+    let specs = cfg.spec_sources();
     for f in &specs {
         if let (Ok(a), Ok(b)) = (fs::read(jail.join(cfg.rel(&f.path))), fs::read(&f.path)) {
             if a != b {
@@ -429,6 +519,23 @@ pub fn sync_forward(cfg: &Config, jail: &Path) -> Result<(), String> {
             set_readonly_tree(&jd.join("Code"), true);
         }
     }
+    // a crate whose specification macros produce: the jail's `src/` restored,
+    // and the expansion refreshed
+    if jail.join("expanded").is_dir() {
+        let mut ours = Vec::new();
+        rs_tree(&cfg.crate_dir.join("src"), &mut ours);
+        for f in ours {
+            let dst = jail.join(cfg.rel(&f));
+            if fs::read(&dst).ok() != fs::read(&f).ok() {
+                if let Some(d) = dst.parent() {
+                    fs::create_dir_all(d).map_err(|e| e.to_string())?;
+                }
+                set_readonly(&dst, false);
+                fs::copy(&f, &dst).map_err(|e| copy_err(&f, &dst, e))?;
+            }
+        }
+        copy_expansion(cfg, jail)?;
+    }
     // the guide and Aeneas's name table live at the jail's root, not in the Lean project
     if cfg.guide_path().exists() {
         unprotect_copy(&cfg.guide_path(), &jail.join("GUIDE.md"))?;
@@ -445,7 +552,7 @@ pub fn sync_forward(cfg: &Config, jail: &Path) -> Result<(), String> {
         let _ = copy_dir(&bd, &jproofs.join(".lake").join("build"));
     }
     // the specification, restored
-    for f in cfg.specs() {
+    for f in cfg.spec_sources() {
         unprotect_copy(&f.path, &jail.join(cfg.rel(&f.path)))?;
     }
     Ok(())

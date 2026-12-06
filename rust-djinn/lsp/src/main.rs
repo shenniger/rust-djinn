@@ -87,6 +87,9 @@ impl Ctx {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+    // the editor checks unsaved buffers: it reads the source files, not the
+    // crate's expansion (declarations macros produce are not seen here)
+    cargo_djinn::expand::disable();
     let (connection, _io_threads) = Connection::stdio();
     let caps = ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Options(TextDocumentSyncOptions {

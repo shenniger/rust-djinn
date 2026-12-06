@@ -1,0 +1,19 @@
+[package]
+name = "macrouserdemo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+djinn = { path = "../../rust-djinn" }
+# a Djinn crate whose specification macros produce, and which exports macros
+macrodemo = { path = "../macros" }
+
+[package.metadata.charon]
+preset = "aeneas"
+
+[package.metadata.djinn]
+spec = "src/spec.rs"
+namespace = "MacroUserDemo"
+aeneas_lean = "../../../../tools/aeneas/backends/lean"
+charon = "../../tools/aeneas/charon/bin/charon"
+aeneas = "../../tools/aeneas/bin/aeneas"

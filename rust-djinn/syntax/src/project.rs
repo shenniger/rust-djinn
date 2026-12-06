@@ -28,7 +28,15 @@ pub fn canonical_trees(trees: &[TokenTree]) -> String {
                     Delimiter::Parenthesis => ("(", ")"),
                     Delimiter::Brace => ("{", "}"),
                     Delimiter::Bracket => ("[", "]"),
-                    Delimiter::None => ("", ""),
+                    // a `macro_rules!` fragment (`$t:ty`) arrives in an invisible
+                    // group: its tokens, as they read once expanded
+                    Delimiter::None => {
+                        let inner = canonical(&g.stream());
+                        if !inner.is_empty() {
+                            out.push(inner);
+                        }
+                        continue;
+                    }
                 };
                 let inner = canonical(&g.stream());
                 if inner.is_empty() {
@@ -1058,6 +1066,42 @@ fn deps_from_cargo(crate_dir: &Path) -> Result<Vec<Dep>, String> {
         out
     }
     Ok(collect(root, &packages, &nodes, &mut vec![root.to_string()]))
+}
+
+/// Does part of a crate's specification come from macros? Its specification
+/// files call macros of their own (`Program::macro_calls`), or some file
+/// under its `src/` calls a macro at item level (one that may produce a
+/// `djinn!` block in a module without one; `macro_rules!` definitions and
+/// Djinn's own macros do not count). Then the files are not the whole
+/// specification, and `cargo djinn` reads the crate's expansion.
+pub fn uses_macros(dir: &Path, specs: &[SpecFile], features: &crate::Features) -> bool {
+    if specs.iter().any(|f| fs::read_to_string(&f.path).ok().and_then(|t| crate::parse_program_with_features(&t, features).ok()).is_some_and(|p| p.macro_calls)) {
+        return true;
+    }
+    fn walk(d: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&dir.join("src"), &mut files);
+    const OWN: &[&str] = &["macro_rules", "djinn", "func", "rel", "solution", "no_std_mod", "__solution_no_std"];
+    files.iter().any(|f| {
+        let Ok(file) = fs::read_to_string(f).map_err(|_| ()).and_then(|t| syn::parse_file(&t).map_err(|_| ())) else { return false };
+        fn items(its: &[syn::Item]) -> bool {
+            its.iter().any(|it| match it {
+                syn::Item::Macro(m) => !OWN.contains(&m.mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default().as_str()),
+                syn::Item::Mod(m) => m.content.as_ref().is_some_and(|(_, v)| items(v)),
+                _ => false,
+            })
+        }
+        items(&file.items)
+    })
 }
 
 /// The dependencies' sources, for parsing (`Dep::sources`); a dependency

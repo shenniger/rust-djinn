@@ -11,4 +11,5 @@ djinn-syntax = { path = "../syntax" }
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
+serde_json = "1"
 toml = "0.8"

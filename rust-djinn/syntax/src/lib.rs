@@ -16,7 +16,7 @@ pub mod types;
 
 pub use ast::*;
 pub use cfg::Features;
-pub use parse::{parse_block, parse_block_items_with_features, parse_block_with_features, parse_decl, parse_decl_with_features};
+pub use parse::{parse_block, parse_block_full, parse_block_items_with_features, parse_block_with_features, parse_decl, parse_decl_with_features, Block};
 pub use project::DepSources;
 
 use std::collections::{HashMap, HashSet};
@@ -36,6 +36,7 @@ pub fn parse_program_with_features(src: &str, features: &Features) -> Result<Pro
     let types = parse::collect_types_with_features(&file, features)?;
     let mut decls = Vec::new();
     let mut imports = HashMap::new();
+    let mut macro_calls = false;
     for item in file.items {
         if let syn::Item::Macro(m) = item {
             if !cfg::attrs_enabled(&m.attrs, features, cfg::CfgScope::Item)? {
@@ -44,9 +45,10 @@ pub fn parse_program_with_features(src: &str, features: &Features) -> Result<Pro
             let name = m.mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
             match name.as_str() {
                 "djinn" => {
-                    let (ds, imps) = parse_block_items_with_features(m.mac.tokens.clone(), features)?;
-                    decls.extend(ds);
-                    imports.extend(imps);
+                    let b = parse_block_full(m.mac.tokens.clone(), features)?;
+                    macro_calls |= !b.hoisted.is_empty();
+                    decls.extend(b.decls);
+                    imports.extend(b.imports);
                 }
                 "func" => {
                     if let Some(d) = parse_decl_with_features(Kind::Func, m.mac.tokens.clone(), features)? {
@@ -58,15 +60,17 @@ pub fn parse_program_with_features(src: &str, features: &Features) -> Result<Pro
                         decls.push(d);
                     }
                 }
-                _ => continue,
+                // another macro at item level: what it produces is seen in the expansion
+                _ => macro_calls = true,
             }
         }
     }
+    macro_calls |= decls.iter().any(|d| !d.calls.is_empty());
     let mut origin = HashMap::new();
     for n in decls.iter().map(|d| &d.name).chain(types.enums.keys()).chain(types.structs.keys()).chain(types.consts.keys()).chain(types.ambient.keys()) {
         origin.insert(n.clone(), 0);
     }
-    Ok(Program { decls, types, origin, items: Default::default(), imports, deps: Vec::new() })
+    Ok(Program { decls, types, origin, items: Default::default(), imports, deps: Vec::new(), macro_calls })
 }
 
 const SEVERAL: &str = "it is defined in several specification files";
@@ -82,9 +86,10 @@ pub fn parse_sources(srcs: &[String]) -> Result<Program> {
 
 /// Like `parse_sources`, evaluating `#[cfg(..)]` / `#[cfg_attr(..)]` under `features`.
 pub fn parse_sources_with_features(srcs: &[String], features: &Features) -> Result<Program> {
-    let mut all = Program { decls: Vec::new(), types: Default::default(), origin: HashMap::new(), items: Default::default(), imports: HashMap::new(), deps: Vec::new() };
+    let mut all = Program { decls: Vec::new(), types: Default::default(), origin: HashMap::new(), items: Default::default(), imports: HashMap::new(), deps: Vec::new(), macro_calls: false };
     for (i, src) in srcs.iter().enumerate() {
         let p = parse_program_with_features(src, features).map_err(|e| e.in_file(i))?;
+        all.macro_calls |= p.macro_calls;
         let (types, decls) = (p.types, p.decls);
         let mut claim = |n: &str, span: proc_macro2::Span| -> Result<()> {
             match all.origin.insert(n.to_string(), i) {
@@ -137,6 +142,9 @@ pub fn parse_crate_with_features(srcs: &[String], features: &Features, deps: &[D
     let own: HashSet<String> = root.decls.iter().map(|d| d.name.clone()).collect();
     for dep in deps {
         let sub = parse_crate_with_features(&dep.texts, &dep.features, &dep.deps).map_err(|e| Error::new(e.span, format!("in the Djinn dependency `{}`: {}", dep.name, e.msg)))?;
+        // a dependency whose own files call macros: its sources are not the
+        // whole of it (`cargo djinn` hands in its expansion instead)
+        root.macro_calls |= sub.macro_calls;
         let local: HashSet<String> = sub.decls.iter().filter(|d| d.krate.is_none()).map(|d| d.name.clone()).collect();
         for mut d in sub.decls {
             if d.krate.is_none() {

@@ -163,6 +163,17 @@ pub struct Decl {
     /// The declaration's tokens in canonical text form (see `project::canonical`):
     /// what the report records and the macro compares.
     pub source: String,
+    /// The declaration's tokens as written, doc comments left out, with
+    /// their spans: what the `djinn!` macro leaves in its expansion for
+    /// `djinn-expand` to read (see `macros::trace`).
+    pub tokens: TokenStream,
+    /// The macro calls inside the declaration (in a constraint or an
+    /// attribute), in token order, as written. The `djinn!` macro cannot
+    /// expand them: the declaration is parsed with each call replaced by
+    /// `__djinn_macro_call()`, and the macro re-emits the calls in item
+    /// position, where rustc expands them into `djinn::stmts!` /
+    /// `djinn::expr!` pieces that `cargo djinn` puts back in their place.
+    pub calls: Vec<TokenStream>,
 }
 
 impl Decl {
@@ -1083,6 +1094,11 @@ pub struct Program {
     pub imports: std::collections::HashMap<String, String>,
     /// The Djinn dependencies this crate may name (`dep::name`), direct ones only.
     pub deps: Vec<String>,
+    /// Does a file call a macro of its own, at item level or among or inside
+    /// a block's declarations? Then the files are not the whole
+    /// specification: what the macros produce is read from the crate's
+    /// expansion (`djinn-expand`).
+    pub macro_calls: bool,
 }
 
 #[derive(Debug, Clone)]

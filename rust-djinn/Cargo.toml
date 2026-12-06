@@ -12,3 +12,6 @@ djinn-macros = { path = "macros" }
 
 [workspace]
 members = ["macros", "syntax", "cargo-djinn", "lsp"]
+# `expand` links rustc itself (`rustc_private`) and is built on the pinned
+# nightly of its own `rust-toolchain.toml`, not as part of this workspace
+exclude = ["expand"]
