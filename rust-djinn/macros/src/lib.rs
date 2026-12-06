@@ -307,7 +307,7 @@ fn expand_all_with(decls: &[Decl], hoisted: &[proc_macro2::TokenStream], project
 /// (read from the crate's expansion, where this leaves them as a trace,
 /// `__djinn_stmts_<hash>`). Macro calls inside are hoisted like a
 /// declaration's. In an ordinary build: the gate's check of the text
-/// against the last verify, and the hoisted calls.
+/// against the last verify (`gate::check_piece`), and the hoisted calls.
 #[proc_macro]
 pub fn stmts(input: TokenStream) -> TokenStream {
     piece("stmts", input.into()).into()
@@ -333,7 +333,7 @@ fn piece(kind: &str, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStre
             macro_rules! #name { () => { #tokens } }
         }
     } else {
-        gate::check_piece(kind, &canonical, gate::project().as_ref())
+        gate::check_piece(kind, &canonical)
     };
     for call in &calls {
         out.extend(quote! { #call ; });

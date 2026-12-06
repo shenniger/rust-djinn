@@ -103,6 +103,9 @@ pub struct Filled {
     pub hygiene: Vec<u32>,
     /// Did it call a macro (so that the text differs from the trace's)?
     pub calls: bool,
+    /// Did hygiene rename a binder apart (`hygiene_rename`; the text differs
+    /// from the trace's then, calls or not)?
+    pub renamed: bool,
     /// The canonical text as written, calls unexpanded: what the `djinn!`
     /// macro computes, and the build gate compares (`DeclStatus::written`).
     pub written: String,
@@ -136,7 +139,7 @@ impl Snapshot {
             let mut pieces = Vec::new();
             let hyg = |t: &Trace| if t.hygiene.len() == t.tokens.len() { t.hygiene.clone() } else { vec![0; t.tokens.len()] };
             let (units, positions, hygiene) = self.fill_units(&t.tokens, &t.positions, &hyg(t), &mut i, t.call, &mut pieces)?;
-            let mut f = Filled { trace: idx, calls: !pieces.is_empty(), units, positions, hygiene, written: canonical_units(&t.tokens), pieces };
+            let mut f = Filled { trace: idx, calls: !pieces.is_empty(), renamed: false, units, positions, hygiene, written: canonical_units(&t.tokens), pieces };
             hygiene_rename(&mut f).map_err(|(p, m)| FillError(if p.0 == usize::MAX { t.call } else { p }, m))?;
             out.push(f);
         }
@@ -336,6 +339,7 @@ fn hygiene_rename(f: &mut Filled) -> Result<(), (Pos, String)> {
                 f.units[j] = fresh.clone();
             }
         }
+        f.renamed = true;
     }
     // then the header, against what is left
     let u = &f.units;
@@ -401,10 +405,17 @@ pub struct Segment {
 }
 
 impl Synthetic {
-    /// The text as written (`Filled::written`) of a declaration whose macro
-    /// calls were filled in.
+    /// The text as written (`Filled::written`) of a declaration whose text
+    /// differs from what the `djinn!` macro sees: its macro calls were filled
+    /// in, or hygiene renamed a binder a macro introduced. `None` for one
+    /// whose verified text is its written text.
     pub fn written(&self, name: &str) -> Option<String> {
-        self.filled.iter().find(|f| f.calls && self.snap.traces[f.trace].name == name).map(|f| f.written.clone())
+        self.filled.iter().find(|f| (f.calls || f.renamed) && self.snap.traces[f.trace].name == name).map(|f| f.written.clone())
+    }
+    /// Did a macro generate the declaration (its `djinn!` block is a macro's
+    /// output, with no text of its own in any file)?
+    pub fn generated(&self, name: &str) -> bool {
+        self.filled.iter().any(|f| self.snap.traces[f.trace].generated && self.snap.traces[f.trace].name == name)
     }
     /// The pieces a declaration was filled with.
     pub fn pieces(&self, name: &str) -> Vec<String> {
@@ -483,17 +494,23 @@ pub fn require(cfg: &Config) -> Result<(), String> {
             d.name
         ));
     }
+    let why = if cfg.expand == "off" || DISABLED.load(Ordering::Relaxed) { "the expansion is off (`DJINN_EXPAND=off`)".to_string() } else { format!("there is no `{}` driver", cfg.expand) };
+    const HOW: &str = "build rust-djinn/expand (docs/MACROS.md) and name it with [package.metadata.djinn] expand, DJINN_EXPAND, or on PATH";
     for (f, text) in cfg.spec_texts()? {
         if let Ok(p) = djinn_syntax::parse_program_with_features(&text, &cfg.features) {
             if let Some(d) = p.decls.iter().find(|d| !d.calls.is_empty()) {
-                let why = if cfg.expand == "off" || DISABLED.load(Ordering::Relaxed) { "the expansion is off (`DJINN_EXPAND=off`)".to_string() } else { format!("there is no `{}` driver", cfg.expand) };
-                return Err(format!(
-                    "{}: error: `{}` calls a macro, whose expansion `cargo djinn` reads from the crate through `djinn-expand`, but {why}: build rust-djinn/expand (docs/MACROS.md) and name it with [package.metadata.djinn] expand, DJINN_EXPAND, or on PATH",
-                    cfg.rel(&f.path),
-                    d.name
-                ));
+                return Err(format!("{}: error: `{}` calls a macro, whose expansion `cargo djinn` reads from the crate through `djinn-expand`, but {why}: {HOW}", cfg.rel(&f.path), d.name));
             }
         }
+    }
+    // a macro called at item level or among a block's declarations may
+    // produce declarations, which would be missing from the specification
+    let names: Vec<String> = cfg.deps.iter().map(|d| d.name.clone()).collect();
+    if let Some((file, call)) = djinn_syntax::project::spec_macro_calls(&cfg.crate_dir, &cfg.spec_sources(), &cfg.features, &names).into_iter().next() {
+        return Err(format!(
+            "{}: error: `{call}!` is called where it may produce specification, which `cargo djinn` reads from the crate's expansion through `djinn-expand`, but {why}: {HOW}",
+            cfg.rel(&file)
+        ));
     }
     Ok(())
 }
@@ -503,11 +520,34 @@ pub fn require(cfg: &Config) -> Result<(), String> {
 /// dynamically, so it cannot be asked: it does not start outside `rustup run
 /// <channel>`.
 fn toolchain(driver: &Path) -> Result<String, String> {
-    let dir = driver.parent().unwrap_or(Path::new("."));
-    if let Ok(s) = fs::read_to_string(dir.join("djinn-expand.toolchain")) {
-        return Ok(s.trim().to_string());
+    // beside the binary as named, and beside the binary a symlink (one into
+    // `~/.cargo/bin`, as INSTALL.md puts the other tools) points at
+    let mut dirs = vec![driver.parent().unwrap_or(Path::new(".")).to_path_buf()];
+    if let Some(real) = fs::canonicalize(driver).ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        if !dirs.contains(&real) {
+            dirs.push(real);
+        }
+    }
+    for dir in &dirs {
+        if let Ok(s) = fs::read_to_string(dir.join("djinn-expand.toolchain")) {
+            return Ok(s.trim().to_string());
+        }
     }
     Err(format!("{}: no `djinn-expand.toolchain` beside the driver says which toolchain it is built on", driver.display()))
+}
+
+/// The toolchain's own `cargo` and `rustc`, by path (`rustup which`).
+/// `rustup run <channel> cargo` resolves `cargo` through PATH, where another
+/// installation (Homebrew's) may stand in front of rustup's proxies: its
+/// stable rustc would then compile the dependencies, which the driver's
+/// nightly cannot read (E0514). `None` when rustup cannot say.
+fn toolchain_bins(channel: &str) -> Option<(PathBuf, PathBuf)> {
+    let which = |tool: &str| {
+        let o = Command::new("rustup").args(["which", "--toolchain", channel, tool]).output().ok().filter(|o| o.status.success())?;
+        let p = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+        p.is_file().then_some(p)
+    };
+    Some((which("cargo")?, which("rustc")?))
 }
 
 /// Run the driver: `cargo check` of the library target on the driver's
@@ -537,12 +577,21 @@ fn run_in(cfg: &Config, driver: &Path, package: &str, feature_args: &[String], f
         fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     let _ = fs::remove_file(out);
+    // under `rustup run`, which exports the library path the driver loads
+    // librustc_driver from; the toolchain's cargo and rustc by path where
+    // rustup names them, so that no other cargo on PATH stands in
+    let bins = toolchain_bins(&channel);
     let mut cmd = Command::new("rustup");
+    cmd.args(["run", &channel]);
+    match &bins {
+        Some((cargo, rustc)) => cmd.arg(cargo).env("RUSTC", rustc),
+        None => cmd.arg("cargo"),
+    };
     // a dependency in a target directory of its own: in the crate's, cargo
     // compiled it as an ordinary dependency and would find it fresh (the
     // selected package never finishes under the driver, so it is always
     // compiled again)
-    cmd.args(["run", &channel, "cargo", "check", "--quiet", "--lib", "-p", package, "--target-dir"])
+    cmd.args(["check", "--quiet", "--lib", "-p", package, "--target-dir"])
         .arg(d.join(if dependency { "target-deps" } else { "target" }))
         .args(feature_args)
         .env("DJINN_EXPAND_OUT", out)
@@ -576,7 +625,8 @@ fn run_in(cfg: &Config, driver: &Path, package: &str, feature_args: &[String], f
 /// (`djinn_syntax::project::uses_macros`)?
 fn dep_uses_macros(dep: &Dep) -> bool {
     let features: djinn_syntax::Features = dep.features.iter().cloned().collect();
-    djinn_syntax::project::uses_macros(&dep.dir, &dep.specs, &features)
+    let names: Vec<String> = dep.deps.iter().map(|d| d.name.clone()).collect();
+    djinn_syntax::project::uses_macros(&dep.dir, &dep.specs, &features, &names)
 }
 
 /// The Cargo package name of a dependency (its directory's manifest), which
@@ -596,6 +646,11 @@ fn expand_dep(cfg: &Config, driver: &Path, dep: &Dep) -> Result<Dep, String> {
         return Ok(out);
     }
     let base = dir(cfg).join("deps").join(&dep.name);
+    // no feature arguments: cargo gives a package selected with `-p` the
+    // features the workspace's resolution activates for it — those this
+    // crate's dependency edge enables, which `Dep::features` records from the
+    // same resolution — and refuses `--features` for a package outside the
+    // workspace
     let snap = run_in(cfg, driver, &package_name(dep), &[], &dep.features.join(","), &base.join("snapshot.json"), true)
         .map_err(|e| format!("the Djinn dependency `{}`: {e}", dep.name))?;
     let s = synthesize_at(cfg, &dep.dir, dep.specs.clone(), base.clone(), snap).map_err(|e| format!("the Djinn dependency `{}`: {e}", dep.name))?;
@@ -893,6 +948,11 @@ pub fn pieces(cfg: &Config, name: &str) -> Vec<String> {
     synthetic(cfg).ok().flatten().map(|s| s.pieces(name)).unwrap_or_default()
 }
 
+/// `Synthetic::generated` of the crate's expansion, if it is used.
+pub fn generated(cfg: &Config, name: &str) -> bool {
+    synthetic(cfg).ok().flatten().is_some_and(|s| s.generated(name))
+}
+
 /// A declaration that macros produced or filled in, for the human reading
 /// the specification (status, the guide, `expand --show`).
 #[derive(Clone, Debug)]
@@ -1066,14 +1126,15 @@ mod tests {
                 *h = 7;
             }
         }
-        let mut f = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; n], hygiene: hyg, calls: true, written: String::new(), pieces: vec![] };
+        let mut f = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; n], hygiene: hyg, calls: true, renamed: false, written: String::new(), pieces: vec![] };
         hygiene_rename(&mut f).unwrap();
         assert_eq!(f.text(), "fn f ( k : u32 ) -> r : u32 { __djinn_splice { some k_1 : u32 { k_1 == r ; } } r >= k ; }");
+        assert!(f.renamed);
         // a parameter a macro wrote, mentioned by the user's own `x`: an error
         let toks: Vec<&str> = "fn f ( x : u32 ) -> r : u32 { r == x ; }".split(' ').collect();
         let mut hyg = vec![3; toks.len()];
         hyg[toks.len() - 3] = 0;
-        let mut g = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; toks.len()], hygiene: hyg, calls: false, written: String::new(), pieces: vec![] };
+        let mut g = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; toks.len()], hygiene: hyg, calls: false, renamed: false, written: String::new(), pieces: vec![] };
         assert!(hygiene_rename(&mut g).unwrap_err().1.contains("macro hygiene"));
     }
 

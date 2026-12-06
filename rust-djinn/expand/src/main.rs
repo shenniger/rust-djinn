@@ -110,6 +110,9 @@ struct Snapshot {
 struct Walk<'a> {
     sm: &'a SourceMap,
     crate_dir: PathBuf,
+    /// rustc's working directory, which cargo sets to the workspace root:
+    /// what a relative source path is relative to.
+    cwd: PathBuf,
     snap: Snapshot,
     module: Vec<String>,
     marks: std::collections::HashMap<SyntaxContext, u32>,
@@ -119,7 +122,15 @@ impl<'a> Walk<'a> {
     fn file_index(&mut self, name: &FileName) -> usize {
         let path = match name {
             FileName::Real(r) => match r.local_path() {
-                Some(p) => normalize(p.strip_prefix(&self.crate_dir).unwrap_or(p)),
+                // cargo hands rustc a path package's sources relative to the
+                // workspace root, its working directory (`crates/foo/src/lib.rs`
+                // for a member in a subdirectory; `src/lib.rs` when the crate is
+                // the root): resolve the path before taking the crate directory
+                // off, so that the snapshot's files are crate-relative either way
+                Some(p) => {
+                    let abs = if p.is_absolute() { p.to_path_buf() } else { self.cwd.join(p) };
+                    normalize(abs.strip_prefix(&self.crate_dir).unwrap_or(&abs))
+                }
                 None => return usize::MAX,
             },
             _ => return usize::MAX,
@@ -317,6 +328,22 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// Every value of `--crate-type` (also `--crate-type=…`, and comma lists).
+fn crate_types(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        let v = match a.strip_prefix("--crate-type=") {
+            Some(v) => Some(v.to_string()),
+            None if a == "--crate-type" => args.get(i + 1).cloned(),
+            None => None,
+        };
+        if let Some(v) = v {
+            out.extend(v.split(',').map(|t| t.trim().to_string()));
+        }
+    }
+    out
+}
+
 /// A path without `.` and `..` components (`src/../djinn/solution/mod.rs`,
 /// as a `#[path]` module is named, is `djinn/solution/mod.rs`).
 fn normalize(p: &Path) -> String {
@@ -358,6 +385,7 @@ impl Callbacks for Expand {
         let mut w = Walk {
             sm: tcx.sess.source_map(),
             crate_dir: self.crate_dir.clone(),
+            cwd: env::current_dir().unwrap_or_default(),
             snap: Snapshot { crate_name: tcx.crate_name(LOCAL_CRATE).to_string(), files: Vec::new(), traces: Vec::new(), items: Vec::new() },
             module: Vec::new(),
             marks: Default::default(),
@@ -392,8 +420,10 @@ fn main() -> std::process::ExitCode {
         exit(2);
     }
     // the selected package's library target: not its build script or a
-    // binary, which cargo also compiles as the primary package
-    let lib = args.iter().position(|a| a == "--crate-type").and_then(|i| args.get(i + 1)).is_some_and(|t| t == "lib" || t == "rlib");
+    // binary, which cargo also compiles as the primary package. A library
+    // may have several crate types (`crate-type = ["cdylib", "rlib"]`), one
+    // `--crate-type` each: any library type will do
+    let lib = crate_types(&args).iter().any(|t| matches!(t.as_str(), "lib" | "rlib" | "dylib" | "cdylib" | "staticlib"));
     let (Some(out), true, true) = (out, primary, lib) else {
         // every other crate: the real compiler
         let status = Command::new(&args[1]).args(&args[2..]).status().unwrap_or_else(|e| {

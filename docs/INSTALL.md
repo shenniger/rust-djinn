@@ -170,9 +170,10 @@ cd rust-djinn/expand && cargo build --release
 ```
 
 and named with `DJINN_EXPAND=<checkout>/rust-djinn/expand/target/release/djinn-expand`,
-`expand = "…"` in `[package.metadata.djinn]`, or put on `PATH`. Without it,
-everything works as before except declarations that call macros; see
-[MACROS.md](MACROS.md).
+`expand = "…"` in `[package.metadata.djinn]`, or put on `PATH` (a symlink
+into `~/.cargo/bin` like the ones above works: the toolchain file beside the
+binary is found through it). Without it, everything works as before except
+specifications that macros produce; see [MACROS.md](MACROS.md).
 
 ### Telling the tools where things are
 

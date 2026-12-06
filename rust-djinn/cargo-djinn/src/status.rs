@@ -694,7 +694,9 @@ pub fn views(cfg: &Config, report: Option<&Report>, local: Option<(&Path, &Path)
 /// (with the editor's buffer in place of its file) to detect semantic
 /// changes since the last verify.
 pub fn views_text(cfg: &Config, report: Option<&Report>, local: Option<(&Path, &Path)>, spec_texts: &[String]) -> Vec<DeclView> {
-    let current: HashMap<String, djinn_syntax::project::Entry> = djinn_syntax::project::index_texts_with_features(spec_texts, &cfg.features).into_iter().map(|e| (e.name.clone(), e)).collect();
+    // with the Djinn dependencies' declarations, which the report's `uses` name
+    let dep_srcs = cfg.dep_sources().unwrap_or_default();
+    let current: HashMap<String, djinn_syntax::project::Entry> = djinn_syntax::project::index_crate_with_features(spec_texts, &cfg.features, &dep_srcs).into_iter().map(|e| (e.name.clone(), e)).collect();
     let recorded: HashMap<String, djinn_syntax::project::Entry> = report
         .map(|r| {
             r.declarations
@@ -1023,7 +1025,7 @@ mod tests {
 
     #[test]
     fn spec_only_verdict() {
-        let d = |name: &str, implemented: bool| crate::verify::DeclStatus { name: name.into(), kind: "func".into(), implemented, obligations: vec![], tokens: String::new(), written: None, pieces: vec![], uses: vec![], ok: implemented, weak: false };
+        let d = |name: &str, implemented: bool| crate::verify::DeclStatus { name: name.into(), kind: "func".into(), implemented, obligations: vec![], tokens: String::new(), written: None, pieces: vec![], generated: false, uses: vec![], ok: implemented, weak: false };
         let mut r = Report { time: 0, duration_secs: 0, pass: true, stage: "done".into(), obligations: Default::default(), declarations: vec![d("f", true), d("g", false)], errors: vec![], log_tail: vec![], evidence: String::new(), backend: Default::default() };
         assert_eq!(verdict(&r), "SPECIFICATION VERIFIED (not implemented yet: g)");
         r.declarations.pop();

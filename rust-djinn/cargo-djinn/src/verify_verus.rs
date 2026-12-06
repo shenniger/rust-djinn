@@ -106,6 +106,7 @@ pub fn decl_statuses(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, 
             tokens: entries.get(&d.name).map(|e| e.tokens.clone()).unwrap_or_default(),
             written: crate::expand::written(cfg, &d.name),
             pieces: crate::expand::pieces(cfg, &d.name),
+            generated: crate::expand::generated(cfg, &d.name),
             uses: entries.get(&d.name).map(|e| e.uses.clone()).unwrap_or_default(),
             ok: false,
             weak: d.weakly_specified,
@@ -116,7 +117,7 @@ pub fn decl_statuses(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, 
     for e in ambient {
         // `ok` is set by `Report::finalize` from the run's verdict: the mirror
         // of an ambient function verifies only with the whole crate
-        v.push(DeclStatus { name: e.name.clone(), kind: "ambient".into(), implemented: true, obligations: vec![], tokens: e.tokens.clone(), written: None, pieces: vec![], uses: e.uses.clone(), ok: false, weak: false });
+        v.push(DeclStatus { name: e.name.clone(), kind: "ambient".into(), implemented: true, obligations: vec![], tokens: e.tokens.clone(), written: None, pieces: vec![], generated: false, uses: e.uses.clone(), ok: false, weak: false });
     }
     v
 }

@@ -1,0 +1,84 @@
+# Written by `cargo djinn` after every verify. Per declaration: its tokens as
+# verified, what it uses, and the status of each obligation. The `djinn!`
+# macro refuses to compile a `fn` that is not `ok` here or whose tokens (or a
+# used declaration's) differ from this file, and the whole crate when the
+# solution or proof files differ from `run.evidence` (edit them, verify again).
+# Commit it with solution/ and proofs/.
+
+[run]
+time = "2026-12-06 08:39:21 UTC"
+unix_time = 1796546361
+duration_secs = 38
+pass = true
+stage = "done"
+errors = []
+evidence = """
+fnv1a64v2:639b8bcbf4fa0c49:6
+ed28d2ccf8dfc77f djinn/proofs/MacroUserDemo.lean
+87205dc6ecdfad38 djinn/proofs/MacroUserDemo/Proofs.lean
+1045556c01cd79ac djinn/proofs/lake-manifest.json
+5873b7da5be865f0 djinn/proofs/lakefile.lean
+9e815189fac6df14 djinn/proofs/lean-toolchain
+c5d1df0dca07c41e djinn/solution/mod.rs"""
+backend = "lean"
+
+[[decl]]
+name = "macrodemo::clamp_u8"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ requires ( lo < = hi ) ] pub fn clamp_u8 ( x : u8 , lo : u8 , hi : u8 ) - > r : u8 { lo < = r < = hi ; x < lo = > r = = lo ; x > hi = > r = = hi ; lo < = x < = hi = > r = = x ; }"
+
+[decl.obligations]
+
+[[decl]]
+name = "band"
+kind = "func"
+implemented = true
+ok = true
+uses = ["macrodemo::clamp_u8"]
+tokens = "pub fn band ( x : u8 ) - > r : u8 { __djinn_splice { 10 < = r ; r < = 20 ; } r = = clamp_u8 ( x , 10 , 20 ) ; }"
+written = "pub fn band ( x : u8 ) - > r : u8 { within ! ( r , 10 , 20 ) ; r = = clamp_u8 ( x , 10 , 20 ) ; }"
+pieces = ["10 < = r ; r < = 20 ;"]
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+wf = "proved"
+
+[[decl]]
+name = "macrodemo::clamp_i16"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ requires ( lo < = hi ) ] pub fn clamp_i16 ( x : i16 , lo : i16 , hi : i16 ) - > r : i16 { lo < = r < = hi ; x < lo = > r = = lo ; x > hi = > r = = hi ; lo < = x < = hi = > r = = x ; }"
+
+[decl.obligations]
+
+[[decl]]
+name = "narrow"
+kind = "rel"
+implemented = true
+ok = true
+uses = ["macrodemo::clamp_i16"]
+tokens = "pub rel narrow ( x : i16 ) - > r : i16 { r = = clamp_i16 ( x , 0 , 5 ) ; }"
+
+[decl.obligations]
+wf = "proved"
+
+[[decl]]
+name = "clamp_u64"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ requires ( lo < = hi ) ] pub fn clamp_u64 ( x : u64 , lo : u64 , hi : u64 ) - > r : u64 { lo < = r < = hi ; x < lo = > r = = lo ; x > hi = > r = = hi ; lo < = x < = hi = > r = = x ; }"
+generated = true
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"

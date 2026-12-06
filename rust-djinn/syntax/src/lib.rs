@@ -60,8 +60,11 @@ pub fn parse_program_with_features(src: &str, features: &Features) -> Result<Pro
                         decls.push(d);
                     }
                 }
-                // another macro at item level: what it produces is seen in the expansion
-                _ => macro_calls = true,
+                // another macro at item level, one that may produce specification
+                // (not `macro_rules!`, Djinn's `solution!`, std's `thread_local!`):
+                // what it produces is seen in the expansion
+                n if project::may_produce_spec(n) => macro_calls = true,
+                _ => {}
             }
         }
     }
@@ -137,11 +140,19 @@ pub fn parse_sources_with_features(srcs: &[String], features: &Features) -> Resu
 /// crate's own declarations reach (transitively) are kept. Types, constants
 /// and ambient functions of a dependency join the one namespace unqualified.
 pub fn parse_crate_with_features(srcs: &[String], features: &Features, deps: &[DepSources]) -> Result<Program> {
+    parse_crate_opts(srcs, features, deps, true)
+}
+
+/// `parse_crate_with_features` with every declaration of the dependencies
+/// kept (`prune = false`): for the report and the build gate, which read the
+/// source files and so may not see every call (a macro's expansion, say),
+/// and which must find the entries the report names.
+pub fn parse_crate_opts(srcs: &[String], features: &Features, deps: &[DepSources], prune: bool) -> Result<Program> {
     let mut root = parse_sources_with_features(srcs, features)?;
     root.deps = deps.iter().map(|d| d.name.clone()).collect();
     let own: HashSet<String> = root.decls.iter().map(|d| d.name.clone()).collect();
     for dep in deps {
-        let sub = parse_crate_with_features(&dep.texts, &dep.features, &dep.deps).map_err(|e| Error::new(e.span, format!("in the Djinn dependency `{}`: {}", dep.name, e.msg)))?;
+        let sub = parse_crate_opts(&dep.texts, &dep.features, &dep.deps, prune).map_err(|e| Error::new(e.span, format!("in the Djinn dependency `{}`: {}", dep.name, e.msg)))?;
         // a dependency whose own files call macros: its sources are not the
         // whole of it (`cargo djinn` hands in its expansion instead)
         root.macro_calls |= sub.macro_calls;
@@ -265,6 +276,9 @@ pub fn parse_crate_with_features(srcs: &[String], features: &Features, deps: &[D
         }
     }
     // keep of the dependencies only what the crate reaches
+    if !prune {
+        return Ok(root);
+    }
     let mut keep: HashSet<String> = root.decls.iter().filter(|d| d.krate.is_none()).map(|d| d.name.clone()).collect();
     let mentions: HashMap<String, Vec<String>> = root.decls.iter().map(|d| (d.name.clone(), decl_mentions(d))).collect();
     let mut todo: Vec<String> = keep.iter().cloned().collect();

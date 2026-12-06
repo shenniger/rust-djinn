@@ -12,7 +12,7 @@ use djinn_syntax::cfg::{self, Features};
 use djinn_syntax::project::{index, stale, Backend, Entry};
 use djinn_syntax::{Decl, Kind};
 use quote::{quote, quote_spanned};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -48,6 +48,18 @@ pub(crate) struct Project {
 }
 
 pub(crate) fn project() -> Option<Project> {
+    project_with(true)
+}
+
+/// `project` without the Djinn dependencies (`deps` and `dep_reports`
+/// empty): what checking a macro's piece needs — the report and the gate's
+/// switches — without `cargo metadata` and a walk of every dependency's
+/// sources, which a crate with many pieces would repeat per piece.
+pub(crate) fn project_lite() -> Option<Project> {
+    project_with(false)
+}
+
+fn project_with(with_deps: bool) -> Option<Project> {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
     let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
     let toml: toml::Value = toml::from_str(&text).ok()?;
@@ -90,7 +102,7 @@ pub(crate) fn project() -> Option<Project> {
     let ns = djinn_syntax::project::namespace(get("namespace").as_deref(), name);
     // the Djinn dependencies: from `cargo djinn`'s cache when it is current,
     // else from `cargo metadata` (a crate without dependencies asks nothing)
-    let mut dep_list = djinn_syntax::project::deps(&dir, Some(&dir.join(".djinnscratch"))).unwrap_or_default();
+    let mut dep_list = if with_deps { djinn_syntax::project::deps(&dir, Some(&dir.join(".djinnscratch"))).unwrap_or_default() } else { Vec::new() };
     // a dependency whose own files call macros: what it was verified with is
     // its report (its own gate holds its expansion to it); its names are read
     // from the synthetic files `cargo djinn` last wrote for it
@@ -99,7 +111,8 @@ pub(crate) fn project() -> Option<Project> {
     fn walk(ds: &mut [djinn_syntax::project::Dep], expanded: &std::path::Path, out: &mut Vec<(String, PathBuf)>) {
         for d in ds {
             let features: Features = d.features.iter().cloned().collect();
-            if djinn_syntax::project::uses_macros(&d.dir, &d.specs, &features) {
+            let names: Vec<String> = d.deps.iter().map(|x| x.name.clone()).collect();
+            if djinn_syntax::project::uses_macros(&d.dir, &d.specs, &features, &names) {
                 out.push((d.name.clone(), d.work_dir.join("report.toml")));
                 // `specs.json`: the files `cargo djinn expand` read it from, with their modules
                 let listed: Option<Vec<djinn_syntax::project::SpecFile>> = fs::read_to_string(expanded.join(&d.name).join("specs.json"))
@@ -145,21 +158,26 @@ fn gate_off(p: &Project) -> bool {
     p.in_jail || off("DJINN_GATE") || std::env::var_os("DJINN_VERIFYING").is_some() || std::env::var_os("CLIPPY_ARGS").is_some()
 }
 
-/// The report's entries, and per declaration its `ok` verdict with the
-/// reasons it is not ok.
-fn read_report(p: &Project) -> Option<(HashMap<String, Entry>, HashMap<String, (bool, Vec<String>)>)> {
-    read_report_full(p).map(|(e, v, _)| (e, v))
+/// The last verify's report.
+struct Report {
+    entries: HashMap<String, Entry>,
+    /// Per declaration its `ok` verdict with the reasons it is not ok.
+    verdicts: HashMap<String, (bool, Vec<String>)>,
+    /// The canonical text of every macro expansion (`djinn::stmts!` /
+    /// `djinn::expr!` piece) the verified declarations were filled with.
+    pieces: Vec<String>,
+    /// The declarations macros generated (`generated` in the report): their
+    /// text is in no specification file.
+    generated: HashSet<String>,
 }
 
-/// `read_report`, and the canonical text of every macro expansion
-/// (`djinn::stmts!` / `djinn::expr!` piece) the verified declarations were
-/// filled with.
-fn read_report_full(p: &Project) -> Option<(HashMap<String, Entry>, HashMap<String, (bool, Vec<String>)>, Vec<String>)> {
+fn read_report(p: &Project) -> Option<Report> {
     let text = fs::read_to_string(&p.report).ok()?;
     let v: toml::Value = toml::from_str(&text).ok()?;
     let mut entries = HashMap::new();
     let mut verdicts = HashMap::new();
     let mut pieces = Vec::new();
+    let mut generated = HashSet::new();
     let evidence = v.get("run").and_then(|r| r.get("evidence")).and_then(|x| x.as_str()).unwrap_or("").to_string();
     verdicts.insert(EVIDENCE.to_string(), (true, vec![evidence]));
     for d in v.get("decl").and_then(|d| d.as_array()).into_iter().flatten() {
@@ -168,6 +186,9 @@ fn read_report_full(p: &Project) -> Option<(HashMap<String, Entry>, HashMap<Stri
         // as the macro sees the declaration: the macro calls it hoists unexpanded
         let tokens = d.get("written").or_else(|| d.get("tokens")).and_then(|x| x.as_str()).unwrap_or("").to_string();
         pieces.extend(d.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())));
+        if d.get("generated").and_then(|x| x.as_bool()).unwrap_or(false) {
+            generated.insert(name.clone());
+        }
         let uses: Vec<String> = d.get("uses").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
         let ok = d.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
         let implemented = d.get("implemented").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -188,33 +209,42 @@ fn read_report_full(p: &Project) -> Option<(HashMap<String, Entry>, HashMap<Stri
         entries.insert(name.clone(), Entry { name: name.clone(), kind, tokens, uses });
         verdicts.insert(name, (ok, problems));
     }
-    Some((entries, verdicts, pieces))
+    Some(Report { entries, verdicts, pieces, generated })
+}
+
+/// Charon's rustc pass (`CHARON_*` in its environment) must see only the
+/// stubs: the gate's trackers would become Lean constants holding the whole
+/// report as a byte array. Charon's build is fingerprinted separately (it
+/// runs through a rustc wrapper), so omitting them there is safe.
+fn under_charon() -> bool {
+    std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CHARON_"))
 }
 
 /// What a `djinn::stmts!` / `djinn::expr!` piece expands to in an ordinary
-/// build: the trackers `check` emits, and a `compile_error!` when the gate
-/// is on and the last verify filled no macro call with this text. The
-/// `djinn!` macro sees a declaration with its macro calls unexpanded; this
-/// is where a change in what such a call expands to (a macro's definition
-/// edited) stops the build, as a change in the declaration itself does.
-pub fn check_piece(kind: &str, canonical: &str, project: Option<&Project>) -> proc_macro2::TokenStream {
-    let mut out = check(&[], project);
-    let Some(p) = project else { return out };
-    if out.is_empty() || gate_off(p) {
+/// build: a `compile_error!` when the gate is on and the last verify filled
+/// no macro call with this text. The `djinn!` macro sees a declaration with
+/// its macro calls unexpanded; this is where a change in what such a call
+/// expands to (a macro's definition edited) stops the build, as a change in
+/// the declaration itself does. No trackers: a piece is the expansion of a
+/// call some `djinn!` block of the same crate hoisted, and that block's
+/// `check` emits them. Only the report is read (`project_lite`): a crate
+/// with many pieces would otherwise load its dependencies once per piece.
+pub fn check_piece(kind: &str, canonical: &str) -> proc_macro2::TokenStream {
+    let mut out = proc_macro2::TokenStream::new();
+    if under_charon() {
         return out;
     }
-    let ok = match read_report_full(p) {
-        Some((_, _, pieces)) => pieces.iter().any(|x| x == canonical),
-        None => false,
-    };
-    if !ok {
-        let msg = format!(
-            "djinn: this macro's expansion (`djinn::{kind}! {{ {} }}`) is not the one the declaration using it was verified with ({}); run `cargo djinn implement`",
-            if canonical.len() > 120 { format!("{} …", &canonical[..canonical.char_indices().take_while(|(i, _)| *i < 120).last().map(|(i, c)| i + c.len_utf8()).unwrap_or(0)]) } else { canonical.to_string() },
-            p.report_rel
-        );
-        out.extend(quote! { compile_error!(#msg); });
+    let Some(p) = project_lite() else { return out };
+    if gate_off(&p) {
+        return out;
     }
+    let shown = if canonical.len() > 120 { format!("{} …", &canonical[..canonical.char_indices().take_while(|(i, _)| *i < 120).last().map(|(i, c)| i + c.len_utf8()).unwrap_or(0)]) } else { canonical.to_string() };
+    let msg = match read_report(&p) {
+        Some(r) if r.pieces.iter().any(|x| x == canonical) => return out,
+        Some(_) => format!("djinn: this macro's expansion (`djinn::{kind}! {{ {shown} }}`) is not the one the declaration using it was verified with ({}); run `cargo djinn implement`", p.report_rel),
+        None => format!("djinn: this macro's expansion (`djinn::{kind}! {{ {shown} }}`): the crate has not been verified (no {}); run `cargo djinn implement`", p.report_rel),
+    };
+    out.extend(quote! { compile_error!(#msg); });
     out
 }
 
@@ -225,11 +255,7 @@ const EVIDENCE: &str = " evidence";
 /// `compile_error!` per `fn` that may not be compiled.
 pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStream {
     let mut out = proc_macro2::TokenStream::new();
-    // Charon's rustc pass (`CHARON_*` in its environment) must see only the
-    // stubs: the trackers below would become Lean constants holding the whole
-    // report as a byte array. Charon's build is fingerprinted separately
-    // (it runs through a rustc wrapper), so omitting them there is safe.
-    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CHARON_")) {
+    if under_charon() {
         return out;
     }
     let Some(p) = project else { return out };
@@ -255,8 +281,8 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     }
     let report = read_report(p);
     // the solution and proof files must be the ones the report's verify checked
-    let changed: Option<String> = report.as_ref().and_then(|(_, v)| {
-        let recorded = v.get(EVIDENCE).and_then(|(_, e)| e.first()).map(|e| e.as_str()).unwrap_or("");
+    let changed: Option<String> = report.as_ref().and_then(|r| {
+        let recorded = r.verdicts.get(EVIDENCE).and_then(|(_, e)| e.first()).map(|e| e.as_str()).unwrap_or("");
         match djinn_syntax::project::check_evidence(recorded, &evidence) {
             djinn_syntax::project::EvidenceCheck::Same => None,
             djinn_syntax::project::EvidenceCheck::Unrecorded => Some(format!("no evidence fingerprint recorded in {}: run `cargo djinn verify`", p.report_rel)),
@@ -273,7 +299,6 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     // — and this block's own that no file declares, as the macro received
     // them: a block another macro produced has no text in any file
     let texts = p.texts();
-    let macro_calls = texts.as_ref().and_then(|t| djinn_syntax::parse_crate_with_features(t, &p.features, &p.deps).ok()).is_some_and(|prog| prog.macro_calls);
     let mut current: HashMap<String, Entry> = {
         let all = texts.map(|t| djinn_syntax::project::index_crate_with_features(&t, &p.features, &p.deps)).unwrap_or_default();
         let v = if all.is_empty() { index(decls) } else { all };
@@ -300,12 +325,13 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
             current.insert(q(name), Entry { name: q(name), kind, tokens, uses });
         }
     }
-    // a callee that another macro produces has no text in any file and is
-    // not in this block: its own invocation's gate judges it, so here it
-    // counts as the report recorded it
-    if macro_calls {
-        if let Some((entries, _)) = &report {
-            for (n, e) in entries {
+    // a callee another macro generated has no text in any file and is not in
+    // this block: its own block's gate judges it, so here it counts as the
+    // report recorded it — only such a one: a declaration deleted from a
+    // file is gone, and what used it is stale
+    if let Some(r) = &report {
+        for n in &r.generated {
+            if let Some(e) = r.entries.get(n) {
                 current.entry(n.clone()).or_insert_with(|| e.clone());
             }
         }
@@ -313,9 +339,10 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     // implementations of functions the specification no longer declares: live,
     // unverifiable code until `translate` archives them — unless other solution
     // code calls them (then they are helpers of verified functions)
-    if let Some((entries, _)) = &report {
+    if let Some(r) = &report {
         let implemented = djinn_syntax::project::solution_fns_in(&p.solution);
-        let mut orphans: Vec<String> = entries
+        let mut orphans: Vec<String> = r
+            .entries
             .iter()
             .filter(|(n, e)| e.kind == "func" && !current.contains_key(*n))
             .map(|(n, _)| n.clone())
@@ -332,7 +359,7 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
         let word = d.kind.word();
         let msg = match &report {
             None => format!("djinn {word} `{name}`: the crate has not been verified (no {}); run `cargo djinn implement`", p.report_rel),
-            Some((entries, verdicts)) => match verdicts.get(name) {
+            Some(Report { entries, verdicts, .. }) => match verdicts.get(name) {
                 None => format!("djinn {word} `{name}` was never attempted (not in {}); run `cargo djinn implement`", p.report_rel),
                 Some((ok, problems)) => {
                     if let Some(which) = stale(name, entries, &current) {

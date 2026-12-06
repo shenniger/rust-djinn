@@ -1,0 +1,232 @@
+/-  Seed: `macrodemo`'s own Proofs.lean, renamed into this package's names (mechanically;
+    check Code/Funs.lean for the exact names Aeneas gave `macrodemo`'s functions here).
+    Copy what helps into Proofs.lean. Not a module: nothing imports this file. -/
+/-  Proofs.lean — the implementer's file. Written once by `cargo djinn
+    translate`, never overwritten. Replace every `sorry`; add any helper
+    lemmas you need (loop invariants, bridging lemmas) in this file. -/
+import Aeneas
+import MacroUserDemo.Spec
+import MacroUserDemo.Vocab
+import MacroUserDemo.Code.Funs
+
+open Aeneas Std Result
+open MacroUserDemo.Spec
+open Djinn.Vocab
+
+set_option maxHeartbeats 1000000
+
+namespace MacroUserDemo.Proofs
+
+/-! ## clamp_u8 -/
+
+theorem macrodemo.clamp_u8.unambiguous :
+    ∀ (x : U8) (lo : U8) (hi : U8) («o₁» : U8) («o₂» : U8),
+      macrodemo.clamp_u8_spec x lo hi «o₁» → macrodemo.clamp_u8_spec x lo hi «o₂» → o₁ = o₂ := by
+  intro x lo hi o₁ o₂ h₁ h₂
+  by_cases hl : (x.val : ℤ) < (lo.val : ℤ)
+  · rw [h₁.2.2.1 hl, h₂.2.2.1 hl]
+  by_cases hh : (x.val : ℤ) > (hi.val : ℤ)
+  · rw [h₁.2.2.2.1 hh, h₂.2.2.2.1 hh]
+  rw [h₁.2.2.2.2 ⟨by omega, by omega⟩, h₂.2.2.2.2 ⟨by omega, by omega⟩]
+
+theorem macrodemo.clamp_u8.impl_correct :
+    ∀ (x : U8) (lo : U8) (hi : U8), macrodemo.clamp_u8_pre x lo hi →
+      MacroUserDemo.macrodemo.spec.clamp_u8 x lo hi ⦃ r => macrodemo.clamp_u8_spec x lo hi r ⦄ := by
+  intro x lo hi h
+  unfold MacroUserDemo.macrodemo.spec.clamp_u8 MacroUserDemo.macrodemo.solution.clamp_u8
+  simp only [macrodemo.clamp_u8_pre] at h
+  split <;> (try split) <;> step* <;>
+    simp_all [macrodemo.clamp_u8_spec, macrodemo.clamp_u8_pre, UScalar.lt_equiv] <;> omega
+
+/-! ## clamp_i64 -/
+
+theorem macrodemo.clamp_i64.unambiguous :
+    ∀ (x : I64) (lo : I64) (hi : I64) («o₁» : I64) («o₂» : I64),
+      macrodemo.clamp_i64_spec x lo hi «o₁» → macrodemo.clamp_i64_spec x lo hi «o₂» → o₁ = o₂ := by
+  intro x lo hi o₁ o₂ h₁ h₂
+  by_cases hl : (x.val : ℤ) < (lo.val : ℤ)
+  · rw [h₁.2.2.1 hl, h₂.2.2.1 hl]
+  by_cases hh : (x.val : ℤ) > (hi.val : ℤ)
+  · rw [h₁.2.2.2.1 hh, h₂.2.2.2.1 hh]
+  rw [h₁.2.2.2.2 ⟨by omega, by omega⟩, h₂.2.2.2.2 ⟨by omega, by omega⟩]
+
+theorem macrodemo.clamp_i64.impl_correct :
+    ∀ (x : I64) (lo : I64) (hi : I64), macrodemo.clamp_i64_pre x lo hi →
+      MacroUserDemo.macrodemo.spec.clamp_i64 x lo hi ⦃ r => macrodemo.clamp_i64_spec x lo hi r ⦄ := by
+  intro x lo hi h
+  unfold MacroUserDemo.macrodemo.spec.clamp_i64 MacroUserDemo.macrodemo.solution.clamp_i64
+  simp only [macrodemo.clamp_i64_pre] at h
+  split <;> (try split) <;> step* <;>
+    simp_all [macrodemo.clamp_i64_spec, macrodemo.clamp_i64_pre, IScalar.lt_equiv] <;> omega
+
+/-! ## clamp_i16 -/
+
+theorem macrodemo.clamp_i16.unambiguous :
+    ∀ (x : I16) (lo : I16) (hi : I16) («o₁» : I16) («o₂» : I16),
+      macrodemo.clamp_i16_spec x lo hi «o₁» → macrodemo.clamp_i16_spec x lo hi «o₂» → o₁ = o₂ := by
+  intro x lo hi o₁ o₂ h₁ h₂
+  by_cases hl : (x.val : ℤ) < (lo.val : ℤ)
+  · rw [h₁.2.2.1 hl, h₂.2.2.1 hl]
+  by_cases hh : (x.val : ℤ) > (hi.val : ℤ)
+  · rw [h₁.2.2.2.1 hh, h₂.2.2.2.1 hh]
+  rw [h₁.2.2.2.2 ⟨by omega, by omega⟩, h₂.2.2.2.2 ⟨by omega, by omega⟩]
+
+theorem macrodemo.clamp_i16.impl_correct :
+    ∀ (x : I16) (lo : I16) (hi : I16), macrodemo.clamp_i16_pre x lo hi →
+      MacroUserDemo.macrodemo.extra.clamp_i16 x lo hi ⦃ r => macrodemo.clamp_i16_spec x lo hi r ⦄ := by
+  intro x lo hi h
+  unfold MacroUserDemo.macrodemo.extra.clamp_i16 MacroUserDemo.macrodemo.solution.clamp_i16
+  simp only [macrodemo.clamp_i16_pre] at h
+  split <;> (try split) <;> step* <;>
+    simp_all [macrodemo.clamp_i16_spec, macrodemo.clamp_i16_pre, IScalar.lt_equiv] <;> omega
+
+/-! ## clamp_u32 -/
+
+theorem macrodemo.clamp_u32.unambiguous :
+    ∀ (x : U32) (lo : U32) (hi : U32) («o₁» : U32) («o₂» : U32),
+      macrodemo.clamp_u32_spec x lo hi «o₁» → macrodemo.clamp_u32_spec x lo hi «o₂» → o₁ = o₂ := by
+  intro x lo hi o₁ o₂ h₁ h₂
+  by_cases hl : (x.val : ℤ) < (lo.val : ℤ)
+  · rw [h₁.2.2.1 hl, h₂.2.2.1 hl]
+  by_cases hh : (x.val : ℤ) > (hi.val : ℤ)
+  · rw [h₁.2.2.2.1 hh, h₂.2.2.2.1 hh]
+  rw [h₁.2.2.2.2 ⟨by omega, by omega⟩, h₂.2.2.2.2 ⟨by omega, by omega⟩]
+
+theorem macrodemo.clamp_u32.impl_correct :
+    ∀ (x : U32) (lo : U32) (hi : U32), macrodemo.clamp_u32_pre x lo hi →
+      MacroUserDemo.macrodemo.spec.clamp_u32 x lo hi ⦃ r => macrodemo.clamp_u32_spec x lo hi r ⦄ := by
+  intro x lo hi h
+  unfold MacroUserDemo.macrodemo.spec.clamp_u32 MacroUserDemo.macrodemo.solution.clamp_u32
+  simp only [macrodemo.clamp_u32_pre] at h
+  split <;> (try split) <;> step* <;>
+    simp_all [macrodemo.clamp_u32_spec, macrodemo.clamp_u32_pre, UScalar.lt_equiv] <;> omega
+
+/-! ## clamp_u16 -/
+
+theorem macrodemo.clamp_u16.unambiguous :
+    ∀ (x : U16) (lo : U16) (hi : U16) («o₁» : U16) («o₂» : U16),
+      macrodemo.clamp_u16_spec x lo hi «o₁» → macrodemo.clamp_u16_spec x lo hi «o₂» → o₁ = o₂ := by
+  intro x lo hi o₁ o₂ h₁ h₂
+  by_cases hl : (x.val : ℤ) < (lo.val : ℤ)
+  · rw [h₁.2.2.1 hl, h₂.2.2.1 hl]
+  by_cases hh : (x.val : ℤ) > (hi.val : ℤ)
+  · rw [h₁.2.2.2.1 hh, h₂.2.2.2.1 hh]
+  rw [h₁.2.2.2.2 ⟨by omega, by omega⟩, h₂.2.2.2.2 ⟨by omega, by omega⟩]
+
+theorem macrodemo.clamp_u16.impl_correct :
+    ∀ (x : U16) (lo : U16) (hi : U16), macrodemo.clamp_u16_pre x lo hi →
+      MacroUserDemo.macrodemo.spec.clamp_u16 x lo hi ⦃ r => macrodemo.clamp_u16_spec x lo hi r ⦄ := by
+  intro x lo hi h
+  unfold MacroUserDemo.macrodemo.spec.clamp_u16 MacroUserDemo.macrodemo.solution.clamp_u16
+  simp only [macrodemo.clamp_u16_pre] at h
+  split <;> (try split) <;> step* <;>
+    simp_all [macrodemo.clamp_u16_spec, macrodemo.clamp_u16_pre, UScalar.lt_equiv] <;> omega
+
+/-! ## clamp_mid -/
+
+theorem macrodemo.clamp_mid.unambiguous :
+    ∀ (x : I32) (lo : I32) (hi : I32) («o₁» : I32) («o₂» : I32),
+      macrodemo.clamp_mid_spec x lo hi «o₁» → macrodemo.clamp_mid_spec x lo hi «o₂» → o₁ = o₂ := by
+  intro x lo hi o₁ o₂ h₁ h₂
+  by_cases hl : (x.val : ℤ) < (lo.val : ℤ)
+  · rw [h₁.2.2.2.2.1 hl, h₂.2.2.2.2.1 hl]
+  by_cases hh : (x.val : ℤ) > (hi.val : ℤ)
+  · rw [h₁.2.2.2.2.2.1 hh, h₂.2.2.2.2.2.1 hh]
+  rw [h₁.2.2.2.2.2.2 ⟨by omega, by omega⟩, h₂.2.2.2.2.2.2 ⟨by omega, by omega⟩]
+
+theorem macrodemo.clamp_mid.impl_correct :
+    ∀ (x : I32) (lo : I32) (hi : I32), macrodemo.clamp_mid_pre x lo hi →
+      MacroUserDemo.macrodemo.spec.clamp_mid x lo hi ⦃ r => macrodemo.clamp_mid_spec x lo hi r ⦄ := by
+  intro x lo hi h
+  unfold MacroUserDemo.macrodemo.spec.clamp_mid MacroUserDemo.macrodemo.solution.clamp_mid
+  simp only [macrodemo.clamp_mid_pre] at h
+  split <;> (try split) <;> step* <;>
+    simp_all [macrodemo.clamp_mid_spec, macrodemo.clamp_mid_pre, IScalar.lt_equiv] <;> omega
+
+/-! ## clamp_nested -/
+
+theorem macrodemo.clamp_nested.unambiguous :
+    ∀ (x : I32) (lo : I32) (hi : I32) («o₁» : I32) («o₂» : I32),
+      macrodemo.clamp_nested_spec x lo hi «o₁» → macrodemo.clamp_nested_spec x lo hi «o₂» → o₁ = o₂ := by
+  intro x lo hi o₁ o₂ h₁ h₂
+  by_cases hl : (x.val : ℤ) < (lo.val : ℤ)
+  · rw [h₁.2.2.2.1 hl, h₂.2.2.2.1 hl]
+  by_cases hh : (x.val : ℤ) > (hi.val : ℤ)
+  · rw [h₁.2.2.2.2.1 hh, h₂.2.2.2.2.1 hh]
+  rw [h₁.2.2.2.2.2 ⟨by omega, by omega⟩, h₂.2.2.2.2.2 ⟨by omega, by omega⟩]
+
+theorem macrodemo.clamp_nested.impl_correct :
+    ∀ (x : I32) (lo : I32) (hi : I32), macrodemo.clamp_nested_pre x lo hi →
+      MacroUserDemo.macrodemo.spec.clamp_nested x lo hi ⦃ r => macrodemo.clamp_nested_spec x lo hi r ⦄ := by
+  intro x lo hi h
+  -- the precondition, written with the `larger!` macro, says `lo ≤ hi`
+  have hb : (if lo.val ≥ hi.val then lo else hi) = hi := h
+  have hle : lo.val ≤ hi.val := by
+    by_cases c : lo.val ≥ hi.val
+    · rw [if_pos c] at hb
+      rw [hb]
+    · omega
+  unfold MacroUserDemo.macrodemo.spec.clamp_nested MacroUserDemo.macrodemo.solution.clamp_nested
+  simp only [macrodemo.clamp_nested_pre] at h
+  split <;> (try split) <;> step* <;>
+    simp_all [macrodemo.clamp_nested_spec, macrodemo.clamp_nested_pre, IScalar.lt_equiv] <;> omega
+
+/-! ## in_band -/
+
+theorem macrodemo.in_band.unambiguous :
+    ∀ (x : U8) («o₁» : Bool) («o₂» : Bool),
+      macrodemo.in_band_spec x «o₁» → macrodemo.in_band_spec x «o₂» → o₁ = o₂ := by
+  intro x o₁ o₂ h₁ h₂
+  have h := h₁.2.trans h₂.2.symm
+  cases o₁ <;> cases o₂ <;> simp_all
+
+theorem macrodemo.in_band.wf :
+    ∀ (x : U8) (b : Bool),
+      macrodemo.in_band_spec x b →
+      (macrodemo.clamp_u8_pre x 10#u8 20#u8) := by
+  intro x b _
+  simp [macrodemo.clamp_u8_pre]
+
+theorem macrodemo.in_band.impl_correct :
+    ∀ (x : U8), macrodemo.in_band_pre x →
+      MacroUserDemo.macrodemo.spec.in_band x ⦃ b => macrodemo.in_band_spec x b ⦄ := by
+  intro x _
+  unfold MacroUserDemo.macrodemo.spec.in_band MacroUserDemo.macrodemo.solution.in_band
+  split <;> step* <;>
+    simp_all [macrodemo.in_band_spec, macrodemo.in_band_pre, macrodemo.clamp_u8_spec, macrodemo.clamp_u8_pre, UScalar.le_equiv]
+
+/-! ## larger_of -/
+
+theorem macrodemo.larger_of.unambiguous :
+    ∀ (a : I32) (b : I32) («o₁» : I32) («o₂» : I32),
+      macrodemo.larger_of_spec a b «o₁» → macrodemo.larger_of_spec a b «o₂» → o₁ = o₂ := by
+  intro a b o₁ o₂ h₁ h₂
+  rw [h₁.2, h₂.2]
+
+theorem macrodemo.larger_of.impl_correct :
+    ∀ (a : I32) (b : I32), macrodemo.larger_of_pre a b →
+      MacroUserDemo.macrodemo.spec.larger_of a b ⦃ r => macrodemo.larger_of_spec a b r ⦄ := by
+  intro a b _
+  unfold MacroUserDemo.macrodemo.spec.larger_of MacroUserDemo.macrodemo.solution.larger_of
+  split <;> step* <;> simp_all [macrodemo.larger_of_spec, macrodemo.larger_of_pre, IScalar.le_equiv] <;>
+    split <;> first | rfl | omega
+
+/-! ## echo -/
+
+theorem macrodemo.echo.unambiguous :
+    ∀ (k : U32) («o₁» : U32) («o₂» : U32),
+      macrodemo.echo_spec k «o₁» → macrodemo.echo_spec k «o₂» → o₁ = o₂ := by
+  intro k o₁ o₂ h₁ h₂
+  obtain ⟨_, a, ha, hra⟩ := h₁
+  obtain ⟨_, b, hb, hrb⟩ := h₂
+  rw [hra, hrb, ha, hb]
+
+theorem macrodemo.echo.impl_correct :
+    ∀ (k : U32), macrodemo.echo_pre k →
+      MacroUserDemo.macrodemo.spec.echo k ⦃ r => macrodemo.echo_spec k r ⦄ := by
+  intro k _
+  unfold MacroUserDemo.macrodemo.spec.echo MacroUserDemo.macrodemo.solution.echo
+  step*
+  simp [macrodemo.echo_spec, macrodemo.echo_pre]
+
+end MacroUserDemo.Proofs

@@ -144,11 +144,16 @@ Macros and [Djinn dependencies](MODULES.md) combine both ways:
   declarations are gated by its report.
 - **A dependency whose specification macros produce.** A dependency's
   declarations are read from its sources, and those of such a dependency
-  are not the whole of it. A dependency counts as one when its
-  specification files call macros, or when any file under its `src/` calls
-  a macro at item level (`macro_rules!` definitions and Djinn's own macros
-  aside), since a macro may produce a `djinn!` block in a module that has
-  none. `cargo djinn` then expands it too (`cargo check -p <dep>` with the
+  are not the whole of it. A dependency counts as one when a declaration
+  of its calls a macro, a macro is called among the declarations of one of
+  its `djinn!` blocks, or a file under its `src/` calls at item level a
+  macro that may expand to a `djinn!` block: one the dependency defines
+  itself (`macro_rules!`, in any of its files), one of its own Djinn
+  dependencies' (by path, or imported with `use`), or a call whose
+  arguments mention `djinn` (`cfg_if!` around a block). A macro of std or
+  of some other crate (`thread_local!`, `bitflags!`) does not count, so a
+  dependency that uses no specification macros is read from its files as
+  before. `cargo djinn` then expands it too (`cargo check -p <dep>` with the
   driver, from this crate, with the features the dependency graph gives it)
   and reads the synthetic files written under
   `.djinnscratch/expand/deps/<dep>/` in place of its own (`specs.json` there
@@ -184,12 +189,17 @@ like any other item.
 
 `djinn!` sees a declaration with its macro calls unexpanded, so the report
 records two texts for such a declaration: `tokens`, the declaration as
-verified (calls filled in), and `written`, the declaration as the macro sees
-it, which the gate compares against. What a call expands to is checked by
-`djinn::stmts!` / `djinn::expr!` themselves: each compares its own text
-with the `pieces` the report recorded and refuses to compile when the
-macro's definition changed since the last verify. A generated declaration
-is gated by the `djinn!` block that carries it, like a typed one.
+verified (calls filled in, a binder hygiene renamed apart), and `written`,
+the declaration as the macro sees it, which the gate compares against. What
+a call expands to is checked by `djinn::stmts!` / `djinn::expr!`
+themselves: each compares its own text with the `pieces` the report
+recorded and refuses to compile when the macro's definition changed since
+the last verify. A generated declaration is gated by the `djinn!` block
+that carries it, like a typed one; the report marks it `generated`, and a
+block that uses it without seeing its text (it is in no file) takes it as
+the report records it. A declaration deleted from a file is gone to the
+gate, like any other: what used it is stale, and its leftover solution
+function is an orphan.
 
 ## How it works
 
@@ -225,8 +235,10 @@ is gated by the `djinn!` block that carries it, like a typed one.
    byte-identical.
 
 Without the driver (not installed, or `DJINN_EXPAND=off`) nothing is
-synthesized, and a declaration that calls a macro is an error rather than
-being read without its expansion.
+synthesized, and a declaration that calls a macro, a macro call among a
+block's declarations, or an item-level call of a macro that may produce
+specification (the rule above) is an error rather than being read without
+its expansion.
 
 ## Reviewing a macro-produced specification
 
@@ -284,9 +296,13 @@ cd rust-djinn/expand && cargo build --release
 ```
 
 The build writes `djinn-expand.toolchain` next to the binary; `cargo djinn`
-reads it and runs `rustup run <channel> cargo check`. Name the binary with
-`expand = "…"` in `[package.metadata.djinn]`, `DJINN_EXPAND=/path/to/djinn-expand`,
-or put it on `PATH`. `cargo djinn expand` takes the snapshot and lists what
+reads it (also through a symlink to the binary) and runs that toolchain's
+cargo under `rustup run <channel>`. Name the binary with `expand = "…"` in
+`[package.metadata.djinn]`, `DJINN_EXPAND=/path/to/djinn-expand`, or put it
+on `PATH` (a symlink into `~/.cargo/bin` will do). Where another `cargo`
+stands in front of rustup's on `PATH` (Homebrew's), build the driver with
+`rustup run nightly-2026-09-17 cargo build --release` so that the pinned
+toolchain compiles it. `cargo djinn expand` takes the snapshot and lists what
 macros add; `translate`, `verify`, `status`, `smoke-test` and the rest take it
 once per run.
 

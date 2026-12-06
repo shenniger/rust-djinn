@@ -126,7 +126,10 @@ pub fn index_program(prog: &Program) -> Vec<Entry> {
 /// Like `index_texts_with_features`, with the crate's Djinn dependencies
 /// (see `crate::parse_crate_with_features`).
 pub fn index_crate_with_features(srcs: &[String], features: &crate::Features, deps: &[DepSources]) -> Vec<Entry> {
-    crate::parse_crate_with_features(srcs, features, deps).map(|p| index_program(&p)).unwrap_or_default()
+    // every declaration of the dependencies, reached or not: the build gate
+    // reads the source files, where a macro's expansion is not visible, and
+    // must still find the entries the report's `uses` name
+    crate::parse_crate_opts(srcs, features, deps, false).map(|p| index_program(&p)).unwrap_or_default()
 }
 
 /// Entries for a specification source text (empty if it does not parse).
@@ -1068,17 +1071,34 @@ fn deps_from_cargo(crate_dir: &Path) -> Result<Vec<Dep>, String> {
     Ok(collect(root, &packages, &nodes, &mut vec![root.to_string()]))
 }
 
-/// Does part of a crate's specification come from macros? Its specification
-/// files call macros of their own (`Program::macro_calls`), or some file
-/// under its `src/` calls a macro at item level (one that may produce a
-/// `djinn!` block in a module without one; `macro_rules!` definitions and
-/// Djinn's own macros do not count). Then the files are not the whole
-/// specification, and `cargo djinn` reads the crate's expansion.
-pub fn uses_macros(dir: &Path, specs: &[SpecFile], features: &crate::Features) -> bool {
-    if specs.iter().any(|f| fs::read_to_string(&f.path).ok().and_then(|t| crate::parse_program_with_features(&t, features).ok()).is_some_and(|p| p.macro_calls)) {
-        return true;
-    }
-    fn walk(d: &Path, out: &mut Vec<std::path::PathBuf>) {
+/// Does part of a crate's specification come from macros (`spec_macro_calls`)?
+/// Then its files are not the whole specification, and `cargo djinn` reads
+/// the crate's expansion.
+pub fn uses_macros(dir: &Path, specs: &[SpecFile], features: &crate::Features, djinn_deps: &[String]) -> bool {
+    !spec_macro_calls(dir, specs, features, djinn_deps).is_empty()
+}
+
+/// May a macro called at item level produce specification? Not Djinn's own
+/// entry points (a `djinn!` block is read as such; `solution!()` includes
+/// the solution), not a `macro_rules!` definition, and not one of std's
+/// item-position macros.
+pub fn may_produce_spec(name: &str) -> bool {
+    !matches!(name, "macro_rules" | "djinn" | "func" | "rel" | "stmts" | "expr" | "solution" | "no_std_mod" | "__solution_no_std" | "thread_local" | "include" | "compile_error" | "global_asm" | "cfg_select")
+}
+
+/// The macro calls of a crate that may produce specification, each with the
+/// file it is in (in file order): a call inside a declaration or among the
+/// declarations of a `djinn!` block, in any file under `src/` or in a
+/// specification file; and an item-level call (`may_produce_spec`) of a
+/// macro that may expand to a `djinn!` block — one the crate defines
+/// (`macro_rules!` in any of its files), one named through `crate::` /
+/// `self::` / `super::` or a Djinn dependency (`djinn_deps`: by path, or
+/// imported with `use`; a glob import or `#[macro_use]` from one makes every
+/// unresolved name count), or one whose arguments mention `djinn` (a wrapper
+/// such as `cfg_if!` around a block). A macro of std or of another crate
+/// (`thread_local!`, `bitflags!`) is not counted, whatever it expands to.
+pub fn spec_macro_calls(dir: &Path, specs: &[SpecFile], features: &crate::Features, djinn_deps: &[String]) -> Vec<(PathBuf, String)> {
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
         for e in fs::read_dir(d).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -1090,18 +1110,219 @@ pub fn uses_macros(dir: &Path, specs: &[SpecFile], features: &crate::Features) -
     }
     let mut files = Vec::new();
     walk(&dir.join("src"), &mut files);
-    const OWN: &[&str] = &["macro_rules", "djinn", "func", "rel", "solution", "no_std_mod", "__solution_no_std"];
-    files.iter().any(|f| {
-        let Ok(file) = fs::read_to_string(f).map_err(|_| ()).and_then(|t| syn::parse_file(&t).map_err(|_| ())) else { return false };
-        fn items(its: &[syn::Item]) -> bool {
-            its.iter().any(|it| match it {
-                syn::Item::Macro(m) => !OWN.contains(&m.mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default().as_str()),
-                syn::Item::Mod(m) => m.content.as_ref().is_some_and(|(_, v)| items(v)),
-                _ => false,
-            })
+    for f in specs {
+        if !files.contains(&f.path) {
+            files.push(f.path.clone());
         }
-        items(&file.items)
-    })
+    }
+    files.sort();
+    let parsed: Vec<(PathBuf, syn::File)> = files.into_iter().filter_map(|p| fs::read_to_string(&p).ok().and_then(|t| syn::parse_file(&t).ok()).map(|f| (p, f))).collect();
+    // the macros the crate defines, in any file
+    fn defs(its: &[syn::Item], out: &mut HashSet<String>) {
+        for it in its {
+            match it {
+                syn::Item::Macro(m) if m.mac.path.is_ident("macro_rules") => {
+                    if let Some(id) = &m.ident {
+                        out.insert(id.to_string());
+                    }
+                }
+                syn::Item::Mod(m) => {
+                    if let Some((_, v)) = &m.content {
+                        defs(v, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut defined = HashSet::new();
+    for (_, f) in &parsed {
+        defs(&f.items, &mut defined);
+    }
+    let from_spec = |first: &str| matches!(first, "crate" | "self" | "super") || djinn_deps.iter().any(|d| d == first);
+    // the names a file imports from the crate itself or a Djinn dependency
+    fn use_names(t: &syn::UseTree, from: Option<bool>, from_spec: &dyn Fn(&str) -> bool, names: &mut HashSet<String>, glob: &mut bool) {
+        match t {
+            syn::UseTree::Path(p) => {
+                let from = from.unwrap_or_else(|| from_spec(&p.ident.to_string()));
+                use_names(&p.tree, Some(from), from_spec, names, glob);
+            }
+            syn::UseTree::Name(n) if from == Some(true) => {
+                names.insert(n.ident.to_string());
+            }
+            syn::UseTree::Rename(r) if from == Some(true) => {
+                names.insert(r.rename.to_string());
+            }
+            syn::UseTree::Glob(_) if from == Some(true) => *glob = true,
+            syn::UseTree::Group(g) => {
+                for t in &g.items {
+                    use_names(t, from, from_spec, names, glob);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn imports(its: &[syn::Item], from_spec: &dyn Fn(&str) -> bool, names: &mut HashSet<String>, glob: &mut bool) {
+        for it in its {
+            match it {
+                syn::Item::Use(u) => use_names(&u.tree, None, from_spec, names, glob),
+                syn::Item::ExternCrate(e) if e.attrs.iter().any(|a| a.path().is_ident("macro_use")) && from_spec(&e.ident.to_string()) => *glob = true,
+                syn::Item::Mod(m) => {
+                    if let Some((_, v)) = &m.content {
+                        imports(v, from_spec, names, glob);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn mentions_djinn(ts: TokenStream) -> bool {
+        ts.into_iter().any(|t| match t {
+            TokenTree::Ident(i) => i == "djinn",
+            TokenTree::Group(g) => mentions_djinn(g.stream()),
+            _ => false,
+        })
+    }
+    struct Cx<'a> {
+        features: &'a crate::Features,
+        from_spec: &'a dyn Fn(&str) -> bool,
+        defined: &'a HashSet<String>,
+        imported: HashSet<String>,
+        glob: bool,
+    }
+    fn calls(its: &[syn::Item], cx: &Cx, path: &Path, out: &mut Vec<(PathBuf, String)>) {
+        for it in its {
+            match it {
+                syn::Item::Macro(m) => {
+                    if !crate::cfg::attrs_enabled(&m.attrs, cx.features, crate::cfg::CfgScope::Item).unwrap_or(true) {
+                        continue;
+                    }
+                    let name = m.mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+                    let kind = match name.as_str() {
+                        "djinn" => None,
+                        "func" => Some(crate::Kind::Func),
+                        "rel" => Some(crate::Kind::Rel),
+                        _ => {
+                            if !may_produce_spec(&name) {
+                                continue;
+                            }
+                            let segs: Vec<String> = m.mac.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                            let counts = if segs.len() > 1 { (cx.from_spec)(&segs[0]) } else { cx.defined.contains(&name) || cx.imported.contains(&name) || cx.glob };
+                            if counts || mentions_djinn(m.mac.tokens.clone()) {
+                                out.push((path.to_path_buf(), segs.join("::")));
+                            }
+                            continue;
+                        }
+                    };
+                    // the calls inside a block's declarations and among them
+                    let (decls, hoisted) = match kind {
+                        None => match crate::parse::parse_block_full(m.mac.tokens.clone(), cx.features) {
+                            Ok(b) => (b.decls, b.hoisted),
+                            Err(_) => continue,
+                        },
+                        Some(k) => match crate::parse::parse_decl_with_features(k, m.mac.tokens.clone(), cx.features) {
+                            Ok(d) => (d.into_iter().collect(), Vec::new()),
+                            Err(_) => continue,
+                        },
+                    };
+                    for c in hoisted.iter().chain(decls.iter().flat_map(|d| d.calls.iter())) {
+                        out.push((path.to_path_buf(), call_name(c)));
+                    }
+                }
+                syn::Item::Mod(m) => {
+                    if let Some((_, v)) = &m.content {
+                        calls(v, cx, path, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (path, file) in &parsed {
+        let mut cx = Cx { features, from_spec: &from_spec, defined: &defined, imported: HashSet::new(), glob: false };
+        imports(&file.items, &from_spec, &mut cx.imported, &mut cx.glob);
+        calls(&file.items, &cx, path, &mut out);
+    }
+    out
+}
+
+/// The path of a macro call's tokens (`a::b` of `a :: b ! ( … )`).
+pub fn call_name(call: &TokenStream) -> String {
+    let mut s = String::new();
+    for t in call.clone() {
+        match t {
+            TokenTree::Ident(i) => s.push_str(&i.to_string()),
+            TokenTree::Punct(p) if p.as_char() == ':' => s.push(':'),
+            _ => break,
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod macro_scan_tests {
+    use super::*;
+
+    fn crate_in(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("djinn-macro-scan-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        dir
+    }
+
+    fn names(dir: &Path, deps: &[&str]) -> Vec<String> {
+        let specs = vec![SpecFile { path: dir.join("src/spec.rs"), module: Some("spec".into()) }];
+        let deps: Vec<String> = deps.iter().map(|d| d.to_string()).collect();
+        spec_macro_calls(dir, &specs, &crate::Features::new(), &deps).into_iter().map(|(_, n)| n).collect()
+    }
+
+    #[test]
+    fn calls_in_and_among_declarations_count() {
+        let d = crate_in("decls", &[("src/spec.rs", "djinn! { family!(u8); pub fn f(x: u32) -> r: u32 { within!(r, 0, x); } }")]);
+        assert_eq!(names(&d, &[]), vec!["family", "within"]);
+        let d = crate_in("plain", &[("src/spec.rs", "djinn! { pub fn f(x: u32) -> r: u32 { r == x; } }")]);
+        assert!(names(&d, &[]).is_empty());
+    }
+
+    #[test]
+    fn item_level_calls_are_resolved() {
+        let d = crate_in(
+            "items",
+            &[
+                ("src/spec.rs", "djinn! { pub fn f(x: u32) -> r: u32 { r == x; } }"),
+                // the crate's own macro, by name and by path; a Djinn dependency's, by path and imported
+                ("src/a.rs", "macro_rules! family { ($t:ty) => {}; }\nfamily!(u8);\ncrate::family!(u16);\nmacrodemo::clamp_for!(c, u8);\nuse macrodemo::{within as w, clamp_for};\nclamp_for!(d, u8);\nw!(x);"),
+                // std's, a definition, a third-party macro, Djinn's own: not specification
+                ("src/b.rs", "thread_local! { static X: u32 = 0; }\nmacro_rules! helper { () => {}; }\nuse bitflags::bitflags;\nbitflags! { struct F: u32 { const A = 1; } }\nlazy_static::lazy_static! { static ref Y: u32 = 1; }\ndjinn::solution!();"),
+                // a wrapper around a block, and a glob import from a Djinn dependency
+                ("src/c.rs", "cfg_if::cfg_if! { if #[cfg(feature = \"x\")] { djinn! { pub fn g(x: u32) -> r: u32 { r == x; } } } }\nmod inner { use macrodemo::*; table!(1, 2); other::thing!(); }"),
+            ],
+        );
+        let mut got = names(&d, &["macrodemo"]);
+        got.sort();
+        assert_eq!(got, vec!["cfg_if::cfg_if", "clamp_for", "crate::family", "family", "macrodemo::clamp_for", "table", "w"]);
+        // without `macrodemo` as a Djinn dependency, only the crate's own macros count
+        let mut got = names(&d, &[]);
+        got.sort();
+        assert_eq!(got, vec!["cfg_if::cfg_if", "crate::family", "family"]);
+        assert!(uses_macros(&d, &[], &crate::Features::new(), &[]));
+        let plain = crate_in("none", &[("src/spec.rs", "djinn! { pub fn f(x: u32) -> r: u32 { r == x; } }"), ("src/lib.rs", "thread_local! { static X: u32 = 0; }\nbitflags::bitflags! { struct F: u32 { const A = 1; } }")]);
+        assert!(!uses_macros(&plain, &[], &crate::Features::new(), &[]));
+    }
+
+    #[test]
+    fn a_disabled_call_does_not_count() {
+        let d = crate_in("cfg", &[("src/spec.rs", "#[cfg(feature = \"x\")]\nfamily!(u8);\ndjinn! { pub fn f(x: u32) -> r: u32 { r == x; } }"), ("src/lib.rs", "macro_rules! family { ($t:ty) => {}; }")]);
+        assert!(names(&d, &[]).is_empty());
+        let on: crate::Features = ["x".to_string()].into_iter().collect();
+        let specs = vec![SpecFile { path: d.join("src/spec.rs"), module: Some("spec".into()) }];
+        assert_eq!(spec_macro_calls(&d, &specs, &on, &[]).len(), 1);
+    }
 }
 
 /// The dependencies' sources, for parsing (`Dep::sources`); a dependency

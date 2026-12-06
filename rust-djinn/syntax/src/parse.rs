@@ -1847,5 +1847,8 @@ mod macro_tests {
         assert!(!crate::parse_program("djinn! { pub fn f(x: u32) -> r: u32 { r == x; } }").unwrap().macro_calls);
         assert!(crate::parse_program("family!(u8);\ndjinn! { pub fn f(x: u32) -> r: u32 { r == x; } }").unwrap().macro_calls);
         assert!(crate::parse_program("djinn! { pub fn f(x: u32) -> r: u32 { within!(r, 0, x); } }").unwrap().macro_calls);
+        // a definition, Djinn's own macros and std's item macros produce no specification
+        let plain = "macro_rules! m { () => {} }\ndjinn::solution!();\nthread_local! { static X: u32 = 0; }\ndjinn! { pub fn f(x: u32) -> r: u32 { r == x; } }";
+        assert!(!crate::parse_program(plain).unwrap().macro_calls);
     }
 }
