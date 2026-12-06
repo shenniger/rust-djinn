@@ -1344,12 +1344,13 @@ fn sync_lake_files(cfg: &Config, log: &mut Log) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the crate's `Cargo.toml` declares a cargo feature `std` (the opt-in to `no_std`).
+/// Whether the crate opts in to `no_std` builds (`djinn_syntax::cfg::no_std_opt_in`: its
+/// `Cargo.toml` declares a cargo feature `std`, on by default).
 pub(crate) fn declares_std_feature(crate_dir: &Path) -> bool {
     fs::read_to_string(crate_dir.join("Cargo.toml"))
         .ok()
         .and_then(|t| t.parse::<toml::Value>().ok())
-        .is_some_and(|v| v.get("features").and_then(|f| f.get("std")).is_some())
+        .is_some_and(|v| djinn_syntax::cfg::no_std_opt_in(&djinn_syntax::cfg::feature_table(&v)))
 }
 
 /// The files of the specification and the solution that test `feature = "std"` (by text, any
@@ -1374,7 +1375,7 @@ fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The `no_std` stage, opt-in: a crate whose `Cargo.toml` declares a feature `std` promises that
+/// The `no_std` stage, opt-in: a crate whose `Cargo.toml` declares a feature `std`, on by default, promises that
 /// its library builds without it, on core + alloc (`cargo check --lib` with the profile's features
 /// minus `std`, as an rlib; `djinn::solution!()` and `djinn::no_std_mod!` include the
 /// specification and solution files with the alloc prelude). Crates without a `std` feature:

@@ -56,8 +56,8 @@ pub fn djinn(input: TokenStream) -> TokenStream {
 /// `#[forbid(unsafe_code)]`. `DJINN_BACKEND` is also read through
 /// `option_env!`, so that changing it recompiles the crate.
 ///
-/// A crate that declares a cargo feature `std` (`no_std` support, see
-/// `nostd.rs`) gets the same module under `#[cfg(feature = "std")]`, and,
+/// A crate that declares a cargo feature `std`, on by default (`no_std`
+/// support, see `nostd.rs`), gets the same module under `#[cfg(feature = "std")]`, and,
 /// for the build without it, `__solution_no_std!()`: the same files as an
 /// inline module with the alloc prelude. Every other crate's expansion is
 /// exactly what it was.
@@ -343,18 +343,15 @@ fn companions(decls: &[Decl], whole: Option<Program>, texts: &[String], project:
             prog.decls.push(d.clone());
         }
     }
-    let items = item_names(texts);
+    // a companion is not emitted over a top-level item of the files (`pre::taken`), and so none
+    // is for a `fn` whose `requires` call such a `fn`
+    prog.items = item_names(texts);
     let checked = !project.is_some_and(|p| p.djinn_is_macros);
     let err = quote! { ::djinn::PreconditionFailed };
     let mut out = proc_macro2::TokenStream::new();
     for d in decls.iter().filter(|d| d.kind == Kind::Func) {
         let full = prog.decls.iter().find(|x| x.name == d.name).unwrap_or(d);
-        let clash = [format!("{}_pre", d.name), format!("{}_checked", d.name)].into_iter().find(|n| items.contains(n));
-        let r = match clash {
-            Some(n) => Err(format!("`{n}` is already an item of the specification's files")),
-            None if checked => djinn_syntax::pre::companions(full, &prog, &err),
-            None => djinn_syntax::pre::pre_fn(full, &prog),
-        };
+        let r = if checked { djinn_syntax::pre::companions(full, &prog, &err) } else { djinn_syntax::pre::pre_fn(full, &prog) };
         match r {
             Ok(Some(t)) => out.extend(t),
             Ok(None) => {}
@@ -454,5 +451,23 @@ mod tests {
         let out = companions(&decls, None, &["pub fn h_checked() {}".to_string()], None).to_string();
         assert!(out.contains("__DJINN_NO_PRE_z") && !out.contains("fn z_checked"), "{out}");
         assert!(out.contains("__DJINN_NO_PRE_h") && out.contains("already an item"), "{out}");
+    }
+
+    /// A `fn` whose `requires` call a `fn` without companions gets none either (its `_pre` would
+    /// call a `_pre` that does not exist), whatever the reason.
+    #[test]
+    fn a_caller_of_a_fn_without_companions_gets_none() {
+        let decls = djinn_syntax::parse_block(quote! {
+            #[requires(n > 0)]
+            pub fn g(n: u8) -> r: u8 { r == n; }
+            #[requires(g(n) > 1)]
+            pub fn f(n: u8) -> r: u8 { r == n; }
+        })
+        .unwrap();
+        let out = companions(&decls, None, &[], None).to_string();
+        assert!(out.contains("fn g_pre") && out.contains("fn f_pre") && out.contains("g_pre ("), "{out}");
+        let out = companions(&decls, None, &["pub fn g_checked() {}".to_string()], None).to_string();
+        assert!(out.contains("__DJINN_NO_PRE_g") && !out.contains("fn g_pre"), "{out}");
+        assert!(out.contains("__DJINN_NO_PRE_f") && !out.contains("fn f_pre") && !out.contains("g_pre ("), "{out}");
     }
 }

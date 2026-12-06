@@ -37,15 +37,16 @@ emits them as one inline module, with
 `use alloc::{vec, vec::Vec, string::{String, ToString}, format, boxed::Box, borrow::ToOwned};`
 at the top of every module (minus the names a module already declares or
 imports) and `std::` paths spelled `alloc::` or `core::` outside `djinn! { … }`.
-`djinn::solution!()` does the same for the solution when the crate declares
-a `std` feature. Nothing is written to disk, and the files the build gate
+`djinn::solution!()` does the same for the solution when the crate opts in
+(a `std` feature, on by default; a `std` that is not on by default is an
+ordinary feature). Nothing is written to disk, and the files the build gate
 fingerprints are the original ones. Code that needs std (a binary, a bench,
 I/O glue) goes under `#[cfg(feature = "std")]`.
 
 ## What `cargo djinn verify` checks
 
 Verification runs on the default (std) build, as for any crate. For a crate
-that declares a `std` feature, `verify` also runs
+that opts in, `verify` also runs
 `cargo check --lib --no-default-features` (with the profile's other
 features, as an rlib) after `cargo build`: a solution that reaches for a
 std-only item (`HashMap`, threads, I/O) fails at the `no_std` stage. The

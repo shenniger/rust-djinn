@@ -43,6 +43,9 @@ annotations and proofs on the Rust itself.
 - **Install:** [docs/INSTALL.md](docs/INSTALL.md)
 - **First steps:** [docs/FIRST_STEPS.md](docs/FIRST_STEPS.md)
 - **The Verus backend:** [docs/VERUS.md](docs/VERUS.md)
+- **`no_std` crates:** [docs/NO_STD.md](docs/NO_STD.md)
+- **Checked calls at the glue boundary:** [docs/CHECKED_CALLS.md](docs/CHECKED_CALLS.md)
+- **The kernel audit:** [docs/KERNEL_AUDIT.md](docs/KERNEL_AUDIT.md)
 
 _Note: This is research code and far from production-ready. Use at your own peril._
 
@@ -177,7 +180,7 @@ with Rust.
 ## This Repository
 
 ```
-docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md
+docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md
 rust-djinn/        the tools (Cargo workspace)
   syntax/            parser, checks, lowering to Lean and to Verus, emitters
   macros/            the `djinn! { … }` macro
@@ -185,6 +188,7 @@ rust-djinn/        the tools (Cargo workspace)
   lsp/               rust-djinn-lsp
 editors/           VS Code extension, Neovim config, a scripted LSP client
 example/           sort, clamp, sudoku, lz77 (from the paper), gzip, calib, choice, strmap,
+                   checked-call (preconditions checked at the glue boundary),
                    broken (what smoke-test catches), clamp-verus (clamp, verified with the Verus backend)
 ```
 

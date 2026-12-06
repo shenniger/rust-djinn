@@ -37,11 +37,12 @@ const PRELUDE: &[(&str, &str)] = &[
 /// `std::<m>` modules that `alloc` provides (re-exporting `core`'s part where there is one).
 const ALLOC_MODULES: &[&str] = &["vec", "string", "boxed", "borrow", "rc", "collections", "fmt", "slice", "str", "format"];
 
-/// Whether the crate's `Cargo.toml` declares a cargo feature `std`.
+/// Whether the crate opts in to `no_std` builds (`djinn_syntax::cfg::no_std_opt_in`: its
+/// `Cargo.toml` declares a cargo feature `std`, on by default).
 pub(crate) fn declares_std(manifest_dir: &Path) -> bool {
     let Ok(text) = fs::read_to_string(manifest_dir.join("Cargo.toml")) else { return false };
     let Ok(toml) = toml::from_str::<toml::Value>(&text) else { return false };
-    toml.get("features").and_then(|f| f.get("std")).is_some()
+    djinn_syntax::cfg::no_std_opt_in(&djinn_syntax::cfg::feature_table(&toml))
 }
 
 /// The directory of the crate root (`[lib] path`, default `src/lib.rs`).
@@ -220,9 +221,16 @@ fn rename_std(ts: TokenStream) -> TokenStream {
     let toks: Vec<TokenTree> = ts.into_iter().collect();
     let mut out = Vec::with_capacity(toks.len());
     let colons = |i: usize| matches!((toks.get(i), toks.get(i + 1)), (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b))) if a.as_char() == ':' && b.as_char() == ':');
+    // `m::std::x` goes through a module named `std` and stays; `::std::x` is the crate, a global
+    // path: nothing, a punctuation or a keyword (`use ::std::..`, `impl ::std::..`) before its `::`
+    let global = |i: usize| match i.checked_sub(1).map(|j| &toks[j]) {
+        None | Some(TokenTree::Punct(_)) => true,
+        Some(TokenTree::Ident(w)) => matches!(w.to_string().as_str(), "use" | "impl" | "as" | "dyn" | "in" | "for" | "where" | "mut" | "ref" | "return" | "else" | "move" | "let" | "box" | "pub"),
+        Some(_) => false,
+    };
     for i in 0..toks.len() {
         match &toks[i] {
-            TokenTree::Ident(id) if id == "std" && colons(i + 1) && !(i >= 2 && colons(i - 2)) => {
+            TokenTree::Ident(id) if id == "std" && colons(i + 1) && !(i >= 2 && colons(i - 2) && !global(i - 2)) => {
                 let next = match toks.get(i + 3) {
                     Some(TokenTree::Ident(n)) => n.to_string(),
                     _ => String::new(),
@@ -243,4 +251,25 @@ fn rename_std(ts: TokenStream) -> TokenStream {
         }
     }
     out.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn renamed(src: &str) -> String {
+        rename_std(src.parse::<TokenStream>().unwrap()).to_string().split_whitespace().collect()
+    }
+
+    #[test]
+    fn std_paths_are_renamed_global_ones_too() {
+        assert_eq!(renamed("std::vec::Vec<u8>"), "alloc::vec::Vec<u8>");
+        assert_eq!(renamed("let v: ::std::vec::Vec<u8> = ::std::vec::Vec::new();"), "letv:::alloc::vec::Vec<u8>=::alloc::vec::Vec::new();");
+        assert_eq!(renamed("use ::std::cmp::max;"), "use::core::cmp::max;");
+        assert_eq!(renamed("impl ::std::fmt::Display for T {}"), "impl::alloc::fmt::DisplayforT{}");
+        assert_eq!(renamed("fn f() -> ::std::string::String { x }"), "fnf()->::alloc::string::String{x}");
+        // a path through a module named `std`, and a `djinn!` block, stay
+        assert_eq!(renamed("my::std::thing()"), "my::std::thing()");
+        assert_eq!(renamed("djinn! { std::cmp::max(a, b) }"), "djinn!{std::cmp::max(a,b)}");
+    }
 }

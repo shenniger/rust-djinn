@@ -46,25 +46,6 @@ enum V {
 
 type R<T> = std::result::Result<T, String>;
 
-/// Why a `fn` gets no `_pre`, or its body.
-pub struct Pre {
-    pub name: String,
-    pub result: R<TokenStream>,
-}
-
-/// The `requires` of `decl`, each lowered on its own (for coverage reports):
-/// `Ok(())` or the reason it is not executable.
-pub fn requires_coverage(decl: &Decl, prog: &Program) -> Vec<R<()>> {
-    let file = prog.decls.iter().find(|d| d.name == decl.name).map(|d| d.file).unwrap_or(decl.file);
-    decl.requires
-        .iter()
-        .map(|e| {
-            let mut lw = Lw::new(prog, file, decl);
-            lw.boolean(e).map(|_| ())
-        })
-        .collect()
-}
-
 /// The `_pre` function of a `fn` declaration with its visibility: `Ok(None)`
 /// for a relation, `Err(reason)` when a `requires` is not executable or the
 /// name is taken.
@@ -78,8 +59,12 @@ pub fn pre_fn(decl: &Decl, prog: &Program) -> R<Option<TokenStream>> {
     Ok(Some(pre_tokens(decl, &checks)?))
 }
 
-/// `Err` when `name` is already a name of the specification.
+/// `Err` when `name` is already a name of the specification, or of a top-level item of its
+/// files (`Program::items`).
 fn taken(name: &str, prog: &Program) -> R<()> {
+    if prog.items.contains(name) {
+        return Err(format!("`{name}` is already an item of the specification's files"));
+    }
     if prog.decls.iter().any(|d| d.name == name) || prog.types.ambient.contains_key(name) || prog.types.consts.contains_key(name) {
         return Err(format!("`{name}` is already a name of the specification"));
     }
@@ -1180,7 +1165,14 @@ impl<'a> Lw<'a> {
                 }
             }
         }
-        // the callee's own precondition, through its own `_pre` (which must exist)
+        // the callee's companions must exist: its names free, its parameters checkable
+        // (`companions`), and its own precondition executable (lowered again here, under this
+        // stack, so that a cycle is found)
+        for n in [format!("{}_pre", d.name), format!("{}_checked", d.name)] {
+            taken(&n, self.prog).map_err(|m| format!("`{}` has no `_pre`: {m}", d.name))?;
+        }
+        pre_params(d).map_err(|m| format!("`{}` has no `_pre`: {m}", d.name))?;
+        crate::pre::pre_args(d).map_err(|m| format!("`{}` has no `_pre`: {m}", d.name))?;
         let guard = if d.requires.is_empty() {
             quote! {}
         } else {
@@ -1394,19 +1386,12 @@ mod tests {
     }
 
     #[test]
-    fn no_requires_is_true_and_coverage_counts_each() {
+    fn no_requires_is_true() {
         let src = "djinn! {
                 pub fn id(x: u8) -> r: u8 { r == x; }
-                #[requires(x > 0)]
-                #[requires(x in range(id))]
-                pub fn g(x: u8) -> r: u8 { r == x; }
             }";
         let s = pre(src, "id").unwrap();
         assert!(s.contains("Some (true)"), "{s}");
-        let p = prog(src);
-        let g = p.decls.iter().find(|d| d.name == "g").unwrap();
-        let c = requires_coverage(g, &p);
-        assert!(c[0].is_ok() && c[1].is_err());
     }
 
     #[test]

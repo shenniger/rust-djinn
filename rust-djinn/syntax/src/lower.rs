@@ -1288,15 +1288,24 @@ impl<'a> L<'a> {
                 let some_num = |me: &mut Self, x: &Expr| -> Result<Option<String>> {
                     match &x.kind {
                         ExprKind::Ctor(c, args) if c == "Some" && args.len() == 1 => {
+                            // `term` above lowered the argument once, guards and all: the views
+                            // taken here (`term` for its type, `num` for ℤ) add none again
+                            let n = me.guards.len();
                             let (at, aty) = me.term(&args[0])?;
                             // a numeral (`Some(0)`, a constant) elaborates at the option's
                             // own type already: left as it was
                             let numeral = at.trim_matches(|c| c == '(' || c == ')').trim_start_matches('-').chars().all(|c| c.is_ascii_digit());
-                            if matches!(aty, SType::Int | SType::Of(RType::MathInt)) && !numeral {
+                            let r = if matches!(aty, SType::Int | SType::Of(RType::MathInt)) && !numeral {
                                 Ok(Some(format!("(some {})", me.num(&args[0])?)))
                             } else {
                                 Ok(None)
+                            };
+                            for g in me.guards.split_off(n) {
+                                if !me.guards.contains(&g) {
+                                    me.guards.push(g);
+                                }
                             }
+                            r
                         }
                         _ => Ok(None),
                     }
@@ -2307,6 +2316,13 @@ mod bit_tests {
         assert!(l[0].spec[0].contains("r = (some 0)") || l[0].spec[0].contains("r = some 0"), "{}", l[0].spec[0]);
         let l = lowered("djinn! { pub fn f(n: usize) -> r: Option<usize> { r == Some(n); } }");
         assert!(l[0].spec[0].contains("r = (some n)") || l[0].spec[0].contains("r = some n"), "{}", l[0].spec[0]);
+        // the argument's guards once, though the ℤ view lowers it again
+        let l = lowered("djinn! { pub fn f(s: &[u8], i: usize) -> r: Option<u8> { r == Some(s[i] + 1); } }");
+        let wf = l[0].wf.join(" ∧ ");
+        assert_eq!(wf.matches("(i.val : ℤ) < (s.length : ℤ)").count(), 1, "{wf}");
+        let l = lowered("djinn! { pub fn f(s: &[u8], i: usize) -> r: Option<u8> { r == Some(s[i]); } }");
+        let wf = l[0].wf.join(" ∧ ");
+        assert_eq!(wf.matches("(i.val : ℤ) < (s.length : ℤ)").count(), 1, "{wf}");
     }
 
     #[test]

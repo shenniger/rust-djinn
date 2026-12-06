@@ -296,11 +296,19 @@ pub fn features_from_cargo_env(declared: &BTreeSet<String>) -> Option<Features> 
     Some(active)
 }
 
-/// The features the verifier and the build gate work with. A crate whose default features turn
-/// on a feature `std` it declares opts in to `no_std` builds (`djinn::no_std_mod!`; `cargo djinn
-/// verify` checks that the library builds without `std`): such a build compiles the same verified
-/// files on core + alloc. So `std` names no profile and the specification is read with it on: the
-/// active features plus `std`. Any other crate: the active features.
+/// Whether the crate opts in to `no_std` builds: it declares a feature `std` that its default
+/// features turn on. The one rule for the macros (`djinn::solution!()` and `djinn::no_std_mod!`
+/// include the files with the alloc prelude in the build without `std`), the verifier (its
+/// `no_std` stage builds the library without `std`) and the profiles (`verified_features`). A
+/// `std` that is not on by default is an ordinary feature.
+pub fn no_std_opt_in(table: &BTreeMap<String, Vec<String>>) -> bool {
+    table.contains_key("std") && resolve_features(table, false, &[]).contains("std")
+}
+
+/// The features the verifier and the build gate work with. A crate that opts in to `no_std`
+/// builds (`no_std_opt_in`) has the build without `std` compile the same verified files on core +
+/// alloc. So `std` names no profile and the specification is read with it on: the active
+/// features plus `std`. Any other crate: the active features.
 pub fn verified_features(table: &BTreeMap<String, Vec<String>>, default: &Features, mut active: Features) -> Features {
     if table.contains_key("std") && default.contains("std") {
         active.insert("std".to_string());
@@ -347,10 +355,14 @@ mod tests {
         // `--no-default-features`: the profile of `std` alone
         let bare = verified_features(&t, &def, resolve_features(&t, true, &[]));
         assert_eq!(profile_subdir(&bare, &def).as_deref(), Some("profiles/std"));
+        assert!(no_std_opt_in(&t));
         // a `std` that is not on by default is an ordinary feature
         t.insert("default".into(), vec!["fast".into()]);
         let def = resolve_features(&t, false, &[]);
         assert_eq!(verified_features(&t, &def, feats(&["fast"])), feats(&["fast"]));
+        assert!(!no_std_opt_in(&t));
+        t.remove("std");
+        assert!(!no_std_opt_in(&t));
     }
 
     #[test]

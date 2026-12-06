@@ -976,6 +976,11 @@ pub struct Program {
     /// Every declaration, type, constant and ambient function → the index of
     /// the specification file defining it (see `parse_sources`).
     pub origin: std::collections::HashMap<String, usize>,
+    /// Top-level item names of the specification files beside the `djinn!`
+    /// blocks (functions, constants, imports, ..): no companion (`pre`) is
+    /// emitted over one of them. The macro fills it; `parse_sources` leaves it
+    /// empty.
+    pub items: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone)]

@@ -60,7 +60,7 @@ pub fn parse_program_with_features(src: &str, features: &Features) -> Result<Pro
     for n in decls.iter().map(|d| &d.name).chain(types.enums.keys()).chain(types.structs.keys()).chain(types.consts.keys()).chain(types.ambient.keys()) {
         origin.insert(n.clone(), 0);
     }
-    Ok(Program { decls, types, origin })
+    Ok(Program { decls, types, origin, items: Default::default() })
 }
 
 const SEVERAL: &str = "it is defined in several specification files";
@@ -76,7 +76,7 @@ pub fn parse_sources(srcs: &[String]) -> Result<Program> {
 
 /// Like `parse_sources`, evaluating `#[cfg(..)]` / `#[cfg_attr(..)]` under `features`.
 pub fn parse_sources_with_features(srcs: &[String], features: &Features) -> Result<Program> {
-    let mut all = Program { decls: Vec::new(), types: Default::default(), origin: HashMap::new() };
+    let mut all = Program { decls: Vec::new(), types: Default::default(), origin: HashMap::new(), items: Default::default() };
     for (i, src) in srcs.iter().enumerate() {
         let p = parse_program_with_features(src, features).map_err(|e| e.in_file(i))?;
         let (types, decls) = (p.types, p.decls);

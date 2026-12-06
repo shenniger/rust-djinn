@@ -1138,11 +1138,15 @@ fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
     cmd.arg(format!("{timeout_s}")).args(&argv).current_dir(workdir);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", agent.name()))?;
-    {
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        stdin.write_all(prompt.as_bytes()).map_err(|e| e.to_string())?;
-    }
+    // the prompt goes in from its own thread: a child that writes before it has read all of its
+    // stdin (a startup line on stderr) would otherwise fill its pipe while this side blocks on
+    // the write, and nothing would move until `timeout`; `wait_with_output` drains both pipes
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let text = prompt.to_string();
+    let writer = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    // a child that exited without reading it all (a broken pipe) says so in its status and output
+    let _ = writer.join();
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if let Some(l) = log {
