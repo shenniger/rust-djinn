@@ -255,7 +255,8 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         return Err(format!("{}: the crate has no feature {}", manifest.display(), unknown.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")));
     }
     let default_features = cfg::resolve_features(&ftable, false, &[]);
-    let active_features = cfg::resolve_features(&ftable, no_default, &cli_feats);
+    // `std` names no profile when it is the `no_std` opt-in (`cfg::verified_features`)
+    let active_features = cfg::verified_features(&ftable, &default_features, cfg::resolve_features(&ftable, no_default, &cli_feats));
     let profile_subdir = cfg::profile_subdir(&active_features, &default_features);
     // the build gate derives it the same way, to find the proofs it fingerprints
     let ns = djinn_syntax::project::namespace(get("namespace").as_deref(), &crate_name);

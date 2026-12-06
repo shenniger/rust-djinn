@@ -45,7 +45,7 @@ pub(crate) fn project() -> Option<Project> {
     // Before `cargo djinn translate` writes `build.rs` (or if a crate has its
     // own build script without the `DJINN_ACTIVE_FEATURES` line), assume
     // default features.
-    let active_features = cfg::features_from_cargo_env(&declared).unwrap_or_else(|| default_features.clone());
+    let active_features = cfg::verified_features(&ftable, &default_features, cfg::features_from_cargo_env(&declared).unwrap_or_else(|| default_features.clone()));
     let profile_sub = cfg::profile_subdir(&active_features, &default_features);
 
     let meta = toml.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")).cloned().unwrap_or(toml::Value::Table(Default::default()));

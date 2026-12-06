@@ -16,6 +16,7 @@ use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
 
 mod gate;
+mod nostd;
 
 fn active_features(project: Option<&gate::Project>) -> Features {
     match project {
@@ -44,13 +45,29 @@ pub fn djinn(input: TokenStream) -> TokenStream {
 /// for Lean, `djinn/verus/solution` for Verus; `Backend::resolve`), with
 /// `#[forbid(unsafe_code)]`. `DJINN_BACKEND` is also read through
 /// `option_env!`, so that changing it recompiles the crate.
+///
+/// A crate that declares a cargo feature `std` (`no_std` support, see
+/// `nostd.rs`) gets the same module under `#[cfg(feature = "std")]`, and,
+/// for the build without it, `__solution_no_std!()`: the same files as an
+/// inline module with the alloc prelude. Every other crate's expansion is
+/// exactly what it was.
 #[proc_macro]
 pub fn solution(_input: TokenStream) -> TokenStream {
-    let dir = match gate::project() {
-        Some(p) => p.solution,
-        None => std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()).join("djinn").join("solution"),
-    };
+    let dir = solution_dir();
     let path = dir.join("mod.rs").to_string_lossy().into_owned();
+    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    if nostd::declares_std(&manifest) {
+        return quote! {
+            #[cfg(feature = "std")]
+            #[forbid(unsafe_code)]
+            #[path = #path]
+            pub mod solution;
+            #[cfg(not(feature = "std"))]
+            ::djinn::__solution_no_std!();
+            const _: (Option<&str>, Option<&str>) = (option_env!("DJINN_BACKEND"), option_env!("DJINN_ACTIVE_FEATURES"));
+        }
+        .into();
+    }
     quote! {
         #[forbid(unsafe_code)]
         #[path = #path]
@@ -58,6 +75,84 @@ pub fn solution(_input: TokenStream) -> TokenStream {
         const _: (Option<&str>, Option<&str>) = (option_env!("DJINN_BACKEND"), option_env!("DJINN_ACTIVE_FEATURES"));
     }
     .into()
+}
+
+fn solution_dir() -> std::path::PathBuf {
+    match gate::project() {
+        Some(p) => p.solution,
+        None => std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()).join("djinn").join("solution"),
+    }
+}
+
+/// The `no_std` arm of `solution!()` (only ever expanded with the crate's
+/// `std` feature off): `#[forbid(unsafe_code)] pub mod solution { .. }`, the
+/// solution files inlined with the alloc prelude (`nostd.rs`).
+#[doc(hidden)]
+#[proc_macro]
+pub fn __solution_no_std(_input: TokenStream) -> TokenStream {
+    let file = solution_dir().join("mod.rs");
+    let name = proc_macro2::Ident::new("solution", proc_macro2::Span::call_site());
+    nostd::inline_module(quote! { #[forbid(unsafe_code)] }, quote! { pub }, &name, &file, true).into()
+}
+
+/// `djinn::no_std_mod!(pub mod spec);` in `src/lib.rs`, for the build of a
+/// crate without its `std` feature, in place of `pub mod spec;`:
+///
+/// ```ignore
+/// #[cfg(feature = "std")]
+/// pub mod spec;
+/// #[cfg(not(feature = "std"))]
+/// djinn::no_std_mod!(pub mod spec);
+/// ```
+///
+/// The module's file (`<lib dir>/spec.rs` or `<lib dir>/spec/mod.rs`, or the
+/// path given as `pub mod spec = "src/x.rs"`, relative to the crate) and its
+/// out-of-line children, as an inline module with the alloc prelude in every
+/// module (`nostd.rs`); the files are not changed.
+#[proc_macro]
+pub fn no_std_mod(input: TokenStream) -> TokenStream {
+    struct In {
+        attrs: Vec<syn::Attribute>,
+        vis: syn::Visibility,
+        name: syn::Ident,
+        path: Option<syn::LitStr>,
+    }
+    impl syn::parse::Parse for In {
+        fn parse(s: syn::parse::ParseStream) -> syn::Result<Self> {
+            let attrs = s.call(syn::Attribute::parse_outer)?;
+            let vis: syn::Visibility = s.parse()?;
+            s.parse::<syn::Token![mod]>()?;
+            let name: syn::Ident = s.parse()?;
+            let path = if s.peek(syn::Token![=]) {
+                s.parse::<syn::Token![=]>()?;
+                Some(s.parse()?)
+            } else {
+                None
+            };
+            if s.peek(syn::Token![;]) {
+                s.parse::<syn::Token![;]>()?;
+            }
+            Ok(In { attrs, vis, name, path })
+        }
+    }
+    let In { attrs, vis, name, path } = match syn::parse::<In>(input) {
+        Ok(i) => i,
+        Err(e) => return e.to_compile_error().into(),
+    };
+    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let (file, mod_rs) = match &path {
+        Some(p) => (manifest.join(p.value()), true),
+        None => {
+            let dir = nostd::lib_dir(&manifest);
+            let a = dir.join(format!("{name}.rs"));
+            if a.is_file() {
+                (a, false)
+            } else {
+                (dir.join(name.to_string()).join("mod.rs"), true)
+            }
+        }
+    };
+    nostd::inline_module(quote! { #(#attrs)* }, quote! { #vis }, &name, &file, mod_rs).into()
 }
 
 #[proc_macro]

@@ -570,5 +570,29 @@ If an obligation resists after a serious attempt, stop and say precisely
 which theorem, what the remaining goal is, and what you tried. Never weaken
 a statement, never add an axiom, never touch the specification.
 "#));
+    g.push_str(no_std_note(cfg));
     g
+}
+
+/// The `no_std` note of the guides: only for a crate whose `Cargo.toml` declares a
+/// `std` feature (every other crate's guide is unchanged).
+pub(crate) fn no_std_note(cfg: &Config) -> &'static str {
+    if !crate::verify::declares_std_feature(&cfg.crate_dir) {
+        return "";
+    }
+    r#"## no_std (core + alloc)
+
+This crate declares a cargo feature `std`: its library must also build
+without it, on `core` + `alloc` (`verify` runs `cargo check --lib
+--no-default-features`; a failure there is a FAIL). The specification and
+solution files are compiled unchanged in that build, with `Vec`, `vec!`,
+`String`, `ToString`, `format!`, `Box` and `ToOwned` imported from `alloc`
+for you. So:
+- spell paths `core::…` (or `alloc::…`), never `std::…` (`core::mem::swap`,
+  `core::cmp::min`, `core::str::from_utf8`);
+- do not add std-only items to the solution: no `std::collections::HashMap`/
+  `HashSet`, no threads, no I/O, no `std::time`; other prelude-free names
+  (`alloc::collections::VecDeque`, …) need their own `use alloc::…;`.
+
+"#
 }

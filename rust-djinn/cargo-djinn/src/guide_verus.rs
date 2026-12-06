@@ -480,6 +480,7 @@ decides how to drive it:
     let section = if g.len() + full.len() > COMPACT_ABOVE { obligations_section(cfg, &cx, lowered, names, true) } else { full };
     g.push_str(&section);
 
+    g.push_str(crate::guide::no_std_note(cfg));
     g.push_str(
         r#"## 9. Reporting
 

@@ -19,4 +19,11 @@
 //! The constraint language is documented in DESIGN.md. Lean obligations
 //! are produced by `cargo djinn`, not by these macros. `func!` and `rel!`
 //! remain as single-item forms.
-pub use djinn_macros::{djinn, func, rel, solution};
+//!
+//! The crate is `no_std` (it only re-exports the proc macros), so that a crate
+//! using it can be `no_std` (core + alloc) too: see `djinn::no_std_mod!`.
+#![no_std]
+
+#[doc(hidden)]
+pub use djinn_macros::__solution_no_std;
+pub use djinn_macros::{djinn, func, no_std_mod, rel, solution};

@@ -1344,6 +1344,68 @@ fn sync_lake_files(cfg: &Config, log: &mut Log) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the crate's `Cargo.toml` declares a cargo feature `std` (the opt-in to `no_std`).
+pub(crate) fn declares_std_feature(crate_dir: &Path) -> bool {
+    fs::read_to_string(crate_dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|t| t.parse::<toml::Value>().ok())
+        .is_some_and(|v| v.get("features").and_then(|f| f.get("std")).is_some())
+}
+
+/// The files of the specification and the solution that test `feature = "std"` (by text, any
+/// spacing): `std` names no profile (`djinn_syntax::cfg::verified_features`), so nothing the
+/// `no_std` build compiles from the verified files may differ from the verified build.
+fn mentions_std_feature(files: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    files
+        .iter()
+        .filter(|f| fs::read_to_string(f).is_ok_and(|t| t.split_whitespace().collect::<String>().contains("feature=\"std\"")))
+        .cloned()
+        .collect()
+}
+
+fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            rs_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The `no_std` stage, opt-in: a crate whose `Cargo.toml` declares a feature `std` promises that
+/// its library builds without it, on core + alloc (`cargo check --lib` with the profile's features
+/// minus `std`, as an rlib; `djinn::solution!()` and `djinn::no_std_mod!` include the
+/// specification and solution files with the alloc prelude). Crates without a `std` feature:
+/// nothing runs. Keeps a solution from reaching for std-only items (`HashMap`, threads, I/O) in a
+/// crate that is `no_std`.
+pub(crate) fn no_std_check(cfg: &Config, log: &mut Log) -> Result<(), String> {
+    if !declares_std_feature(&cfg.crate_dir) {
+        return Ok(());
+    }
+    let mut files: Vec<std::path::PathBuf> = cfg.specs().into_iter().map(|f| f.path).collect();
+    rs_files(&cfg.solution_dir(), &mut files);
+    let bad = mentions_std_feature(&files);
+    if !bad.is_empty() {
+        return Err(format!(
+            "FAIL: no_std: the crate declares a `std` feature (its `no_std` build compiles the verified files unchanged), but {} test `feature = \"std\"`; the specification and the solution must not depend on it",
+            bad.iter().map(|f| cfg.rel(f)).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    // the profile's own features without `std`, and any dependency feature given on the command line
+    let feats: Vec<String> = cfg.features.iter().filter(|f| f.as_str() != "std").cloned().chain(djinn_syntax::cfg::split_feature_list(&cfg.features_cli).into_iter().filter(|f| !djinn_syntax::cfg::own_feature(f))).collect();
+    let mut cmd = Command::new("cargo");
+    cmd.args(["rustc", "--quiet", "--lib", "--no-default-features"]);
+    if !feats.is_empty() {
+        cmd.args(["--features", &feats.join(",")]);
+    }
+    // as an rlib: a crate that also builds a `cdylib` would otherwise need a panic handler and an
+    // allocator, which a library leaves to the final program
+    cmd.args(["--profile", "check", "--crate-type", "rlib"]).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir);
+    run(&mut cmd, "cargo check --lib --no-default-features (no_std: the crate declares a `std` feature)", log).map(|_| ())
+}
+
 /// Charon or Aeneas with a memory limit (`DJINN_TOOL_MEM_GB`, default 40; 0: none) that dies with
 /// its parent: a run that blows up fails on its own, and none outlives the verify that started it.
 fn guarded_tool(tool: &str) -> Command {
@@ -1900,6 +1962,8 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     let feat_args = cfg.cargo_feature_args();
     run(Command::new("cargo").args(["build", "--quiet"]).args(&feat_args).env("DJINN_VERIFYING", "1").current_dir(&cfg.crate_dir), "cargo build", log)
         .map_err(|e| stage("cargo build", e))?;
+    // 1a. (opt-in) a crate with a `std` feature builds without it: `no_std`
+    no_std_check(cfg, log).map_err(|e| stage("no_std", e))?;
     // 1b. only safe Rust: the solution must be included under
     // `#[forbid(unsafe_code)]`, and must not spell `unsafe` at all
     check_safe(cfg).map_err(|e| stage("unsafe", e))?;

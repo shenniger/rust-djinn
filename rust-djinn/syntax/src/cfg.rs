@@ -296,6 +296,18 @@ pub fn features_from_cargo_env(declared: &BTreeSet<String>) -> Option<Features> 
     Some(active)
 }
 
+/// The features the verifier and the build gate work with. A crate whose default features turn
+/// on a feature `std` it declares opts in to `no_std` builds (`djinn::no_std_mod!`; `cargo djinn
+/// verify` checks that the library builds without `std`): such a build compiles the same verified
+/// files on core + alloc. So `std` names no profile and the specification is read with it on: the
+/// active features plus `std`. Any other crate: the active features.
+pub fn verified_features(table: &BTreeMap<String, Vec<String>>, default: &Features, mut active: Features) -> Features {
+    if table.contains_key("std") && default.contains("std") {
+        active.insert("std".to_string());
+    }
+    active
+}
+
 /// Deterministic profile subdirectory under `work_dir` for a feature set.
 /// Returns `None` when `active == default` (keeping the standard `djinn/`
 /// layout 100% backwards-compatible).
@@ -320,6 +332,25 @@ mod tests {
 
     fn feats(xs: &[&str]) -> Features {
         xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn std_names_no_profile_when_it_is_the_no_std_opt_in() {
+        let mut t: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        t.insert("default".into(), vec!["std".into(), "fast".into()]);
+        t.insert("std".into(), vec![]);
+        t.insert("fast".into(), vec![]);
+        let def = resolve_features(&t, false, &[]);
+        // `--no-default-features --features fast`: the default profile
+        let nostd = verified_features(&t, &def, resolve_features(&t, true, &["fast".into()]));
+        assert_eq!(profile_subdir(&nostd, &def), None);
+        // `--no-default-features`: the profile of `std` alone
+        let bare = verified_features(&t, &def, resolve_features(&t, true, &[]));
+        assert_eq!(profile_subdir(&bare, &def).as_deref(), Some("profiles/std"));
+        // a `std` that is not on by default is an ordinary feature
+        t.insert("default".into(), vec!["fast".into()]);
+        let def = resolve_features(&t, false, &[]);
+        assert_eq!(verified_features(&t, &def, feats(&["fast"])), feats(&["fast"]));
     }
 
     #[test]
