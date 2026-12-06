@@ -1000,12 +1000,14 @@ pub struct AgentRun {
 /// progress reports. `stop` is polled; when it is set (Ctrl-C), the agent's
 /// process group is killed and `interrupted` is reported. Unlike
 /// `implement`, nothing is verified or synced afterwards: the caller decides.
-pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop: &std::sync::atomic::AtomicBool, label: &str) -> Result<AgentRun, String> {
+/// `extras`: what an optimize round's jail gets beyond the crate (the toolbox, the previous
+/// round's hand-over).
+pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop: &std::sync::atomic::AtomicBool, label: &str, extras: &crate::jail::JailExtras) -> Result<AgentRun, String> {
     use std::os::unix::process::CommandExt;
     use std::sync::atomic::Ordering;
     let started = now();
     let id = format!("{}-{}-{}", id_time(started), label, opts.agent.name());
-    let jail = crate::jail::create(cfg, &id, bin)?;
+    let jail = crate::jail::create_with(cfg, &id, bin, extras)?;
     fs::write(jail.join("PROMPT.md"), prompt).map_err(|e| e.to_string())?;
     let argv = agent_argv(cfg, opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"));
     let log_path = jail.join("agent.log");
@@ -1057,6 +1059,117 @@ pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop:
     let _ = mon.join();
     let usage = status::summarize_log(&log_path, job.model.as_deref());
     Ok(AgentRun { job, exit_ok, interrupted, usage })
+}
+
+/// What one invocation of the agent answered.
+struct Answer {
+    text: String,
+    session_id: Option<String>,
+    is_error: bool,
+    /// Claude Code's `error_max_turns`
+    max_turns_hit: bool,
+    cost_usd: f64,
+}
+
+/// One question to a model, answered as text, with what it cost: the
+/// post-mortem writer and the ideator. Claude Code reads files in `workdir`
+/// (Read/Grep/Glob only); Codex runs read-only. `timeout_s` bounds the call.
+/// `max_turns` bounds the agent's tool turns; when the turns run out, the
+/// answer is an error, or holds no JSON object or array, a Claude session is
+/// resumed ONCE with two more turns and told to answer at once.
+pub fn one_shot(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt: &str, workdir: &Path, timeout_s: u64, log: Option<&Path>, max_turns: usize) -> Result<(String, f64), String> {
+    let first = one_shot_run(agent, model, effort, prompt, workdir, timeout_s, log, max_turns, None)?;
+    let has_json = |t: &str| crate::postmortem::extract_json(t).is_some() || crate::postmortem::extract_json_array(t).is_some();
+    let unusable = first.max_turns_hit || first.is_error || first.text.trim().is_empty() || !has_json(&first.text);
+    if unusable && agent == Agent::Claude {
+        if let Some(sid) = first.session_id.clone() {
+            let why = if first.max_turns_hit { "ran out of turns" } else if first.is_error { "answered with an error" } else { "gave no usable answer" };
+            eprintln!("== one-shot {why}; resuming session {sid} for the answer");
+            let log2 = log.map(|l| l.with_extension("resume.log"));
+            let again = one_shot_run(agent, model, effort, "Answer now with the JSON requested, nothing else; do not read more files.", workdir, timeout_s, log2.as_deref(), 2, Some(&sid))?;
+            if !again.is_error && !again.text.trim().is_empty() && has_json(&again.text) {
+                return Ok((again.text, first.cost_usd + again.cost_usd));
+            }
+            return Err(format!("claude {why} and the resumed answer was unusable: {}", again.text.chars().take(300).collect::<String>()));
+        }
+    }
+    if first.is_error || first.text.trim().is_empty() {
+        return Err(format!("{} answered with an error: {}", agent.name(), first.text.chars().take(300).collect::<String>()));
+    }
+    Ok((first.text, first.cost_usd))
+}
+
+fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt: &str, workdir: &Path, timeout_s: u64, log: Option<&Path>, max_turns: usize, resume: Option<&str>) -> Result<Answer, String> {
+    use std::io::Write;
+    let s = |x: &str| x.to_string();
+    let out_file = workdir.join(".one-shot-out.txt");
+    let _ = fs::remove_file(&out_file);
+    let argv: Vec<String> = match agent {
+        Agent::Claude => {
+            let mut a = vec![s("claude"), s("-p")];
+            if let Some(sid) = resume {
+                a.extend([s("--resume"), s(sid)]);
+            }
+            a.extend([s("--output-format"), s("json"), s("--strict-mcp-config"), s("--permission-mode"), s("acceptEdits")]);
+            a.extend(claude_permission_prompts_args());
+            a.extend([s("--max-turns"), max_turns.max(1).to_string(), s("--allowedTools"), s("Read"), s("Grep"), s("Glob")]);
+            if let Some(m) = model {
+                a.extend([s("--model"), s(m)]);
+            }
+            if let Some(e) = effort {
+                a.extend([s("--effort"), s(e)]);
+            }
+            a
+        }
+        Agent::Codex => {
+            let mut a = vec![s("codex"), s("exec"), s("-C"), workdir.to_string_lossy().into_owned(), s("--skip-git-repo-check"), s("--json"), s("-o"), out_file.to_string_lossy().into_owned(), s("--sandbox"), s("read-only"), s("-c"), s("approval_policy=\"never\"")];
+            if let Some(m) = model {
+                a.extend([s("-m"), s(m)]);
+            }
+            if let Some(e) = effort {
+                a.extend([s("-c"), format!("model_reasoning_effort={}", toml_str(e))]);
+            }
+            a.push(s("-"));
+            a
+        }
+        Agent::Omp => return Err("one-shot calls are not supported with omp".into()),
+    };
+    let mut cmd = Command::new("timeout");
+    cmd.arg(format!("{timeout_s}")).args(&argv).current_dir(workdir);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", agent.name()))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        stdin.write_all(prompt.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    if let Some(l) = log {
+        let _ = fs::write(l, format!("{}\n--- stderr ---\n{}", stdout, stderr));
+    }
+    match agent {
+        Agent::Claude => {
+            // `--output-format json`: one object with `result`
+            let parsed = serde_json::from_str::<serde_json::Value>(stdout.trim()).ok().or_else(|| {
+                // or a stream: the last line with a result
+                stdout.lines().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok().filter(|v| v["type"] == "result"))
+            });
+            let Some(v) = parsed else {
+                return Err(format!("claude exited with {}: {}", out.status, stderr.chars().chain(stdout.chars()).take(400).collect::<String>()));
+            };
+            let text = v["result"].as_str().unwrap_or("").to_string();
+            let max_turns_hit = v["subtype"] == "error_max_turns" || v["errors"].as_array().map(|a| a.iter().any(|e| e.as_str().map(|t| t.contains("maximum number of turns")).unwrap_or(false))).unwrap_or(false);
+            Ok(Answer { session_id: v["session_id"].as_str().map(|x| x.to_string()), is_error: v["is_error"] == true, max_turns_hit, cost_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0), text: if text.is_empty() && v["is_error"] == true { stdout.chars().take(300).collect() } else { text } })
+        }
+        _ => {
+            if !out.status.success() {
+                return Err(format!("{} exited with {}: {}", agent.name(), out.status, stderr.chars().take(400).collect::<String>()));
+            }
+            let t = fs::read_to_string(&out_file).map_err(|e| format!("codex wrote no answer: {e}"))?;
+            Ok(Answer { text: t, session_id: None, is_error: false, max_turns_hit: false, cost_usd: 0.0 })
+        }
+    }
 }
 
 #[cfg(test)]

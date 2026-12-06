@@ -224,6 +224,16 @@ Anything else is reverted, as is a run you interrupt. The `optimize:` line
 in `status` records the result: on this crate, `count_negative` went from
 15.92 µs to 5.74 µs over the workload.
 
+After each cycle a post-mortem is written from the evidence (the diff, the
+measurement, the agent's `ANALYSIS.md` hand-over and its transcript), and
+later cycles see the post-mortems rather than the agents' own summaries
+(`--postmortem-agent none` turns this off). Scripts an agent leaves in
+`newtools/` with a docstring join a toolbox that every later cycle gets as
+`tools/`. `--ideator-agent claude` adds an ideator: every few cycles, or
+after cycles without progress, it banks ideas with evidence, and the next
+cycles get one each as a suggested direction. Finished cycles' build output
+is removed, except the newest `DJINN_KEEP_JAIL_BUILDS` (default 2).
+
 ### Leaving a choice to the implementer: `any`
 
 Normally every `fn` is unambiguous: you decide *what* is computed and the

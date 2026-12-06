@@ -833,6 +833,10 @@ pub fn status_text_opts(cfg: &Config, local: bool) -> String {
     }
     if let Some(o) = crate::optimize::OptimizeLog::load(cfg) {
         s.push_str(&format!("{}\n", o.summary_line()));
+        if !o.ideas.is_empty() {
+            let n = |st: &str| o.ideas.iter().filter(|i| i.status == st).count();
+            s.push_str(&format!("  ideas: {} banked, {} suggested, {} confirmed, {} refuted, {} tried\n", n("banked"), n("suggested"), n("confirmed"), n("refuted"), n("tried")));
+        }
     }
     let jobs = load_jobs(cfg);
     if jobs.is_empty() {

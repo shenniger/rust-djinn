@@ -52,8 +52,13 @@ fn usage() -> ExitCode {
                                                which optimize never measures; refused from a jail
   optimize (--cycles N | --limit USD) [--min-time S] [--batches K] [--jobs J] [--threshold PCT]
            [--agent codex|claude|omp] [--model M] [--args \"...\"] [--prompt TEXT]
+           [--postmortem-agent claude|codex|none] [--postmortem-model M] [--postmortem-effort E] [--postmortem-max-turns N]
+           [--ideator-agent claude|codex|none] [--ideator-every K] [--ideator-after-stalls M] [--ideator-model M]
+           [--ideator-effort E] [--ideator-max-turns N]
            (hill-climb on the workload under the verifier; Ctrl-C reverts to the last known-good state;
-            a restart resumes the history: --cycles and --limit count every run; exit 5 on an agent API error)
+            a restart resumes the history: --cycles and --limit count every run; exit 5 on an agent API error;
+            a post-mortem after every round, by the round's agent unless --postmortem-agent says otherwise;
+            the ideator is off unless --ideator-agent names one)
   smoke-test [--max-len N] [--int-bound B] [--max-examples K] [--timeout S] [--only NAME]
             (bounded symbolic checks of the spec with Z3; never run by other commands)"
     );
@@ -98,6 +103,17 @@ fn main() -> ExitCode {
     let mut local = false;
     let mut quick = false;
     let mut no_replay = false;
+    let mut side = optimize::Side::default();
+    // `claude|codex|omp`, `none`/`off`
+    let parse_agent = |v: &str| -> Option<Option<agent::Agent>> {
+        match v {
+            "claude" => Some(Some(agent::Agent::Claude)),
+            "codex" => Some(Some(agent::Agent::Codex)),
+            "omp" => Some(Some(agent::Agent::Omp)),
+            "none" | "off" => Some(None),
+            _ => None,
+        }
+    };
     let mut i = 0;
     let next = |i: &mut usize, args: &[String]| -> Result<String, ExitCode> {
         *i += 1;
@@ -132,6 +148,22 @@ fn main() -> ExitCode {
             "--local" => local = true,
             "--quick" => quick = true,
             "--no-replay" => no_replay = true,
+            "--postmortem-agent" => match next(&mut i, &args).as_deref().map(|v| parse_agent(v)) {
+                Ok(Some(a)) => {
+                    side.postmortem_off = a.is_none();
+                    side.postmortem = a;
+                }
+                _ => return usage(),
+            },
+            "--postmortem-model" => side.postmortem_model = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
+            "--postmortem-effort" => side.postmortem_effort = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
+            "--postmortem-max-turns" => side.postmortem_max_turns = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(16), Err(c) => return c },
+            "--ideator-agent" => side.ideator = match next(&mut i, &args).as_deref().map(|v| parse_agent(v)) { Ok(Some(a)) => a, _ => return usage() },
+            "--ideator-every" => side.ideator_every = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(5), Err(c) => return c },
+            "--ideator-after-stalls" => side.ideator_after_stalls = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(2), Err(c) => return c },
+            "--ideator-model" => side.ideator_model = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
+            "--ideator-effort" => side.ideator_effort = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
+            "--ideator-max-turns" => side.ideator_max_turns = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(40), Err(c) => return c },
             "--agent" => {
                 opts.agent = match next(&mut i, &args).as_deref() {
                     Ok("claude") => agent::Agent::Claude,
@@ -277,7 +309,7 @@ fn main() -> ExitCode {
                 true
             })
         }
-        Some("optimize") => match optimize::optimize(&cfg, optimize::OptOpts { cycles, min_time, batches, jobs, threshold, agent: opts }, &bin) {
+        Some("optimize") => match optimize::optimize(&cfg, optimize::OptOpts { cycles, min_time, batches, jobs, threshold, agent: opts, side }, &bin) {
             Ok(code) => return ExitCode::from(code),
             Err(e) => Err(e),
         },

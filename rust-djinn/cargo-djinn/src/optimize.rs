@@ -11,9 +11,18 @@
 //!    but not the noise is re-measured with twice the batches first). Points
 //!    with sizes are judged by their trade-off curve; points without (or all
 //!    of one size) one by one: faster at some, slower at none. An accepted
-//!    attempt becomes the new baseline and checkpoint. Finished jails' build
-//!    output is pruned (`DJINN_KEEP_JAIL_BUILDS`, default 2: the newest keep it).
-//! 4. Stop after `--cycles`, when the estimated spend reaches `--limit`, when
+//!    attempt becomes the new baseline and checkpoint.
+//!    The jail also holds the toolbox (`tools/`, grown from the scripts
+//!    agents leave in `newtools/`) and the previous round's `ANALYSIS.md`.
+//! 4. After every round a post-mortem is written from the evidence (the
+//!    diff, the measurement, the agent's hand-over and transcript); the
+//!    prompt's history shows the post-mortems rather than the agents' own
+//!    summaries (`--postmortem-agent none`: off). An optional ideator
+//!    (`--ideator-agent`, off by default) banks ideas with evidence every
+//!    `--ideator-every` rounds or after `--ideator-after-stalls` rounds without
+//!    progress, and the next rounds get one each as a suggested direction.
+//!    Finished jails' build output is pruned (`DJINN_KEEP_JAIL_BUILDS`).
+//! 5. Stop after `--cycles`, when the estimated spend reaches `--limit`, when
 //!    the agent stops on an API error (a usage limit: exit status 5, with the
 //!    error printed), or on Ctrl-C, which kills the agent and restores the
 //!    last known-good checkpoint.
@@ -26,10 +35,13 @@
 //! verify — is the starting point, re-measured; `implement -B` and `clean`
 //! archive the history with the implementation it belongs to.
 
-use crate::agent::{self, Opts};
+use crate::agent::{self, Agent, Opts};
 use crate::bench::{self, fmt_ns, Measurement};
 use crate::config::*;
+use crate::ideator::{self, Idea};
+use crate::postmortem::{self, PostMortem};
 use crate::status;
+use crate::toolbox;
 use crate::verify::{self, Log};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -46,7 +58,63 @@ pub struct OptOpts {
     /// required relative improvement, e.g. 0.03
     pub threshold: f64,
     pub agent: Opts,
+    /// the post-mortem writer and the ideator
+    pub side: Side,
 }
+
+/// The one-shot calls around the rounds: the post-mortem after every round,
+/// the ideator before some.
+#[derive(Clone)]
+pub struct Side {
+    /// `--postmortem-agent none`: no post-mortems
+    pub postmortem_off: bool,
+    /// the post-mortem writer (default: the round's own agent; none for omp)
+    pub postmortem: Option<Agent>,
+    pub postmortem_model: Option<String>,
+    pub postmortem_effort: Option<String>,
+    pub postmortem_max_turns: usize,
+    /// the ideator (`None`: off)
+    pub ideator: Option<Agent>,
+    /// fire every K rounds (0: never on a schedule)
+    pub ideator_every: usize,
+    /// fire after M rounds in a row without an accepted one (0: never)
+    pub ideator_after_stalls: usize,
+    pub ideator_model: Option<String>,
+    pub ideator_effort: Option<String>,
+    pub ideator_max_turns: usize,
+}
+
+impl Default for Side {
+    fn default() -> Self {
+        Side {
+            postmortem_off: false,
+            postmortem: None,
+            postmortem_model: None,
+            postmortem_effort: None,
+            postmortem_max_turns: 16,
+            ideator: None,
+            ideator_every: 5,
+            ideator_after_stalls: 2,
+            ideator_model: None,
+            ideator_effort: None,
+            ideator_max_turns: 40,
+        }
+    }
+}
+
+impl Side {
+    /// Who writes the post-mortem of a round run by `a`.
+    fn postmortem_for(&self, a: Agent) -> Option<Agent> {
+        if self.postmortem_off {
+            None
+        } else {
+            self.postmortem.or(if a == Agent::Omp { None } else { Some(a) })
+        }
+    }
+}
+
+/// Full post-mortems shown in a prompt; older ones get one line each.
+const FULL_POSTMORTEMS: usize = 8;
 
 /// The verdict of a cycle whose agent stopped on an API error.
 const API_ERROR_VERDICT: &str = "agent stopped on an API error";
@@ -70,6 +138,18 @@ pub struct Attempt {
     pub tokens_in: u64,
     pub tokens_out: u64,
     pub elapsed_secs: u64,
+    /// the agent that ran the round
+    #[serde(default)]
+    pub agent: String,
+    /// the round's post-mortem
+    #[serde(default)]
+    pub postmortem: Option<PostMortem>,
+    /// the agent's `ANALYSIS.md`
+    #[serde(default)]
+    pub analysis: Option<String>,
+    /// the ideator's idea the round got
+    #[serde(default)]
+    pub idea_id: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -86,6 +166,12 @@ pub struct OptimizeLog {
     pub accepted: usize,
     pub spent_usd: f64,
     pub interrupted: bool,
+    /// the ideator's bank
+    #[serde(default)]
+    pub ideas: Vec<Idea>,
+    /// the cycle the ideator last ran before
+    #[serde(default)]
+    pub last_ideator: Option<usize>,
 }
 
 impl OptimizeLog {
@@ -434,7 +520,62 @@ fn revert(cfg: &Config, why: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------------ prompt
 
-fn prompt(cfg: &Config, opts: &OptOpts, current: &Measurement, log: &OptimizeLog, extra: Option<&str>) -> String {
+/// What a round's prompt adds beyond the measurement and the history.
+struct RoundCtx<'a> {
+    /// `toolbox::table` of the persistent toolbox
+    tools_table: &'a str,
+    /// the ideator's idea the round gets
+    idea: Option<&'a Idea>,
+    /// the jail holds `PREVIOUS_ANALYSIS.md`
+    has_previous_analysis: bool,
+}
+
+fn clip_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
+}
+
+/// The prompt's "Earlier attempts" and "Post-mortems" sections.
+fn history_sections(log: &OptimizeLog) -> String {
+    let mut p = String::new();
+    let with_pm: Vec<&Attempt> = log.attempts.iter().rev().filter(|a| a.postmortem.is_some()).collect();
+    let (full, older) = with_pm.split_at(with_pm.len().min(FULL_POSTMORTEMS));
+    p.push_str("\n## Earlier attempts (do not repeat what failed)\n\n");
+    for a in log.attempts.iter().filter(|a| a.verdict != API_ERROR_VERDICT) {
+        let t = a.ns.map(|n| format!(" — measured {}", fmt_ns(n))).unwrap_or_default();
+        match &a.postmortem {
+            Some(_) => p.push_str(&format!("- attempt {}: {}{} — post-mortem below\n", a.cycle, clip_chars(&a.verdict, 100), t)),
+            None => p.push_str(&format!("- attempt {}: {}{}\n  tried: {}\n", a.cycle, a.verdict, t, a.summary.replace('\n', " "))),
+        }
+    }
+    p.push_str(&format!("\nBaseline before any attempt: {}.\n", fmt_ns(log.baseline_ns)));
+    if !with_pm.is_empty() {
+        p.push_str("\n## Post-mortems (newest first)\n\nWritten from each round's transcript and measurement. Treat these as measurements, not opinions.\n\n");
+        for a in full {
+            let pm = a.postmortem.as_ref().unwrap();
+            let who = if a.agent.is_empty() { String::new() } else { format!("{}; ", a.agent) };
+            p.push_str(&format!(
+                "### Attempt {} ({who}harness: {}) — [{}] {}\n- what: {}\n- attempted: {}\n- worked: {}\n- failed: {}\n- learned: {}\n\n",
+                a.cycle, a.verdict, pm.verdict, pm.title, pm.one_liner, pm.attempted, pm.worked, pm.failed, pm.learned
+            ));
+        }
+        if !older.is_empty() {
+            p.push_str("### Older post-mortems (one line each, newest first)\n\n");
+            for a in older {
+                let pm = a.postmortem.as_ref().unwrap();
+                let hv = a.verdict.split(|c| c == '(' || c == ':').next().unwrap_or("").trim();
+                p.push_str(&format!("- attempt {} ({}) — [{}] {}\n", a.cycle, clip_chars(hv, 40), pm.verdict, clip_chars(&pm.one_liner, 160)));
+            }
+            p.push('\n');
+        }
+    }
+    p
+}
+
+fn prompt(cfg: &Config, opts: &OptOpts, current: &Measurement, log: &OptimizeLog, ctx: &RoundCtx, extra: Option<&str>) -> String {
     let (_, w) = bench::workload_path(cfg).unwrap_or_default();
     let source = bench::workload_source(cfg).unwrap_or_else(|| "(source not found)".into());
     let required = opts.threshold.max(current.noise());
@@ -453,12 +594,20 @@ Your version is kept only if (1) the `verify` tool prints PASS — so when you c
 `impl_correct` for whatever changed{model} — and (2) {rule} Otherwise your \
 changes are reverted. Measure your jail copy with `./bench` (same method: release build, at least \
 {min:.0} s of iterations per point){tableinfo}.\n\n\
+## Your toolbox\n\n\
+{tools}\n\
+Run them with `--help`. If you write a script that would be worth having next time, leave it in `newtools/` \
+with a module docstring; useful ones are adopted into the shared toolbox that every future round receives.\n\n\
 Approach: profile mentally first — what dominates the workload? Prefer algorithmic improvements \
 (better complexity, fewer passes, no redundant work) over micro-tuning; keep to safe Rust that {verifier} \
 can model (index loops, scalars; see the guide's Rust section). A faster algorithm usually needs a new \
 loop invariant: budget for the proof.\n\n\
+Before your final message write `ANALYSIS.md` in this directory: what you measured (with numbers), what the \
+round set out to do, and what the next round should try (and what not to). It is handed to the next round.\n\n\
 When `verify` prints PASS and `./bench` shows a gain, stop. Your FINAL message must summarize exactly what \
-you changed and why, and the timing you observed: it becomes the history shown to later attempts.\n",
+you changed and why, the timing you observed, and the variants you measured and dropped: {history}\n",
+        tools = ctx.tools_table,
+        history = if opts.side.postmortem_off { "it becomes the history shown to later attempts." } else { "a post-mortem is written from it and from your transcript, and it becomes the history shown to later attempts." },
         spec = cfg.specs_display(),
         sol = cfg.sol_rel(),
         pmain = cfg.proof_main_rel(),
@@ -502,13 +651,18 @@ harness ({thr:.0}% threshold, or the measured noise if larger).",
         tableinfo = if current.is_multi() { "; it prints the per-point table (size and time per point)" } else { "; it prints nanoseconds per workload iteration" },
         min = opts.min_time,
     );
+    if let Some(idea) = ctx.idea {
+        p.push_str(&format!(
+            "\n## Suggested direction\n\nThe ideator proposes this for the round. Take it if the evidence holds up; you may decline it, \
+saying why in your final message.\n\n{}\n",
+            idea.text_for_prompt()
+        ));
+    }
     if log.cycles_done() > 0 {
-        p.push_str("\n## Earlier attempts (do not repeat what failed)\n\n");
-        for a in log.attempts.iter().filter(|a| a.verdict != API_ERROR_VERDICT) {
-            let t = a.ns.map(|n| format!(" — measured {}", fmt_ns(n))).unwrap_or_default();
-            p.push_str(&format!("- attempt {}: {}{}\n  tried: {}\n", a.cycle, a.verdict, t, a.summary.replace('\n', " ")));
-        }
-        p.push_str(&format!("\nBaseline before any attempt: {}.\n", fmt_ns(log.baseline_ns)));
+        p.push_str(&history_sections(log));
+    }
+    if ctx.has_previous_analysis {
+        p.push_str("\n`PREVIOUS_ANALYSIS.md` (this directory) is the previous round's hand-over: its findings with numbers and what it meant to try next.\n");
     }
     if let Some(e) = extra {
         p.push_str("\nAdditional instructions from the human:\n");
@@ -537,6 +691,46 @@ fn prune_jail_builds(cfg: &Config) {
     if k > 0 {
         eprintln!("== pruned the build output of {k} finished jail(s): {:.1} GB freed", bytes as f64 / 1e9);
     }
+}
+
+/// The ideator, on a copy of the solution and proofs: the banked ideas and what the call cost.
+fn run_ideator(cfg: &Config, opts: &OptOpts, ia: Agent, log: &OptimizeLog, digest: &str, cycle: usize) -> Result<(Vec<Idea>, f64), String> {
+    let dir = cfg.state_dir().join("optimize").join("ideator").join(format!("{cycle:04}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    copy_tree(&cfg.solution_dir(), &dir.join("solution"))?;
+    copy_tree(&cfg.proof_main(), &dir.join("proofs").join(cfg.proof_main().file_name().unwrap_or_default()))?;
+    if cfg.proof_helpers().is_dir() {
+        copy_tree(&cfg.proof_helpers(), &dir.join("proofs").join("helpers"))?;
+    }
+    let mut solution = String::new();
+    let mut files: Vec<PathBuf> = fs::read_dir(cfg.solution_dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e == "rs").unwrap_or(false)).collect();
+    files.sort();
+    for f in files {
+        if let Ok(t) = fs::read_to_string(&f) {
+            solution.push_str(&format!("// ---- {}\n{t}\n", f.file_name().unwrap().to_string_lossy()));
+        }
+    }
+    let goal = format!(
+        "Make `{}` faster on the crate's workload `{}` by at least {:.1}% (the harness's acceptance rule), keeping the proofs verifying.",
+        cfg.sol_rel(),
+        cfg.bench.clone().unwrap_or_default(),
+        opts.threshold * 100.0
+    );
+    let pms: Vec<(usize, PostMortem)> = log.attempts.iter().filter_map(|a| a.postmortem.clone().map(|p| (a.cycle, p))).collect();
+    let summary = ideator::proofs_summary(&cfg.proof_main());
+    let input = ideator::Input { backend: if cfg.is_verus() { "Verus" } else { "Aeneas" }, goal: &goal, solution: &solution, proofs_summary: &summary, report: Some(digest), postmortems: &pms, banked: &log.ideas, n_ideas: 4, max_turns: opts.side.ideator_max_turns };
+    let next_id = log.ideas.iter().map(|i| i.id + 1).max().unwrap_or(1);
+    let effort = opts.side.ideator_effort.clone().or(Some("xhigh".into()));
+    let log_path = dir.join("ideator.log");
+    let mut cost = 0.0;
+    let ideas = ideator::run_with(&input, next_id, cycle, &mut |p| {
+        agent::one_shot(ia, opts.side.ideator_model.as_deref(), effort.as_deref(), p, &dir, 3600, Some(&log_path), opts.side.ideator_max_turns).map(|(t, c)| {
+            cost += c;
+            t
+        })
+    })?;
+    Ok((ideas, cost))
 }
 
 // -------------------------------------------------------------------- loop
@@ -618,6 +812,16 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     let mut current = measured;
     eprintln!("{}: {}", if log.attempts.is_empty() { "baseline" } else { "current (re-measured)" }, current.line());
 
+    let tools_dir = toolbox::ensure(cfg)?;
+    let mut previous_analysis: Option<String> = log.attempts.iter().rev().find_map(|a| a.analysis.clone());
+    // ideas left "suggested" by a round that never finished go back to the bank
+    let tried_ideas: Vec<usize> = log.attempts.iter().filter_map(|a| a.idea_id).collect();
+    for i in log.ideas.iter_mut() {
+        if i.status == "suggested" && !tried_ideas.contains(&i.id) {
+            i.status = "banked".into();
+        }
+    }
+
     let mut api_stop = false;
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -637,8 +841,6 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         }
         let cycle = log.next_cycle();
         eprintln!("\n== cycle {cycle}{}: current {}", opts.cycles.map(|n| format!(" ({} of {n})", log.cycles_done() + 1)).unwrap_or_default(), fmt_ns(current.median_ns));
-        // the previous rounds' verdicts are final: finished jails' build output goes (sources, proofs, logs stay)
-        prune_jail_builds(cfg);
         let mut agent_opts = Opts {
             agent: opts.agent.agent,
             model: opts.agent.model.clone(),
@@ -654,10 +856,40 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         if agent_opts.limit_usd.is_some() {
             agent_opts.max_budget_usd = agent_opts.limit_usd.map(|l| format!("{l:.2}"));
         }
-        let text = prompt(cfg, &opts, &current, &log, opts.agent.extra_prompt.as_deref());
-        let run = agent::run_foreground(cfg, &agent_opts, &text, bin, &stop, &format!("opt{cycle}"))?;
+        // the previous rounds' verdicts are final: finished jails' build output goes (sources, proofs, logs stay)
+        prune_jail_builds(cfg);
+        // the ideator, before the round, and one banked idea for it
+        if let Some(ia) = opts.side.ideator {
+            let accepted_so_far: Vec<bool> = log.attempts.iter().filter(|a| a.verdict != API_ERROR_VERDICT).map(|a| a.verdict.starts_with("accepted")).collect();
+            if let Some(why) = ideator::should_fire(cycle, opts.side.ideator_every, opts.side.ideator_after_stalls, &accepted_so_far, log.last_ideator) {
+                eprintln!("== ideator ({why}): {}", ia.name());
+                log.last_ideator = Some(cycle);
+                let digest = format!("{}\n{}", current.line(), if current.is_multi() { current.table() } else { String::new() });
+                match run_ideator(cfg, &opts, ia, &log, &digest, cycle) {
+                    Ok((ideas, cost)) => {
+                        log.spent_usd += cost;
+                        eprintln!("== ideator banked {} idea(s): {}", ideas.len(), ideas.iter().map(|i| i.title.clone()).collect::<Vec<_>>().join("; "));
+                        log.ideas.extend(ideas);
+                    }
+                    Err(e) => eprintln!("== ideator failed: {e}"),
+                }
+                log.save(cfg);
+            }
+        }
+        let idea_id = log.ideas.iter_mut().find(|i| i.status == "banked").map(|i| {
+            i.status = "suggested".into();
+            i.suggested_cycle = Some(cycle);
+            i.id
+        });
+        let tools_table = toolbox::table(&tools_dir);
+        let ctx = RoundCtx { tools_table: &tools_table, idea: idea_id.and_then(|id| log.ideas.iter().find(|i| i.id == id)), has_previous_analysis: previous_analysis.is_some() };
+        let text = prompt(cfg, &opts, &current, &log, &ctx, opts.agent.extra_prompt.as_deref());
+        let extras = crate::jail::JailExtras { tools_dir: Some(tools_dir.clone()), previous_analysis: previous_analysis.clone() };
+        let run = agent::run_foreground(cfg, &agent_opts, &text, bin, &stop, &format!("opt{cycle}"), &extras)?;
         let cost = run.usage.cost_usd.or(run.usage.est_cost_usd);
         log.spent_usd += cost.unwrap_or(0.0);
+        let jail = run.job.jail.clone();
+        let analysis = fs::read_to_string(jail.join("ANALYSIS.md")).ok().filter(|t| !t.trim().is_empty());
         let mut attempt = Attempt {
             cycle,
             job: run.job.id.clone(),
@@ -670,6 +902,10 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             tokens_in: run.usage.input_tokens,
             tokens_out: run.usage.output_tokens,
             elapsed_secs: status::job_elapsed(&run.job),
+            agent: agent_opts.agent.name().into(),
+            postmortem: None,
+            analysis: analysis.clone(),
+            idea_id,
         };
         if run.interrupted {
             attempt.verdict = "interrupted".into();
@@ -690,65 +926,127 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             api_stop = true;
             break;
         }
-        // (1) it must verify, with the agent's files synced from its jail
-        let r = verify::verify(cfg, Some(&run.job.jail), &mut Log::new(false));
-        if !r.pass {
-            attempt.verdict = format!("did not verify (stage: {})", r.stage);
-            eprintln!("cycle {cycle}: {}", attempt.verdict);
-            log.attempts.push(attempt);
-            log.save(cfg);
-            revert(cfg, "verification failed")?;
-            continue;
-        }
-        // (2) it must be better beyond noise and threshold: faster, for a
-        // multi-point workload a better trade-off curve, for independent
-        // points faster somewhere and slower nowhere
-        let mut m = match bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say) {
-            Err(e) if e.starts_with(bench::TIMED_OUT) => {
-                attempt.verdict = format!("slower: {e}");
+        // the round's changes against HEAD, while the checkpoint is still HEAD
+        let ck = checkpoint_dir(cfg);
+        let (jsol, jmain, jhelpers) = (crate::jail::sol_in(cfg, &jail), jail.join(cfg.proof_main_rel()), jail.join(cfg.proof_helpers_rel()));
+        let (ckmain, ckhelpers) = (ck.join("Proofs.main"), ck.join("Proofs"));
+        let diff = postmortem::tree_diff(&[(ck.join("solution").as_path(), jsol.as_path()), (ckmain.as_path(), jmain.as_path()), (ckhelpers.as_path(), jhelpers.as_path())]);
+        let mut round_report: Option<String> = None;
+        let accepted = 'judge: {
+            // (1) it must verify, with the agent's files synced from its jail
+            let r = verify::verify(cfg, Some(&jail), &mut Log::new(false));
+            if !r.pass {
+                attempt.verdict = format!("did not verify (stage: {})", r.stage);
                 eprintln!("cycle {cycle}: {}", attempt.verdict);
-                log.attempts.push(attempt);
-                log.save(cfg);
-                revert(cfg, "the benchmark ran past its time limit")?;
-                continue;
+                revert(cfg, "verification failed")?;
+                break 'judge false;
             }
-            r => r?,
-        };
-        let mut verdict = judge(&current, &m, opts.threshold, size_threshold(&opts), true);
-        if verdict.is_err() && judge(&current, &m, opts.threshold, size_threshold(&opts), false).is_ok() {
-            // better than the threshold, not than the noise: measure again,
-            // longer, instead of rejecting a gain that load blurred
-            eprintln!("cycle {cycle}: borderline ({}) — re-measuring with twice the batches", verdict.as_ref().unwrap_err());
-            // past the time limit, the first measurement's verdict stands
-            match bench::measure(cfg, opts.min_time * 2.0, opts.batches * 2, opts.jobs, &mut say) {
-                Err(e) if e.starts_with(bench::TIMED_OUT) => eprintln!("cycle {cycle}: the re-measurement {e}; keeping the first"),
-                r => {
-                    m = r?;
-                    verdict = judge(&current, &m, opts.threshold, size_threshold(&opts), true);
+            // (2) it must be better beyond noise and threshold: faster, for a
+            // multi-point workload a better trade-off curve, for independent
+            // points faster somewhere and slower nowhere
+            let mut m = match bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say) {
+                Err(e) if e.starts_with(bench::TIMED_OUT) => {
+                    attempt.verdict = format!("slower: {e}");
+                    eprintln!("cycle {cycle}: {}", attempt.verdict);
+                    revert(cfg, "the benchmark ran past its time limit")?;
+                    break 'judge false;
+                }
+                r => r?,
+            };
+            let mut verdict = judge(&current, &m, opts.threshold, size_threshold(&opts), true);
+            if verdict.is_err() && judge(&current, &m, opts.threshold, size_threshold(&opts), false).is_ok() {
+                // better than the threshold, not than the noise: measure again,
+                // longer, instead of rejecting a gain that load blurred
+                eprintln!("cycle {cycle}: borderline ({}) — re-measuring with twice the batches", verdict.as_ref().unwrap_err());
+                // past the time limit, the first measurement's verdict stands
+                match bench::measure(cfg, opts.min_time * 2.0, opts.batches * 2, opts.jobs, &mut say) {
+                    Err(e) if e.starts_with(bench::TIMED_OUT) => eprintln!("cycle {cycle}: the re-measurement {e}; keeping the first"),
+                    r => {
+                        m = r?;
+                        verdict = judge(&current, &m, opts.threshold, size_threshold(&opts), true);
+                    }
                 }
             }
+            attempt.ns = Some(m.median_ns);
+            attempt.points = point_list(&m);
+            round_report = Some(format!("before: {}\nafter:  {}\n{}", current.line(), m.line(), if m.is_multi() { format!("before:\n{}after:\n{}", current.table(), m.table()) } else { String::new() }));
+            match verdict {
+                Ok(improvement) => {
+                    attempt.verdict = format!("accepted ({:.1}% better)", improvement * 100.0);
+                    eprintln!("cycle {cycle}: ACCEPTED — {} → {} ({:.1}% better)", fmt_ns(current.median_ns), fmt_ns(m.median_ns), improvement * 100.0);
+                    current = m;
+                    log.current_ns = current.median_ns;
+                    log.current_points = point_list(&current);
+                    log.accepted += 1;
+                    checkpoint(cfg)?;
+                    true
+                }
+                Err(why) => {
+                    attempt.verdict = why;
+                    eprintln!("cycle {cycle}: {} — reverting", attempt.verdict);
+                    revert(cfg, "not better")?;
+                    false
+                }
+            }
+        };
+        // the post-mortem, the toolbox and the hand-over
+        if let Some(pa) = opts.side.postmortem_for(agent_opts.agent) {
+            let transcript = postmortem::transcript_digest(&run.job.log, 40_000);
+            let idea_text = idea_id.and_then(|id| log.ideas.iter().find(|i| i.id == id)).map(|i| i.text_for_prompt());
+            let input = postmortem::Input {
+                cycle,
+                backend: if cfg.is_verus() { "Verus" } else { "Aeneas" },
+                agent: agent_opts.agent.name(),
+                verdict: &attempt.verdict,
+                accepted,
+                report: round_report.as_deref(),
+                diff: &diff,
+                final_message: &run.usage.last_message,
+                analysis: analysis.as_deref(),
+                transcript: &transcript,
+                suggested_idea: idea_text.as_deref(),
+            };
+            let pm_log = jail.join("postmortem.log");
+            eprintln!("== post-mortem by {}", pa.name());
+            let pm_model = opts.side.postmortem_model.clone().or_else(|| if pa == agent_opts.agent { agent_opts.model.clone() } else { None });
+            let pm_effort = opts.side.postmortem_effort.clone().or(Some("high".into()));
+            let mut pm_cost = 0.0;
+            let pm = match postmortem::write_with(&input, &mut |p| {
+                agent::one_shot(pa, pm_model.as_deref(), pm_effort.as_deref(), p, &jail, 1800, Some(&pm_log), opts.side.postmortem_max_turns).map(|(t, c)| {
+                    pm_cost += c;
+                    t
+                })
+            }) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("== post-mortem failed ({e}); recording the agent's own summary");
+                    postmortem::fallback(&run.usage.last_message, accepted)
+                }
+            };
+            log.spent_usd += pm_cost;
+            eprintln!("post-mortem [{}] {}: {}", pm.verdict, pm.title, pm.one_liner);
+            if let Some(i) = idea_id.and_then(|id| log.ideas.iter_mut().find(|i| i.id == id)) {
+                i.status = match pm.verdict.as_str() {
+                    "confirmed" => "confirmed".into(),
+                    "refuted" => "refuted".into(),
+                    _ => "tried".into(),
+                };
+            }
+            attempt.postmortem = Some(pm);
+        } else if let Some(i) = idea_id.and_then(|id| log.ideas.iter_mut().find(|i| i.id == id)) {
+            i.status = "tried".into();
         }
-        attempt.ns = Some(m.median_ns);
-        attempt.points = point_list(&m);
-        match verdict {
-            Ok(improvement) => {
-                attempt.verdict = format!("accepted ({:.1}% better)", improvement * 100.0);
-                eprintln!("cycle {cycle}: ACCEPTED — {} → {} ({:.1}% better)", fmt_ns(current.median_ns), fmt_ns(m.median_ns), improvement * 100.0);
-                current = m;
-                log.current_ns = current.median_ns;
-                log.current_points = point_list(&current);
-                log.accepted += 1;
-                log.attempts.push(attempt);
-                log.save(cfg);
-                checkpoint(cfg)?;
-            }
-            Err(why) => {
-                attempt.verdict = why;
-                eprintln!("cycle {cycle}: {} — reverting", attempt.verdict);
-                log.attempts.push(attempt);
-                log.save(cfg);
-                revert(cfg, "not better")?;
-            }
+        log.attempts.push(attempt);
+        log.save(cfg);
+        let adopted = toolbox::adopt_newtools(&jail, &tools_dir);
+        if !adopted.is_empty() {
+            eprintln!("== toolbox: adopted {}", adopted.join(", "));
+        }
+        if let Some(a) = &analysis {
+            previous_analysis = Some(a.clone());
+            let d = cfg.state_dir().join("optimize").join("analysis");
+            let _ = fs::create_dir_all(&d);
+            let _ = fs::write(d.join(format!("{cycle:04}.md")), a);
         }
     }
     log.finished = Some(now());
@@ -778,7 +1076,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
 mod resume_tests {
     use super::*;
     fn attempt(cycle: usize, verdict: &str) -> Attempt {
-        Attempt { cycle, job: String::new(), verdict: verdict.into(), ns: None, points: vec![], summary: String::new(), cost_usd: Some(1.0), cost_is_estimate: false, tokens_in: 0, tokens_out: 0, elapsed_secs: 0 }
+        Attempt { cycle, job: String::new(), verdict: verdict.into(), ns: None, points: vec![], summary: String::new(), cost_usd: Some(1.0), cost_is_estimate: false, tokens_in: 0, tokens_out: 0, elapsed_secs: 0, agent: String::new(), postmortem: None, analysis: None, idea_id: None }
     }
 
     #[test]
@@ -832,6 +1130,28 @@ mod resume_tests {
         fs::write(b.join("g.rs"), "").unwrap();
         assert!(!same_tree(&a, &b));
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn post_mortems_replace_the_agents_summaries() {
+        let pm = |t: &str| PostMortem { title: t.into(), one_liner: format!("{t} measured"), verdict: "refuted".into(), ..Default::default() };
+        let mut attempts = Vec::new();
+        for c in 1..=10 {
+            attempts.push(Attempt { cycle: c, job: String::new(), verdict: "not faster".into(), ns: None, points: vec![], summary: format!("summary {c}"), cost_usd: None, cost_is_estimate: false, tokens_in: 0, tokens_out: 0, elapsed_secs: 0, agent: "claude".into(), postmortem: (c > 1).then(|| pm(&format!("t{c}"))), analysis: None, idea_id: None });
+        }
+        let log = OptimizeLog { baseline_ns: 100.0, attempts, ..Default::default() };
+        let h = history_sections(&log);
+        // the round without a post-mortem keeps its summary; the others point below
+        assert!(h.contains("summary 1") && !h.contains("summary 2"), "{h}");
+        // the newest FULL_POSTMORTEMS in full, the older one on a line
+        assert!(h.contains("### Attempt 10 (claude; harness: not faster) — [refuted] t10"), "{h}");
+        assert!(h.contains("### Older post-mortems") && h.contains("- attempt 2 (not faster) — [refuted] t2 measured"), "{h}");
+        assert!(!h.contains("### Attempt 2 "), "{h}");
     }
 }
 
