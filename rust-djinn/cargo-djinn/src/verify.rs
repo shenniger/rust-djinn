@@ -1375,6 +1375,17 @@ fn is_progress_line(line: &str) -> bool {
 }
 
 pub(crate) fn run(cmd: &mut Command, what: &str, log: &mut Log) -> Result<String, String> {
+    let (ok, text) = run_capture(cmd, what, log)?;
+    if !ok {
+        let tail: Vec<&str> = text.lines().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+        return Err(format!("FAIL: {what}\n{}", tail.join("\n")));
+    }
+    Ok(text)
+}
+
+/// [`run`] without the verdict: whether the command succeeded, and its whole output (stdout, then
+/// stderr), streamed to the log's progress as it comes. `Err` only when it could not be run.
+pub(crate) fn run_capture(cmd: &mut Command, what: &str, log: &mut Log) -> Result<(bool, String), String> {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::sync::mpsc;
@@ -1471,11 +1482,65 @@ pub(crate) fn run(cmd: &mut Command, what: &str, log: &mut Log) -> Result<String
         text.push_str(&err_lines.join("\n"));
         text.push('\n');
     }
-    if !status.success() {
-        let tail: Vec<&str> = text.lines().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
-        return Err(format!("FAIL: {what}\n{}", tail.join("\n")));
+    Ok((status.success(), text))
+}
+
+/// Step 6 of the gate: the library (the proofs) and `<NS>.Statements` (the obligations' statements
+/// without the proofs; it imports only Spec, Code and Vocab) in ONE `lake build <NS>
+/// <NS>.Statements`, not two runs one after the other: Lake schedules both module graphs in one job
+/// pool, so Statements elaborates while the proofs build. Same targets as before: `<NS>` is the
+/// lakefile's only (default) `lean_lib`. A failure names what failed, from Lake's closing list of failed
+/// targets: `FAIL: lake build (statements)` when only Statements failed, `FAIL: lake build`
+/// otherwise (a module both import, or the proofs), with every `error:` block of the run.
+pub(crate) fn lake_build_with_statements(cfg: &Config, log: &mut Log) -> Result<String, String> {
+    let st = format!("{}.Statements", cfg.ns);
+    let main = cfg.ns.clone();
+    let (ok, text) = run_capture(Command::new("lake").args(["build", &main, &st]).current_dir(&cfg.proofs), &format!("lake build {main} {st} (the proofs and, alongside, the statements)"), log)?;
+    if ok {
+        return Ok(text);
     }
-    Ok(text)
+    Err(lake_failure(&text, &cfg.ns))
+}
+
+/// The message of a failed `lake build <NS> <NS>.Statements`: which part failed, the `error:`
+/// blocks (Lake prints each module's log when it finishes, so with two graphs in one run the
+/// first failure can be far from the end), and the closing list of failed targets.
+fn lake_failure(text: &str, ns: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let st = format!("{ns}.Statements");
+    let list_at = lines.iter().rposition(|l| l.starts_with("Some required targets logged failures"));
+    let failed: Vec<&str> = list_at.map(|i| lines[i + 1..].iter().map_while(|l| l.strip_prefix("- ")).map(|t| t.trim()).collect()).unwrap_or_default();
+    let is_st = |t: &&str| *t == st || t.strip_prefix(st.as_str()).is_some_and(|r| r.starts_with(':'));
+    let header = if !failed.is_empty() && failed.iter().all(is_st) {
+        "FAIL: lake build (statements): the proofs built; `".to_string() + &st + "` (the obligations' statements without proofs) did not"
+    } else if failed.iter().any(is_st) {
+        "FAIL: lake build (the proofs and the statements)".to_string()
+    } else {
+        "FAIL: lake build".to_string()
+    };
+    // every error block, up to 80 lines
+    let mut errs: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for l in &lines {
+        if l.starts_with("error:") && !l.starts_with("error: build failed") {
+            inside = true;
+        } else if inside && (l.starts_with("warning:") || l.starts_with('⚠') || l.starts_with('✖') || l.starts_with('✔') || l.starts_with("trace:") || l.starts_with("info:") || l.starts_with("Some required targets") || l.starts_with("error: build failed")) {
+            inside = false;
+        }
+        if inside {
+            errs.push(l);
+        }
+    }
+    let body: Vec<&str> = if errs.is_empty() {
+        lines.iter().rev().take(60).copied().collect::<Vec<_>>().into_iter().rev().collect()
+    } else {
+        let mut b: Vec<&str> = errs.into_iter().take(80).collect();
+        if let Some(i) = list_at {
+            b.extend(lines[i..].iter().take(20).copied());
+        }
+        b
+    };
+    format!("{header}\n{}", body.join("\n"))
 }
 
 fn noise(line: &str) -> bool {
@@ -2123,8 +2188,7 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let audit_text = emit::audit_lean(&cx, &lowered);
     let short: Vec<String> = lowered.iter().flat_map(|d| emit::obligations(&cx, d)).map(|o| o.name).collect();
     // 6. lake build, and the statements elaborated without the proofs
-    let built = run(Command::new("lake").arg("build").current_dir(&cfg.proofs), "lake build", log)
-        .and_then(|text| run(Command::new("lake").args(["build", &format!("{}.Statements", cfg.ns)]).current_dir(&cfg.proofs), "lake build (statements)", log).map(|t| text + &t));
+    let built = lake_build_with_statements(cfg, log);
     match built {
         Ok(text) => {
             if text.contains("declaration uses 'sorry'") || text.contains("declaration uses `sorry`") {
@@ -2373,6 +2437,21 @@ mod tests {
         ] {
             assert!(super::parse_audit(bad, &obs).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn lake_failures_name_the_statements() {
+        let st = "✖ [9/9] Building NS.Statements (2.0s)\nerror: NS/Statements.lean:3:0: Type mismatch\n  more\nSome required targets logged failures:\n- NS.Statements\nerror: build failed\n";
+        let m = super::lake_failure(st, "NS");
+        assert!(m.starts_with("FAIL: lake build (statements)"), "{m}");
+        assert!(m.contains("NS/Statements.lean:3:0: Type mismatch") && m.contains("  more") && m.contains("- NS.Statements"), "{m}");
+        let main = "✖ [3/9] Building NS.Spec (1s)\nerror: NS/Spec.lean:1:0: bad\n⚠ [4/9] Ran NS.X\nwarning: w\nSome required targets logged failures:\n- NS.Spec\nerror: build failed\n";
+        let m = super::lake_failure(main, "NS");
+        assert!(m.starts_with("FAIL: lake build\n") && !m.contains("warning: w"), "{m}");
+        let both = "error: a\nSome required targets logged failures:\n- NS.Proofs.A\n- NS.Statements\nerror: build failed\n";
+        assert!(super::lake_failure(both, "NS").starts_with("FAIL: lake build (the proofs and the statements)"));
+        // no list (Lake died): the tail, attributed to the build
+        assert!(super::lake_failure("uncaught exception: oops\n", "NS").starts_with("FAIL: lake build\nuncaught exception: oops"));
     }
 
     #[test]
