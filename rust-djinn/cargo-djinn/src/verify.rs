@@ -438,9 +438,30 @@ pub fn lower_spec(cfg: &Config) -> Result<Vec<Lowered>, String> {
     djinn_syntax::lower_program_named(&prog, &names).map_err(|e| fail_at(cfg, e))
 }
 
+/// `DJINN_AUDIT_KERNEL=1` (opt-in): the kernel audit. `lake build` builds `<ns>.Proofs` and
+/// `<ns>.Statements` but not `Obligations.lean`, and the audit checks each `<ns>.Proofs.X` against
+/// the type `Statements.lean` gives `X`, in the kernel (`emit::AUDIT_KERNEL_TEMPLATE`;
+/// docs/KERNEL_AUDIT.md argues that a PASS means what it meant before).
+pub(crate) fn audit_kernel() -> bool {
+    std::env::var("DJINN_AUDIT_KERNEL").is_ok_and(|v| v == "1")
+}
+
+/// `DJINN_WF_LINEAR=1` (opt-in): `wf` obligations in the shared-guard form (a guard several items
+/// hold under written once, as a `let`; definitionally the same statement: docs/KERNEL_AUDIT.md).
+/// It changes the generated statement text. Effective only together with `DJINN_AUDIT_KERNEL=1`
+/// (see `emit_cx`).
+pub(crate) fn wf_linear() -> bool {
+    std::env::var("DJINN_WF_LINEAR").is_ok_and(|v| v == "1")
+}
+
 /// The emitter's context for this crate.
 pub fn emit_cx<'a>(cfg: &'a Config, lowered: &[Lowered], impl_names: &'a HashMap<String, String>, type_names: &'a TypeNames) -> EmitCx<'a> {
     EmitCx {
+        // only with the kernel audit: `Obligations.lean` elaborates a `theorem`'s `let` as `have`
+        // (Lean marks it non-dependent), so the old audit's `Expr` comparison against the axiom in
+        // `Statements.lean` would fail on every shared-guard `wf`
+        wf_linear: wf_linear() && audit_kernel(),
+        audit_kernel: audit_kernel(),
         ns: &cfg.ns,
         impl_names,
         type_names,
@@ -1494,7 +1515,9 @@ pub(crate) fn run_capture(cmd: &mut Command, what: &str, log: &mut Log) -> Resul
 /// otherwise (a module both import, or the proofs), with every `error:` block of the run.
 pub(crate) fn lake_build_with_statements(cfg: &Config, log: &mut Log) -> Result<String, String> {
     let st = format!("{}.Statements", cfg.ns);
-    let main = cfg.ns.clone();
+    // the kernel audit (`audit_kernel`): the proofs module instead of the library, whose root
+    // imports `Obligations.lean` (Spec, Code and Vocab are imported by both targets)
+    let main = if audit_kernel() { format!("{}.Proofs", cfg.ns) } else { cfg.ns.clone() };
     let (ok, text) = run_capture(Command::new("lake").args(["build", &main, &st]).current_dir(&cfg.proofs), &format!("lake build {main} {st} (the proofs and, alongside, the statements)"), log)?;
     if ok {
         return Ok(text);

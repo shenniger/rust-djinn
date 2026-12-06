@@ -2,7 +2,7 @@
 //! `Vocab.lean` and `Audit.lean` from lowered declarations.
 
 use crate::ast::*;
-use crate::lower::Lowered;
+use crate::lower::{Cx, Lowered};
 use crate::types::*;
 use std::collections::HashMap;
 
@@ -21,6 +21,16 @@ pub struct EmitCx<'a> {
     /// Lean names of the non-recursive `_spec`/`_pre` definitions, unfolded
     /// by the termination tactic of recursive declarations.
     pub unfoldable: Vec<String>,
+    /// `wf` obligations in the shared-guard form (`wf_conclusion`): a guard
+    /// that several items hold under is written once, as a `let`, instead of
+    /// once per item. The statement is the same proposition, definitionally
+    /// (zeta and beta reduction give back the per-item text). Off: per item.
+    pub wf_linear: bool,
+    /// The kernel audit (`AUDIT_KERNEL_TEMPLATE`): `Obligations.lean` is not
+    /// built; the audit checks each `<ns>.Proofs.X` against the type
+    /// `Statements.lean` gives `X`, in the kernel. `Statements.lean` then
+    /// also holds the generator's own proofs (`exists` from `impl_correct`).
+    pub audit_kernel: bool,
 }
 
 fn binders(cx: &EmitCx, vars: &[(String, RType)], view: bool) -> String {
@@ -417,7 +427,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
         v.push(Obligation {
             name: format!("{}.wf", d.name),
             doc: "GUARANTEE: well-formedness and call sites — every partial operation is in\n    its domain and every callee's precondition holds, wherever its side matters.".into(),
-            statement: format!("∀ {ins}{} {},\n      {} →\n      {}", sp(&ch_binders), binders(cx, &d.outputs, true), app(&out_names), items.join(" ∧\n      ")),
+            statement: format!("∀ {ins}{} {},\n      {} →\n      {}", sp(&ch_binders), binders(cx, &d.outputs, true), app(&out_names), wf_conclusion(cx, d).unwrap_or_else(|| items.join(" ∧\n      "))),
             generated_proof: None,
         });
     }
@@ -503,6 +513,131 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
     v
 }
 
+/// Below this many characters a guard is written in place even when several
+/// items share it (a `let` and its applications would be no shorter).
+const WF_SHARE_MIN: usize = 40;
+
+/// `wf₀`, `wf₁₂`: the names of the shared guards. No source identifier has a
+/// subscript digit (Rust identifiers are XID; U+2080..U+2089 are `No`), and
+/// no other name the generator makes up looks like this.
+fn wf_let_name(k: usize) -> String {
+    let sub: String = k.to_string().chars().map(|c| char::from_u32(0x2080 + c.to_digit(10).unwrap_or(0)).unwrap_or('?')).collect();
+    format!("wf{sub}")
+}
+
+/// The binders in scope at depth `k` of an item's context, as a guard there
+/// sees them: `(name, type)`, outermost first, an inner binder hiding an
+/// outer one of the same name. `None` below a `match` arm (its pattern
+/// binds names the context does not list: such guards stay in place).
+fn wf_scope(cxs: &[Cx]) -> Option<Vec<(String, String)>> {
+    let mut v: Vec<(String, String)> = Vec::new();
+    for c in cxs {
+        let (n, t) = match c {
+            Cx::Forall(x, t) => (x.clone(), t.clone()),
+            Cx::ForallRange(i, _, _) => (i.clone(), "ℤ".to_string()),
+            Cx::Guard(_) => continue,
+            Cx::MatchArm(..) => return None,
+        };
+        v.retain(|(m, _)| m != &n);
+        v.push((n, t));
+    }
+    Some(v)
+}
+
+/// The conclusion of `f.wf` in the shared-guard form (`EmitCx::wf_linear`),
+/// or `None` for the per-item form (the flag is off, the items' structure
+/// does not render to the items' text, or no guard is shared).
+///
+/// Per item `C₁ (C₂ (… item))`, every `Guard(g)` context that two or more
+/// items have, at the same binders in scope (`wf_scope`), becomes
+/// `let wfₖ := fun (x₁ : T₁) … (xₘ : Tₘ) => (g : Prop)` once, before the
+/// conjunction, and `wfₖ x₁ … xₘ → …` in each item. Zeta-reducing the
+/// `let`s and beta-reducing the applications gives back the per-item text
+/// exactly: the same proposition, definitionally (docs/KERNEL_AUDIT.md).
+fn wf_conclusion(cx: &EmitCx, d: &Lowered) -> Option<String> {
+    if !cx.wf_linear || d.wf_items.len() != d.wf.len() || d.wf_items.iter().zip(&d.wf).any(|(i, w)| &i.render() != w) {
+        return None;
+    }
+    type Key = (String, Vec<(String, String)>);
+    let key_at = |item: &crate::lower::WfItem, k: usize| -> Option<Key> {
+        match &item.cx[k] {
+            Cx::Guard(g) if g.len() >= WF_SHARE_MIN => wf_scope(&item.cx[..k]).map(|sc| (g.clone(), sc)),
+            _ => None,
+        }
+    };
+    // how many items hold under each guard (an item counted once per key)
+    let mut order: Vec<Key> = Vec::new();
+    let mut count: HashMap<Key, usize> = HashMap::new();
+    for item in &d.wf_items {
+        let mut mine: Vec<Key> = Vec::new();
+        for k in 0..item.cx.len() {
+            if let Some(key) = key_at(item, k) {
+                if !mine.contains(&key) {
+                    mine.push(key);
+                }
+            }
+        }
+        for key in mine {
+            let c = count.entry(key.clone()).or_insert(0);
+            if *c == 0 {
+                order.push(key);
+            }
+            *c += 1;
+        }
+    }
+    let shared: Vec<Key> = order.into_iter().filter(|k| count[k] >= 2).collect();
+    if shared.is_empty() {
+        return None;
+    }
+    let names: HashMap<&Key, String> = shared.iter().enumerate().map(|(i, k)| (k, wf_let_name(i))).collect();
+    let mut lets = String::new();
+    for k in &shared {
+        let (g, sc) = k;
+        let n = &names[k];
+        if sc.is_empty() {
+            lets.push_str(&format!("let {n} := ({g} : Prop);\n      "));
+        } else {
+            let bs: Vec<String> = sc.iter().map(|(x, t)| format!("({x} : {t})")).collect();
+            lets.push_str(&format!("let {n} := fun {} => ({g} : Prop);\n      ", bs.join(" ")));
+        }
+    }
+    let items: Vec<String> = d
+        .wf_items
+        .iter()
+        .map(|item| {
+            let mut p = item.item.clone();
+            for k in (0..item.cx.len()).rev() {
+                p = match key_at(item, k).and_then(|key| names.get(&key).map(|n| (n.clone(), key))) {
+                    Some((n, (_, sc))) => {
+                        let args: String = sc.iter().map(|(x, _)| format!(" {x}")).collect();
+                        format!("{n}{args} → {p}")
+                    }
+                    None => item.cx[k].around(&p),
+                };
+            }
+            if d.wf_items.len() == 1 {
+                p
+            } else {
+                format!("({p})")
+            }
+        })
+        .collect();
+    let text = format!("({lets}{})", items.join(" ∧\n      "));
+    // self-check, on the text: dropping the `let`s and writing each guard
+    // back in place of its application gives the per-item text, character
+    // for character (otherwise: the per-item form)
+    let mut body = text[1 + lets.len()..text.len() - 1].to_string();
+    for (i, k) in shared.iter().enumerate().rev() {
+        let args: String = k.1.iter().map(|(x, _)| format!(" {x}")).collect();
+        body = body.replace(&format!("{}{args} → ", wf_let_name(i)), &format!("{} → ", k.0));
+    }
+    let plain: Vec<String> = d.wf.iter().map(|w| if d.wf.len() == 1 { w.clone() } else { format!("({w})") }).collect();
+    if body != plain.join(" ∧\n      ") {
+        return None;
+    }
+    Some(text)
+}
+
 pub fn obligations_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
     let mut s = String::new();
     s.push_str("/-  Obligations.lean — generated by `cargo djinn`. TRUSTED: do not edit.\n");
@@ -514,6 +649,11 @@ pub fn obligations_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
     s.push_str("    reach of `Proofs`: its statement against `Statements.lean`, its proof in\n");
     s.push_str("    the kernel, its axioms against {propext, Classical.choice, Quot.sound,\n");
     s.push_str("    Djinn.Vocab.platform_64 (the 64-bit target)}. -/\n");
+    if cx.audit_kernel {
+        s.push_str("\n/-  NOT BUILT (the kernel audit): `cargo djinn verify` checks each `Proofs.X`\n");
+        s.push_str("    against the type `Statements.lean` gives `X`, in the kernel, and builds\n");
+        s.push_str("    `Proofs` and `Statements` only. This file shows the pinned statements. -/\n");
+    }
     s.push_str(&format!("import {0}.Spec\n{1}import {0}.Proofs\n\nopen Aeneas Std\nopen {0}.Spec\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
     s.push_str(&obligation_decls(cx, decls, false));
     s.push_str(&format!("end {}.Obligations\n", cx.ns));
@@ -528,7 +668,14 @@ fn obligation_decls(cx: &EmitCx, decls: &[Lowered], reference: bool) -> String {
         s.push_str(&format!("/-! ### {}  ({}{}) -/\n\n", d.name, d.kind.word(), if d.total { ", total" } else { "" }));
         for o in obligations(cx, d) {
             if reference {
-                s.push_str(&format!("/-- {} -/\naxiom {} :\n    {}\n\n", o.doc, o.name, o.statement));
+                match &o.generated_proof {
+                    // the kernel audit: the generator's own proof, from the
+                    // axioms above it (`impl_correct`), elaborated without
+                    // `Proofs`; the audit puts each `Proofs.X` in place of
+                    // the axiom `X` and checks the result in the kernel
+                    Some(p) if cx.audit_kernel => s.push_str(&format!("/-- {} -/\ntheorem {} :\n    {} :=\n  {}\n\n", o.doc, o.name, o.statement, p)),
+                    _ => s.push_str(&format!("/-- {} -/\naxiom {} :\n    {}\n\n", o.doc, o.name, o.statement)),
+                }
                 continue;
             }
             s.push_str(&format!("/-- {} -/\ntheorem {} :\n    {} :=\n  {}\n\n", o.doc, o.name, o.statement, match &o.generated_proof {
@@ -549,8 +696,14 @@ fn obligation_decls(cx: &EmitCx, decls: &[Lowered], reference: bool) -> String {
 pub fn statements_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
     let mut s = String::new();
     s.push_str("/-  Statements.lean — generated by `cargo djinn`. TRUSTED: do not edit.\n");
-    s.push_str("    The obligations of `Obligations.lean`, elaborated without `Proofs`: the\n");
-    s.push_str("    axiom audit requires each theorem there to state exactly this. -/\n");
+    if cx.audit_kernel {
+        s.push_str("    The obligations, elaborated without `Proofs`: the kernel audit checks\n");
+        s.push_str("    each `Proofs.X` against the type stated here for `X` (the generator's own\n");
+        s.push_str("    proofs, `exists` from `impl_correct`, are theorems here). -/\n");
+    } else {
+        s.push_str("    The obligations of `Obligations.lean`, elaborated without `Proofs`: the\n");
+        s.push_str("    axiom audit requires each theorem there to state exactly this. -/\n");
+    }
     s.push_str(&format!("import {0}.Spec\n{1}import {0}.Vocab\n\nopen Aeneas Std\nopen {0}.Spec\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
     s.push_str(&obligation_decls(cx, decls, true));
     s.push_str(&format!("end {}.Obligations\n", cx.ns));
@@ -611,6 +764,22 @@ fn name_term(dotted: &str) -> String {
 pub fn audit_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
     let names = audit_names(cx, decls);
     let list: Vec<String> = names.iter().map(|n| format!("  {}", name_term(n))).collect();
+    if cx.audit_kernel {
+        // per obligation, in the same order: the constant whose type the
+        // kernel checks against Statements.lean's, or none (the generator's
+        // own proof, a theorem of Statements.lean)
+        let proofs: Vec<String> = decls
+            .iter()
+            .flat_map(|d| obligations(cx, d))
+            .map(|o| if o.generated_proof.is_some() { "  none".to_string() } else { format!("  some ({})", name_term(&format!("{}.Proofs.{}", cx.ns, o.name))) })
+            .collect();
+        return AUDIT_KERNEL_TEMPLATE
+            .replace("@NS@", &name_term(cx.ns))
+            .replace("@PROOFS@", &name_term(&format!("{}.Proofs", cx.ns)))
+            .replace("@REFERENCE@", &name_term(&format!("{}.Statements", cx.ns)))
+            .replace("@OBLIGATIONS@", &list.join(",\n"))
+            .replace("@PROOFNAMES@", &proofs.join(",\n"));
+    }
     AUDIT_TEMPLATE
         .replace("@NS@", &name_term(cx.ns))
         .replace("@OWNER@", &name_term(&format!("{}.Obligations", cx.ns)))
@@ -823,6 +992,323 @@ def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   match args with
   | ["statements"] => phaseStatements
+  | ["replay"] => phaseReplay
+  | _ => IO.println "djinn-audit usage: statements | replay"
+  return 0
+"#;
+
+/// `Audit.lean` for the kernel audit (`EmitCx::audit_kernel`): the same
+/// output, the same two phases; `Obligations.lean` is not built. Per
+/// obligation the statements phase puts `<ns>.Proofs.X` in place of the
+/// axiom `X` of `Statements.lean` and has the kernel check that theorem (on
+/// `Proofs` and the modules `Statements.lean` imports, every constant of the
+/// statement from those modules); the replay phase replays those theorems
+/// and everything of the package they reach onto the trusted base.
+/// docs/KERNEL_AUDIT.md argues it checks what `AUDIT_TEMPLATE` over
+/// `Obligations.lean` does.
+const AUDIT_KERNEL_TEMPLATE: &str = r#"/-  Audit.lean — generated (the kernel audit); `cargo djinn verify` runs it
+    (`lake env lean --run`, once per phase: `statements`, then `replay`) after
+    `lake build <ns>.Proofs <ns>.Statements`. It imports only `Lean` and reads
+    the built modules as data, so nothing `Proofs` defines takes part.
+    `Obligations.lean` is not built: per obligation `X`, the theorem
+    `X : <the type Statements.lean, elaborated without Proofs, gives X> :=
+    <ns>.Proofs.X` is put together here and checked by the kernel (the
+    generator's own proofs, `exists` from `impl_correct`, are Statements.lean's
+    theorems, over the same theorems); only propext, Classical.choice,
+    Quot.sound and Djinn.Vocab.platform_64 as axioms (collected by walking the
+    constants, not from the modules' axiom records); and every constant of this
+    package it reaches checked again by the kernel. -/
+import Lean
+open Lean
+
+namespace Djinn.Audit
+
+def nm (cs : List String) : Name := cs.foldl Name.mkStr .anonymous
+
+def ns : Name := @NS@
+def proofsModule : Name := @PROOFS@
+def reference : Name := @REFERENCE@
+
+def obligations : Array Name := #[
+@OBLIGATIONS@]
+
+/-- The constant that proves each obligation: `<ns>.Proofs.X`, or `none` for
+    the generator's own proof (Statements.lean's theorem). -/
+def proofNames : Array (Option Name) := #[
+@PROOFNAMES@]
+
+def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]]
+
+def moduleOf (env : Environment) (n : Name) : Option Name :=
+  (env.getModuleIdxFor? n).bind fun i => env.header.moduleNames[i.toNat]?
+
+/-- One line of output, whatever a name holds. -/
+def clean (s : String) : String := s.map fun c => if c.toNat < 32 then ' ' else c
+
+def kernelParts : ConstantInfo → Option (String × List Name × Expr × Option Expr)
+  | .axiomInfo v => some ("axiom", v.levelParams, v.type, none)
+  | .defnInfo v => some ("def", v.levelParams, v.type, some v.value)
+  | .thmInfo v => some ("theorem", v.levelParams, v.type, some v.value)
+  | .opaqueInfo v => some ("opaque", v.levelParams, v.type, some v.value)
+  | _ => none
+
+/-- The constants of a built module, read as data (no import, no initializer):
+    the `.olean`, and the `.olean.private` of a `module` (later parts override). -/
+def moduleConstants (m : Name) : IO (Std.HashMap Name ConstantInfo × Array Import) := do
+  let base ← findOLean m
+  let priv := OLeanLevel.adjustFileName base .private
+  let files := if (← priv.pathExists) then #[base, priv] else #[base]
+  let parts ← readModuleDataParts files
+  let mut cs : Std.HashMap Name ConstantInfo := {}
+  let mut imps : Array Import := #[]
+  for (d, _) in parts do
+    for c in d.constants do
+      cs := cs.insert c.name c
+    for i in d.imports do
+      if !imps.any (·.module == i.module) then imps := imps.push i
+  return (cs, imps)
+
+/-- The modules `roots` import, transitively, among the modules of `env`. -/
+def closureIn (env : Environment) (roots : Array Import) : NameSet := Id.run do
+  let mut idx : Std.HashMap Name Nat := {}
+  for m in env.header.moduleNames, i in [0:env.header.moduleNames.size] do
+    idx := idx.insert m i
+  let mut seen : NameSet := {}
+  let mut todo := roots.toList.map (·.module)
+  repeat
+    match todo with
+    | [] => break
+    | m :: rest =>
+      todo := rest
+      if seen.contains m then continue
+      seen := seen.insert m
+      if let some i := idx[m]? then
+        if let some d := env.header.moduleData[i]? then
+          todo := d.imports.toList.map (·.module) ++ todo
+  return seen
+
+def obligationIndex (k : Name) : Option Nat := obligations.findIdx? (· == k)
+
+/-- The theorem the audit checks for obligation `i`: Statements.lean's
+    declaration of it with the proof put in — `<ns>.Proofs.X` (at the
+    statement's universe parameters) in place of the axiom, or Statements.lean's
+    own theorem (the generator's proof). -/
+def obligationDecl (refC : Std.HashMap Name ConstantInfo) (i : Nat) : Except String ConstantInfo := do
+  let o := obligations[i]!
+  match refC[o]?, proofNames[i]! with
+  | some (.axiomInfo a), some p =>
+    return .thmInfo { name := o, levelParams := a.levelParams, type := a.type,
+                      value := mkConst p (a.levelParams.map mkLevelParam), all := [o] }
+  | some (.thmInfo t), none => return .thmInfo t
+  | some _, some _ => throw "Statements.lean does not declare it as an axiom"
+  | some _, none => throw "Statements.lean does not prove it (the generator's proof)"
+  | none, _ => throw "it is missing from Statements.lean"
+
+/-- The terms of a declaration Statements.lean contributes: its type, and its
+    value unless it is an obligation with a proof put in (that proof is the
+    implementer's, not part of the statement). -/
+def statementTerms (ci : ConstantInfo) : List Name :=
+  let fromProofs := match obligationIndex ci.name with
+    | some j => proofNames[j]!.isSome
+    | none => false
+  match kernelParts ci with
+  | some (_, _, t, v) => t.getUsedConstants.toList ++ (if fromProofs then [] else (v.map (·.getUsedConstants.toList)).getD [])
+  | none => []
+
+/-- What Statements.lean contributes to obligation `i`: its declaration's type
+    (and the generator's proof), and the constants of Statements.lean these
+    reach (`match` auxiliaries; other obligations, as `obligationDecl`s). Every
+    other constant they mention must come from a module Statements.lean
+    imports (`closure`): never from `Proofs`. The map is what the kernel adds
+    to `env` to check the obligation. -/
+def statementPart (env : Environment) (refC : Std.HashMap Name ConstantInfo) (closure : NameSet) (i : Nat) :
+    Except String (Std.HashMap Name ConstantInfo) := do
+  let top ← obligationDecl refC i
+  let mut out : Std.HashMap Name ConstantInfo := {}
+  out := out.insert top.name top
+  let mut todo := statementTerms top
+  repeat
+    match todo with
+    | [] => break
+    | k :: rest =>
+      todo := rest
+      if out.contains k then continue
+      if refC.contains k then
+        let ci ← match obligationIndex k with
+          | some j => obligationDecl refC j |>.mapError fun e => s!"`{k}`: {e}"
+          | none => pure refC[k]!
+        if (kernelParts ci).isNone then throw s!"`{k}` in its statement is not a definition, theorem or axiom"
+        out := out.insert k ci
+        todo := statementTerms ci ++ todo
+      else
+        match moduleOf env k with
+        | some m => if !closure.contains m then throw s!"`{k}` in its statement comes from {m}, which Statements.lean does not import"
+        | none => throw s!"`{k}` in its statement is unknown"
+  return out
+
+/-- Axiom collection, walking the constants themselves (types, values,
+    constructors: what Lean's `collectAxioms` visits) rather than reading the
+    per-module axiom records, with one memo for the whole run. A result is
+    memoized only once complete: a constant whose walk met a constant still
+    being walked further up (an inductive and its constructors) is memoized
+    only when that constant is itself or below it (Tarjan's low-link). -/
+structure AxState where
+  done : Std.HashMap Name NameSet := {}
+  onStack : Std.HashMap Name Nat := {}
+
+def usedBy : ConstantInfo → Array Name
+  | .axiomInfo v => v.type.getUsedConstants
+  | .defnInfo v => v.type.getUsedConstants ++ v.value.getUsedConstants
+  | .thmInfo v => v.type.getUsedConstants ++ v.value.getUsedConstants
+  | .opaqueInfo v => v.type.getUsedConstants ++ v.value.getUsedConstants
+  | .quotInfo _ => #[]
+  | .ctorInfo v => v.type.getUsedConstants
+  | .recInfo v => v.type.getUsedConstants
+  | .inductInfo v => v.type.getUsedConstants ++ v.ctors.toArray
+
+/-- The axioms `c` rests on, and the smallest stack depth its walk met
+    (`depth + 1` and above: none above it). -/
+partial def axiomsWalk (find : Name → Option ConstantInfo) (depth : Nat) (c : Name) : StateM AxState (NameSet × Nat) := do
+  if let some a := (← get).done[c]? then return (a, depth + 1)
+  if let some d := (← get).onStack[c]? then return ({}, d)
+  modify fun s => { s with onStack := s.onStack.insert c depth }
+  let mut acc : NameSet := {}
+  let mut low := depth + 1
+  match find c with
+  | some ci =>
+    if ci matches .axiomInfo _ then acc := acc.insert c
+    for k in usedBy ci do
+      let (a, l) ← axiomsWalk find (depth + 1) k
+      acc := a.foldl (·.insert ·) acc
+      low := min low l
+  | none => pure ()
+  modify fun s => { s with onStack := s.onStack.erase c }
+  if low ≥ depth then
+    modify fun s => { s with done := s.done.insert c acc }
+    return (acc, depth + 1)
+  return (acc, low)
+
+/-- Phase `statements`: one environment, `Proofs` and the modules
+    Statements.lean imports; `Statements.olean` is read as data. Per
+    obligation: its Statements.lean part (`statementPart`), the theorem with
+    the proof put in accepted by the kernel on top of that environment, and
+    the axioms. -/
+def phaseStatements : IO Unit := do
+  let (refC, refImports) ← moduleConstants reference
+  let env ← importModules (#[{ module := proofsModule }] ++ refImports) {}
+  let closure := closureIn env refImports
+  -- a name both declare: Proofs could stand in for part of a statement
+  let clash := refC.toList.filterMap fun (k, _) => if env.contains k then some k else none
+  let kenv := env.toKernelEnv
+  -- what the axiom walk sees: Statements.lean's constants, each obligation as
+  -- `obligationDecl` (its proof put in), then the environment
+  let mut decls : Std.HashMap Name ConstantInfo := refC
+  for i in [0:obligations.size] do
+    if let .ok ci := obligationDecl refC i then decls := decls.insert obligations[i]! ci
+  let find (k : Name) : Option ConstantInfo := match decls[k]? with
+    | some ci => some ci
+    | none => env.find? k
+  let mut axSt : AxState := {}
+  for i in [0:obligations.size] do
+    if let some k := clash.head? then
+      IO.println s!"djinn-audit {i} statement {clean s!"`{k}` is declared by Statements.lean and by the proofs"}"
+      continue
+    match statementPart env refC closure i with
+    | .error e => IO.println s!"djinn-audit {i} statement {clean e}"
+    | .ok part =>
+      match ← (Lean.Kernel.Environment.replay part kenv).toBaseIO with
+      | .error e => IO.println s!"djinn-audit {i} statement {clean s!"the kernel does not accept the proof for the statement Statements.lean elaborates without the proofs: {e}"}"
+      | .ok _ =>
+        let ((found, _), st) := (axiomsWalk find 0 obligations[i]!).run axSt
+        axSt := st
+        let axs := found.toArray.filter (!allowed.contains ·)
+        if axs.contains (nm ["sorryAx"]) then IO.println s!"djinn-audit {i} sorry"
+        else if axs.isEmpty then IO.println s!"djinn-audit {i} ok"
+        else IO.println s!"djinn-audit {i} axioms {clean (", ".intercalate (axs.toList.map toString))}"
+
+/-- Phase `replay`: the package's own modules (under `.lake/build`, or in the
+    namespace) are read as data from `Proofs` and `Statements` down; what they
+    import is the trusted base, imported once. From the obligations (each as
+    `obligationDecl`: Statements.lean's type, the proof put in), the constants
+    reached among the package's are replayed onto the base by the kernel; the
+    number replayed. -/
+def replayUntrusted (build : String) : IO Nat := do
+  let mut todoM := [proofsModule, reference]
+  let mut seenM : NameSet := {}
+  let mut mine : Std.HashMap Name ConstantInfo := {}
+  let mut imps : Array Import := #[]
+  repeat
+    match todoM with
+    | [] => break
+    | m :: rest =>
+      todoM := rest
+      if seenM.contains m then continue
+      seenM := seenM.insert m
+      let p ← IO.FS.realPath (← findOLean m)
+      if p.toString.startsWith build || ns.isPrefixOf m then
+        let (cs, is) ← moduleConstants m
+        -- a name in two modules (an equation lemma realized in each) keeps the later one, as in
+        -- `AUDIT_TEMPLATE`; Statements.lean comes last, and a name it shares with the proofs
+        -- fails the statements phase
+        for (k, c) in cs do
+          mine := mine.insert k c
+        todoM := is.toList.map (·.module) ++ todoM
+      else if !imps.any (·.module == m) then
+        imps := imps.push { module := m }
+  let (refC, _) ← moduleConstants reference
+  for o in obligations, i in [0:obligations.size] do
+    match obligationDecl refC i with
+    | .ok ci => mine := mine.insert o ci
+    | .error e => throw <| IO.userError s!"`{o}`: {e}"
+  let base ← importModules imps {}
+  let mut todo := obligations.toList
+  let mut seen : NameSet := {}
+  let mut newC : Std.HashMap Name ConstantInfo := {}
+  repeat
+    match todo with
+    | [] => break
+    | k :: rest =>
+      todo := rest
+      if seen.contains k then continue
+      seen := seen.insert k
+      match mine[k]? with
+      | none =>
+        if (base.find? k).isNone then throw <| IO.userError s!"unknown constant `{k}`"
+      | some ci =>
+        newC := newC.insert k ci
+        todo := ci.getUsedConstantsAsSet.toList ++ todo
+        match ci with
+        | .inductInfo v => todo := v.all ++ v.ctors ++ todo
+        | .ctorInfo v => todo := v.induct :: todo
+        | .recInfo v => todo := v.all ++ todo
+        | _ => pure ()
+  -- the kernel's own environment (`Environment.replay` is deprecated since Lean 4.35)
+  discard <| Lean.Kernel.Environment.replay newC base.toKernelEnv
+  return newC.size
+
+def phaseReplay : IO Unit := do
+  let build := (← IO.FS.realPath ((← IO.currentDir) / ".lake" / "build")).toString ++ "/"
+  -- the kernel recurses deeply on big proofs: on a thread of its own, whose
+  -- stack `--tstack` sizes (the main thread's is the OS's)
+  let t ← IO.asTask (prio := .dedicated) (replayUntrusted build)
+  match t.get with
+  | .ok n => IO.println s!"djinn-audit replay ok {n}"
+  | .error e => IO.println s!"djinn-audit replay fail {clean (toString e)}"
+  IO.println s!"djinn-audit end {obligations.size}"
+
+end Djinn.Audit
+
+/- Two phases, two processes: each imports the Mathlib-based library once (a
+   second `importModules` in one process cannot map the oleans at their
+   addresses and copies them into the heap: gigabytes). The statements phase
+   runs the kernel too: on a thread of its own, like the replay. -/
+open Djinn.Audit in
+def main (args : List String) : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  match args with
+  | ["statements"] =>
+    let t ← IO.asTask (prio := .dedicated) phaseStatements
+    if let .error e := t.get then IO.println s!"djinn-audit statements fail {clean (toString e)}"
   | ["replay"] => phaseReplay
   | _ => IO.println "djinn-audit usage: statements | replay"
   return 0
@@ -1107,7 +1593,52 @@ mod tests {
     use super::*;
 
     fn cx_with<'a>(impl_names: &'a HashMap<String, String>, tn: &'a TypeNames) -> EmitCx<'a> {
-        EmitCx { ns: "T", impl_names, type_names: tn, has_types: false, has_funs: true, unfoldable: vec![] }
+        EmitCx { ns: "T", impl_names, type_names: tn, has_types: false, has_funs: true, unfoldable: vec![], wf_linear: false, audit_kernel: false }
+    }
+
+    fn wf_statement(src: &str, linear: bool) -> Option<String> {
+        let p = crate::parse_program(src).unwrap();
+        let l = crate::lower_program(&p).unwrap();
+        let names = HashMap::new();
+        let tn = TypeNames::new();
+        let mut cx = cx_with(&names, &tn);
+        cx.wf_linear = linear;
+        for d in &l {
+            assert_eq!(d.wf_items.iter().map(|i| i.render()).collect::<Vec<_>>(), d.wf, "wf_items render to wf");
+        }
+        l.iter().flat_map(|d| obligations(&cx, d)).find(|o| o.name.ends_with(".wf")).map(|o| o.statement)
+    }
+
+    #[test]
+    fn wf_shares_a_guard_several_items_hold_under() {
+        // two calls under one `some`: both preconditions hold under its body
+        let src = "djinn! { #[requires(a > 0)] pub rel g(a: i64) -> r: i64 { r == a; } pub rel f(a: i64, b: i64) -> r: i64 { some p: i64, q: i64 { p == g(a); q == g(b); r == p + q - p * 1 - q + p + q; } } }";
+        let plain = wf_statement(src, false).unwrap();
+        let lin = wf_statement(src, true).unwrap();
+        assert!(!plain.contains("let wf"), "{plain}");
+        assert!(lin.contains("let wf₀ := fun (p : I64) (q : I64) => ("), "{lin}");
+        assert!(lin.matches("wf₀ p q → ").count() >= 2, "{lin}");
+        assert!(lin.len() < plain.len(), "{lin}\n{plain}");
+        // the prefix up to the conclusion is unchanged
+        let cut = |s: &str| s[..s.find("→\n").unwrap()].to_string();
+        assert_eq!(cut(&plain), cut(&lin));
+    }
+
+    #[test]
+    fn wf_without_a_shared_guard_is_unchanged() {
+        for src in [
+            "djinn! { pub rel f(s: &[u8], i: i64) -> r: u8 { r == s[i]; } }",
+            "djinn! { pub rel f(s: &[u8], n: i64) -> r: i64 { r == if n > 0 && s[n - 1] == 61 { n - 1 } else { n }; } }",
+            "djinn! { pub rel f(v: &[u8]) -> r: i64 { r == 0; for i in 0..v.len() { v[i] == v[i]; } } }",
+        ] {
+            assert_eq!(wf_statement(src, false), wf_statement(src, true), "{src}");
+        }
+    }
+
+    #[test]
+    fn wf_let_names_have_subscript_digits() {
+        assert_eq!(wf_let_name(0), "wf₀");
+        assert_eq!(wf_let_name(12), "wf₁₂");
     }
 
     #[test]

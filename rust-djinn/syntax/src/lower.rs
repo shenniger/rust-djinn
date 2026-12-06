@@ -35,6 +35,11 @@ pub struct Lowered {
     pub spec: Vec<String>,
     pub ensures: Vec<String>,
     pub wf: Vec<String>,
+    /// The same items with their structure: `wf[i]` is `wf_items[i].render()`
+    /// (the context the item holds in, outermost first, and the item itself).
+    /// The emitter's shared-guard form of the `wf` obligation reads it
+    /// (`EmitCx::wf_linear`); empty in the Verus backend.
+    pub wf_items: Vec<WfItem>,
     /// A recursive declaration: the `#[decreases]` measures as `ℤ` terms.
     pub decreases: Vec<String>,
     /// The implementer's choices: Lean name and type. Each is a function of
@@ -65,8 +70,8 @@ pub struct Lowered {
     pub helpers: Vec<(String, String)>,
 }
 
-#[derive(Clone)]
-pub(crate) enum Cx {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cx {
     Forall(String, String),
     ForallRange(String, String, String),
     Guard(String),
@@ -75,6 +80,63 @@ pub(crate) enum Cx {
     /// and the number of variants of the enum (a wildcard arm is emitted only
     /// while the arms so far leave some uncovered: Lean rejects a redundant one)
     MatchArm(String, String, Vec<String>, usize),
+}
+
+/// One well-formedness item as lowered: the context it holds in (outermost
+/// first) and the item. `render` is the text `Lowered::wf` holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WfItem {
+    pub cx: Vec<Cx>,
+    pub item: String,
+}
+
+impl Cx {
+    /// The text of this context around `p` (what `L::wrap` writes).
+    pub fn around(&self, p: &str) -> String {
+        match self {
+            Cx::Forall(x, t) => format!("∀ {x} : {t}, {p}"),
+            Cx::ForallRange(i, lo, hi) => format!("∀ {i} : ℤ, {lo} ≤ {i} → {i} < {hi} → {p}"),
+            Cx::Guard(g) => format!("{g} → {p}"),
+            Cx::MatchArm(s, pat, prev, nvariants) => {
+                // the item holds in this arm only: the earlier arms are
+                // vacuous, and so is the rest unless this arm is the `_`
+                let before: String = prev.iter().map(|q| format!("| {q} => True ")).collect();
+                if pat == "_" {
+                    format!("(match {s} with {before}| _ => {p})")
+                } else if prev.len() + 1 < *nvariants {
+                    format!("(match {s} with {before}| {pat} => {p} | _ => True)")
+                } else {
+                    format!("(match {s} with {before}| {pat} => {p})")
+                }
+            }
+        }
+    }
+
+    fn map_text(&mut self, f: &impl Fn(&mut String)) {
+        match self {
+            Cx::Forall(x, t) => {
+                f(x);
+                f(t)
+            }
+            Cx::ForallRange(i, lo, hi) => {
+                f(i);
+                f(lo);
+                f(hi)
+            }
+            Cx::Guard(g) => f(g),
+            Cx::MatchArm(s, pat, prev, _) => {
+                f(s);
+                f(pat);
+                prev.iter_mut().for_each(f)
+            }
+        }
+    }
+}
+
+impl WfItem {
+    pub fn render(&self) -> String {
+        self.cx.iter().rev().fold(self.item.clone(), |p, c| c.around(&p))
+    }
 }
 
 /// The lowering environment of one declaration.
@@ -89,7 +151,7 @@ pub(crate) struct L<'a> {
     pub(crate) muts: Vec<String>,
     pub(crate) cx: Vec<Cx>,
     pub(crate) guards: Vec<String>,
-    pub(crate) wf: Vec<String>,
+    pub(crate) wf: Vec<WfItem>,
     pub(crate) fresh: usize,
     /// The declaration being lowered, when it is recursive: conjunctions
     /// whose right side calls it are emitted as `A ∧ (A → B)` so that Lean's
@@ -258,12 +320,17 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     }
     // a self-call of a declaration with choices passes them all on: now
     // every choice is known
-    let mut wf = l.wf;
+    let mut wf_items = l.wf;
     if l.has_choices {
         let all = l.choices.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join(" ");
         let fill = |x: &mut String| *x = x.replace(SELF_CHOICES, &all);
-        pre.iter_mut().chain(spec.iter_mut()).chain(ensures.iter_mut()).chain(wf.iter_mut()).chain(decreases.iter_mut()).for_each(fill);
+        pre.iter_mut().chain(spec.iter_mut()).chain(ensures.iter_mut()).chain(decreases.iter_mut()).for_each(fill);
+        for w in wf_items.iter_mut() {
+            fill(&mut w.item);
+            w.cx.iter_mut().for_each(|c| c.map_text(&fill));
+        }
     }
+    let wf: Vec<String> = wf_items.iter().map(|w| w.render()).collect();
     Ok(Lowered {
         name: d.name.clone(),
         kind: d.kind,
@@ -276,6 +343,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         spec,
         ensures,
         wf,
+        wf_items,
         decreases,
         choices: l.choices,
         weakly_specified: d.weakly_specified,
@@ -524,36 +592,11 @@ impl<'a> L<'a> {
         self.names.get(&format!("fn:{f}")).cloned().unwrap_or_else(|| f.to_string())
     }
 
-    pub(crate) fn wrap(&self, p: String) -> String {
-        let mut p = p;
-        for c in self.cx.iter().rev() {
-            p = match c {
-                Cx::Forall(x, t) => format!("∀ {x} : {t}, {p}"),
-                Cx::ForallRange(i, lo, hi) => format!("∀ {i} : ℤ, {lo} ≤ {i} → {i} < {hi} → {p}"),
-                Cx::Guard(g) => format!("{g} → {p}"),
-                Cx::MatchArm(s, pat, prev, nvariants) => {
-                    // the item holds in this arm only: the earlier arms are
-                    // vacuous, and so is the rest unless this arm is the `_`
-                    let before: String = prev.iter().map(|q| format!("| {q} => True ")).collect();
-                    if pat == "_" {
-                        format!("(match {s} with {before}| _ => {p})")
-                    } else if prev.len() + 1 < *nvariants {
-                        format!("(match {s} with {before}| {pat} => {p} | _ => True)")
-                    } else {
-                        format!("(match {s} with {before}| {pat} => {p})")
-                    }
-                }
-            };
-        }
-        p
-    }
-
     pub(crate) fn flush_guards(&mut self) {
         if !self.guards.is_empty() {
             let gs: Vec<String> = self.guards.drain(..).map(|g| format!("({g})")).collect();
             let p = gs.join(" ∧ ");
-            let w = self.wrap(p);
-            self.wf.push(w);
+            self.wf.push(WfItem { cx: self.cx.clone(), item: p });
         }
     }
 
@@ -2249,7 +2292,7 @@ mod bit_tests {
         let l = lowered(src);
         let names = HashMap::new();
         let tn = crate::types::TypeNames::new();
-        let cx = EmitCx { ns: "T", impl_names: &names, type_names: &tn, has_types: false, has_funs: false, unfoldable: vec![] };
+        let cx = EmitCx { ns: "T", impl_names: &names, type_names: &tn, has_types: false, has_funs: false, unfoldable: vec![], wf_linear: false, audit_kernel: false };
         spec_lean(&cx, &l)
     }
 

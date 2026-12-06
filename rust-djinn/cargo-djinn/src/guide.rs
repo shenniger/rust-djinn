@@ -201,6 +201,24 @@ What this means for you:
         work = cfg.rel(&cfg.state_dir()),
     ));
 
+    if cx.wf_linear {
+        g.push_str(r#"A `f.wf` statement may begin with `let wf₀ := fun (x : T) … => (g : Prop); …`:
+a guard several items hold under, written once; each item then says `wf₀ x … → …`.
+It is the per-item statement, definitionally (zeta and beta reduction give it
+back): your theorem may state either form, the kernel accepts both. `intro`
+makes each `let` a local definition; `h : wf₀ x y` is then the guard itself
+(`h.1` and `obtain ⟨…⟩ := h` see through it), `simp only [wf₀] at h` unfolds
+it, and `dsimp only` before `intro` removes the `let`s.
+
+"#);
+    }
+    if cx.audit_kernel {
+        g.push_str(r#"The verifier builds `Proofs` and `Statements` (not `Obligations.lean`) and
+checks each `Proofs.X` in the kernel against the type `Statements.lean` gives
+`X`: your theorem's statement must be that type up to definitional unfolding.
+
+"#);
+    }
     for d in lowered {
         g.push_str(&format!("### `{}` ({}{})\n\n", d.name, d.kind.word(), if d.total { ", total" } else { "" }));
         if d.kind == Kind::Func {

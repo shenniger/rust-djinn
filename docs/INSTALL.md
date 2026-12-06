@@ -184,6 +184,13 @@ them, so a run that blows up fails on its own. The cap needs a user session bus
 die with their parent but are not capped. Both need Linux: on macOS the tools run
 plainly, with no cap and no scope, and `DJINN_TOOL_MEM_GB` is ignored with a warning.
 
+On a big crate, `DJINN_AUDIT_KERNEL=1` shortens every Lean verify: `Obligations.lean`
+is no longer built, and the axiom audit checks each proof against the statement
+`Statements.lean` elaborates, in the kernel. `DJINN_WF_LINEAR=1` (only together with
+it) writes a guard that several well-formedness items share once instead of once per
+item. Both are opt-in; [KERNEL_AUDIT.md](KERNEL_AUDIT.md) says what they change and
+why a `PASS` means what it meant before.
+
 ### Checking the installation
 
 ```sh
