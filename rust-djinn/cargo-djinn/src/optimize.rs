@@ -444,8 +444,8 @@ mod frontier_tests {
     use super::*;
     use crate::bench::Point;
     fn m(pts: &[(u64, u64, f64)]) -> Measurement {
-        let points: Vec<Point> = pts.iter().map(|&(id, size, ns)| Point { id, ns_per_iter: vec![ns], median_ns: ns, min_ns: ns, max_ns: ns, iters_per_batch: 1, size: Some(size) }).collect();
-        Measurement { ns_per_iter: vec![], median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points }
+        let points: Vec<Point> = pts.iter().map(|&(id, size, ns)| Point { id, ns_per_iter: vec![ns], median_ns: ns, min_ns: ns, max_ns: ns, iters_per_batch: 1, size: Some(size), ..Default::default() }).collect();
+        Measurement { ns_per_iter: vec![], median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points, ..Default::default() }
     }
     #[test]
     fn hull_drops_dominated() {
@@ -492,7 +492,7 @@ mod frontier_tests {
 
 // ----------------------------------------------------------- checkpoints
 
-pub(crate) fn checkpoint_dir(cfg: &Config) -> PathBuf {
+pub fn checkpoint_dir(cfg: &Config) -> PathBuf {
     cfg.state_dir().join("optimize").join("checkpoint")
 }
 
@@ -809,8 +809,13 @@ fn run_ideator(cfg: &Config, opts: &OptOpts, ia: Agent, log: &OptimizeLog, diges
 /// The points' classes and weights for the statistics: `--weights FILE`, else `<crate>/bench-weights.tsv` if it
 /// exists, else none (the summed gain).
 fn load_weights(cfg: &Config, opts: &OptOpts) -> Result<Option<std::collections::BTreeMap<u64, crate::stats::Row>>, String> {
-    let path = match &opts.weights {
-        Some(p) => p.clone(),
+    load_weights_from(cfg, opts.weights.as_deref())
+}
+
+/// The weights file `given`, else `<crate>/bench-weights.tsv` if it exists, else none.
+pub fn load_weights_from(cfg: &Config, given: Option<&Path>) -> Result<Option<std::collections::BTreeMap<u64, crate::stats::Row>>, String> {
+    let path = match given {
+        Some(p) => p.to_path_buf(),
         None => {
             let p = cfg.crate_dir.join(crate::stats::WEIGHTS_FILE);
             if !p.is_file() {
@@ -1416,10 +1421,10 @@ mod verdict_tests {
             .map(|&(id, size, ns)| {
                 let mut s = ns.to_vec();
                 s.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                Point { id, ns_per_iter: ns.to_vec(), median_ns: s[s.len() / 2], min_ns: s[0], max_ns: s[s.len() - 1], iters_per_batch: 1, size }
+                Point { id, ns_per_iter: ns.to_vec(), median_ns: s[s.len() / 2], min_ns: s[0], max_ns: s[s.len() - 1], iters_per_batch: 1, size, ..Default::default() }
             })
             .collect();
-        Measurement { ns_per_iter: vec![], median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points }
+        Measurement { ns_per_iter: vec![], median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points, ..Default::default() }
     }
 
     #[test]
@@ -1455,7 +1460,7 @@ mod verdict_tests {
         assert!(old.noise() < 0.05, "{}", old.noise());
         assert!(judge(&old, &new, 0.03, 0.005, true).is_ok());
         // a plain workload likewise
-        let single = |ns: &[f64]| Measurement { ns_per_iter: ns.to_vec(), median_ns: { let mut s = ns.to_vec(); s.sort_by(|a, b| a.partial_cmp(b).unwrap()); s[s.len() / 2] }, min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points: vec![] };
+        let single = |ns: &[f64]| Measurement { ns_per_iter: ns.to_vec(), median_ns: { let mut s = ns.to_vec(); s.sort_by(|a, b| a.partial_cmp(b).unwrap()); s[s.len() / 2] }, min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points: vec![], ..Default::default() };
         assert!(judge(&single(&[100.0, 101.0, 99.0, 300.0, 100.0]), &single(&[80.0, 81.0, 79.0, 80.0, 250.0]), 0.03, 0.005, true).is_ok());
     }
 

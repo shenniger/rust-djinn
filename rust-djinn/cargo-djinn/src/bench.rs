@@ -2,29 +2,85 @@
 //!
 //! The workload is a `pub fn workload()` in the crate, named by
 //! `[package.metadata.djinn] bench = "bench::workload"`. A generated runner
-//! crate under `target/djinn/bench/` depends on the crate by path, is built
+//! crate under `.djinnscratch/bench/` depends on the crate by path, is built
 //! in release mode, calibrates how many iterations take at least
 //! `min_time / batches` seconds, then runs `batches` batches and reports
 //! nanoseconds per iteration. The median is the measurement and the spread
 //! between batches (the interquartile range, robust to a batch disturbed by
-//! load) the noise.
+//! load) the noise. A workload module that defines `pub fn output_hash(id:
+//! usize) -> u64` (with `bench_points`) has each point's output hash reported
+//! next to its size.
 //!
-//! The bench backend: by default the runner runs here. `--bench-wrapper "CMD
-//! ARGS"` (or DJINN_BENCH_WRAPPER) runs it as `CMD ARGS <runner> <min_time>
-//! <batches> <jobs>` instead: a command that pins it to a CPU (`taskset -c 3`),
-//! or ships it to another machine and prints the runner's output there. The
-//! last line of the command's standard output must be the runner's report.
+//! **Paired** (`measure_paired`, `--paired`): the candidate (the crate's
+//! solution) is measured against a *yardstick* (a runner of another solution:
+//! in `optimize`, the checkpoint's). Both runners are built from the same
+//! build slot (`.djinnscratch/bench/slot`), so identical code gives an
+//! identical binary. Per point, on one pinned CPU (`taskset`, one per physical
+//! core), `rounds` rounds of yardstick, candidate, candidate, yardstick
+//! (ABBA); each side's time in a round is the faster of its two runs, and
+//! the round's ratio candidate / yardstick. Machine drift cancels in the
+//! ratio. The protocol is `run_paired_job`.
+//!
+//! The bench backend: by default the runners run here. `--bench-wrapper "CMD
+//! ARGS"` (or DJINN_BENCH_WRAPPER) runs them through a command instead:
+//!
+//! - unpaired: `CMD ARGS <runner> <min_time> <batches> <jobs>`; the last line
+//!   of its standard output is the runner's report;
+//! - paired: `CMD ARGS --djinn-paired-job <job.json>` (a `PairedJob`); the
+//!   last line of its standard output is a `PairedResult`, per point and
+//!   optionally per machine type. `cargo djinn paired-job <job.json>` runs a
+//!   job here: what a remote wrapper runs on the other side.
 
 use crate::config::Config;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// An output hash as JSON: 16 hex digits in a string (a u64 does not survive a double).
+pub mod hex_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(v: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(h) => s.serialize_str(&format!("{h:016x}")),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(super::parse_hash(&v))
+    }
+}
+
+/// The runner's `hash` field: 16 hex digits in a string (a JSON number is read too); absent or null: none.
+pub fn parse_hash(v: &serde_json::Value) -> Option<u64> {
+    v.as_str().and_then(|s| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()).or_else(|| v.as_u64())
+}
+
+/// Paired rounds on one machine type: the yardstick's and the candidate's ns per iteration per round.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct TypeRounds {
+    pub yard_ns: Vec<f64>,
+    pub cand_ns: Vec<f64>,
+}
+
+impl TypeRounds {
+    /// candidate / yardstick per round
+    pub fn ratios(&self) -> Vec<f64> {
+        self.cand_ns.iter().zip(&self.yard_ns).filter(|(c, y)| **c > 0.0 && **y > 0.0).map(|(c, y)| c / y).collect()
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// One measured point of the workload: a level, say. Sizes are exact; times have noise.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Point {
     pub id: u64,
+    /// ns per iteration per batch (paired: the candidate's per round)
     pub ns_per_iter: Vec<f64>,
     pub median_ns: f64,
     pub min_ns: f64,
@@ -32,6 +88,23 @@ pub struct Point {
     pub iters_per_batch: u64,
     /// what the workload returned: a size to be minimised (`None` for a plain `workload()`)
     pub size: Option<u64>,
+    /// the output hash (`output_hash`), when the workload defines one
+    #[serde(default, with = "hex_opt", skip_serializing_if = "Option::is_none")]
+    pub hash: Option<u64>,
+    /// paired: the yardstick's ns per iteration per round
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub yard_ns: Vec<f64>,
+    /// paired: candidate / yardstick per round (over every machine type, when there are several)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ratios: Vec<f64>,
+    /// paired: the yardstick's size and hash
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yard_size: Option<u64>,
+    #[serde(default, with = "hex_opt", skip_serializing_if = "Option::is_none")]
+    pub yard_hash: Option<u64>,
+    /// paired through a bench wrapper that reports machine types: the rounds per type
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub types: BTreeMap<String, TypeRounds>,
 }
 
 /// The relative spread of batch timings: the interquartile range over the
@@ -52,13 +125,33 @@ pub fn spread(ns: &[f64]) -> f64 {
     (hi - lo) / med
 }
 
+/// The middle value (the upper of two); NaN for none.
+pub fn median(v: &[f64]) -> f64 {
+    let mut s: Vec<f64> = v.iter().copied().filter(|x| !x.is_nan()).collect();
+    s.sort_by(|a, b| a.total_cmp(b));
+    s.get(s.len() / 2).copied().unwrap_or(f64::NAN)
+}
+
 impl Point {
+    /// Paired: the spread of the ratios over the rounds; otherwise of the batches.
     pub fn noise(&self) -> f64 {
-        spread(&self.ns_per_iter)
+        if self.ratios.is_empty() {
+            spread(&self.ns_per_iter)
+        } else {
+            spread(&self.ratios)
+        }
+    }
+    /// Paired: the median of candidate / yardstick.
+    pub fn ratio(&self) -> f64 {
+        median(&self.ratios)
+    }
+    /// Paired: the yardstick's median time.
+    pub fn yard_median(&self) -> f64 {
+        median(&self.yard_ns)
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Measurement {
     pub ns_per_iter: Vec<f64>,
     /// the sum over the points (the single point's, for a plain workload)
@@ -69,6 +162,9 @@ pub struct Measurement {
     pub total_secs: f64,
     #[serde(default)]
     pub points: Vec<Point>,
+    /// measured against a yardstick (`measure_paired`): every point has its rounds and ratios
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paired: bool,
 }
 
 impl Measurement {
@@ -86,6 +182,18 @@ impl Measurement {
         self.points.len() > 1 || self.points.iter().any(|p| p.size.is_some())
     }
     pub fn line(&self) -> String {
+        if self.paired {
+            let (yt, ct) = self.points.iter().fold((0.0, 0.0), |(y, c), p| (y + p.yard_median(), c + p.yard_median() * p.ratio()));
+            return format!(
+                "{} per iteration over {} point(s), {:.4} × the yardstick's {} ({} round(s) of ABBA; noise {:.2}%)",
+                fmt_ns(ct),
+                self.points.len(),
+                if yt > 0.0 { ct / yt } else { f64::NAN },
+                fmt_ns(yt),
+                self.points.first().map(|p| p.ratios.len()).unwrap_or(0),
+                self.noise() * 100.0
+            );
+        }
         if self.is_multi() {
             return format!(
                 "{} per iteration over {} points (median of {} batches each; worst spread {:.1}%)",
@@ -103,8 +211,23 @@ impl Measurement {
             self.noise() * 100.0
         )
     }
-    /// The per-point table: id, size, time, spread.
+    /// The per-point table: id, size, time, spread (paired: candidate, yardstick, ratio).
     pub fn table(&self) -> String {
+        if self.paired {
+            let mut s = String::from("point        size      candidate      yardstick    ratio   spread\n");
+            for p in &self.points {
+                s.push_str(&format!(
+                    "{:<5} {:>11} {:>14} {:>14} {:>8.4} {:>7.2}%\n",
+                    p.id,
+                    p.size.map(|z| z.to_string()).unwrap_or_else(|| "—".into()),
+                    fmt_ns(p.median_ns),
+                    fmt_ns(p.yard_median()),
+                    p.ratio(),
+                    p.noise() * 100.0
+                ));
+            }
+            return s;
+        }
         let mut s = String::from("point        size      time/iter   spread\n");
         for p in &self.points {
             s.push_str(&format!(
@@ -116,6 +239,51 @@ impl Measurement {
             ));
         }
         s
+    }
+    /// A paired measurement as two unpaired ones for the default rule (`optimize::judge`): the yardstick at its
+    /// median time with no spread, the candidate as the yardstick's median times each round's ratio (its spread is
+    /// the ratios'). Sizes: each side's own.
+    pub fn paired_sides(&self) -> (Measurement, Measurement) {
+        let side = |cand: bool| {
+            let points: Vec<Point> = self
+                .points
+                .iter()
+                .map(|p| {
+                    let y = p.yard_median();
+                    let ns: Vec<f64> = if cand { p.ratios.iter().map(|r| y * r).collect() } else { vec![y; p.ratios.len().max(1)] };
+                    let med = median(&ns);
+                    Point { id: p.id, min_ns: ns.iter().copied().fold(f64::INFINITY, f64::min), max_ns: ns.iter().copied().fold(0.0, f64::max), median_ns: med, ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if cand { p.size } else { p.yard_size }, hash: if cand { p.hash } else { p.yard_hash }, ..Default::default() }
+                })
+                .collect();
+            Measurement { median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: points.iter().map(|p| p.min_ns).sum(), max_ns: points.iter().map(|p| p.max_ns).sum(), iters_per_batch: self.iters_per_batch, total_secs: self.total_secs, ns_per_iter: Vec::new(), points, paired: false }
+        };
+        (side(false), side(true))
+    }
+    /// One side of a paired measurement in the unpaired form (its own times per round): what `optimize` keeps as the
+    /// current timing. An unpaired measurement as it is.
+    pub fn side(&self, yardstick: bool) -> Measurement {
+        if !self.paired {
+            return self.clone();
+        }
+        let points: Vec<Point> = self
+            .points
+            .iter()
+            .map(|p| {
+                let ns = if yardstick { p.yard_ns.clone() } else { p.ns_per_iter.clone() };
+                Point { id: p.id, median_ns: median(&ns), min_ns: ns.iter().copied().fold(f64::INFINITY, f64::min), max_ns: ns.iter().copied().fold(0.0, f64::max), ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if yardstick { p.yard_size } else { p.size }, hash: if yardstick { p.yard_hash } else { p.hash }, ..Default::default() }
+            })
+            .collect();
+        let single = points.len() == 1 && points[0].size.is_none();
+        Measurement {
+            median_ns: points.iter().map(|p| p.median_ns).sum(),
+            min_ns: points.iter().map(|p| p.min_ns).sum(),
+            max_ns: points.iter().map(|p| p.max_ns).sum(),
+            iters_per_batch: self.iters_per_batch,
+            total_secs: self.total_secs,
+            ns_per_iter: if single { points[0].ns_per_iter.clone() } else { Vec::new() },
+            points: if single { Vec::new() } else { points },
+            paired: false,
+        }
     }
 }
 
@@ -151,21 +319,28 @@ pub fn workload_source(cfg: &Config) -> Option<String> {
     candidates.into_iter().find_map(|p| fs::read_to_string(p).ok())
 }
 
+/// The path of the crate's `output_hash` when the workload's module defines `pub fn output_hash(id: usize) -> u64`
+/// (found in its source text) and the workload has points; else `None`.
+pub fn output_hash_fn(cfg: &Config) -> Option<String> {
+    let (krate, w) = workload_path(cfg).ok()?;
+    cfg.bench_points.as_ref().filter(|p| !p.is_empty())?;
+    let src = workload_source(cfg)?;
+    if !src.contains("pub fn output_hash(") {
+        return None;
+    }
+    Some(match w.rsplit_once("::") {
+        Some((m, _)) => format!("{krate}::{m}::output_hash"),
+        None => format!("{krate}::output_hash"),
+    })
+}
+
 fn runner_dir(cfg: &Config) -> PathBuf {
     cfg.state_dir().join("bench")
 }
 
-fn write_runner(cfg: &Config) -> Result<PathBuf, String> {
-    let (krate, w) = workload_path(cfg)?;
-    let dir = runner_dir(cfg);
-    // a plain `workload()` is one point (id 0) returning no size; with points
-    // the workload takes the point and returns a size
-    let (points, call) = match &cfg.bench_points {
-        Some(ps) if !ps.is_empty() => (ps.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "), format!("Some({krate}::{w}(id as usize) as u64)")),
-        _ => ("0".to_string(), format!("{{ {krate}::{w}(); None }}")),
-    };
-    fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
-    let mut dep_parts = vec![format!("path = \"{}\"", cfg.crate_dir.display())];
+/// The runner's `Cargo.toml`, depending on the crate at `crate_path`.
+fn runner_manifest(cfg: &Config, crate_path: &Path) -> String {
+    let mut dep_parts = vec![format!("path = \"{}\"", crate_path.display())];
     if cfg.no_default_features {
         dep_parts.push("default-features = false".into());
     }
@@ -182,15 +357,29 @@ fn write_runner(cfg: &Config) -> Result<PathBuf, String> {
             dep_parts.push(format!("features = [{}]", fs.join(", ")));
         }
     }
-    let manifest = format!(
+    format!(
         "[package]\nname = \"djinn-bench-runner\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\n{} = {{ {} }}\n\n[profile.release]\n{}\n[workspace]\n",
         cfg.crate_name,
         dep_parts.join(", "),
         // the crate's own release profile, so the runner measures what `cargo build --release` ships
         cfg.release_profile.clone().unwrap_or_else(|| "opt-level = 3\ndebug = false\n".into())
-    );
-    fs::write(dir.join("Cargo.toml"), manifest).map_err(|e| e.to_string())?;
-    let main = format!(
+    )
+}
+
+/// The runner's `main.rs`: arguments `<min_time> <batches> <jobs> [<point,point,...>]`; one JSON line out.
+pub fn runner_main(cfg: &Config) -> Result<String, String> {
+    let (krate, w) = workload_path(cfg)?;
+    // a plain `workload()` is one point (id 0) returning no size; with points
+    // the workload takes the point and returns a size
+    let (points, call) = match &cfg.bench_points {
+        Some(ps) if !ps.is_empty() => (ps.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "), format!("Some({krate}::{w}(id as usize) as u64)")),
+        _ => ("0".to_string(), format!("{{ {krate}::{w}(); None }}")),
+    };
+    let hash = match output_hash_fn(cfg) {
+        Some(h) => format!("Some({h}(id as usize))"),
+        None => "None".to_string(),
+    };
+    Ok(format!(
         r#"// generated by `cargo djinn bench`; times {krate}::{w} at the points [{points}],
 // `jobs` points at a time (each on its own thread)
 use std::hint::black_box;
@@ -201,8 +390,14 @@ fn run(id: u64) -> Option<u64> {{
     black_box({call})
 }}
 
-fn measure(id: u64, per_batch: f64, batches: usize) -> (u64, Vec<f64>, Option<u64>) {{
+#[allow(unused_variables)]
+fn output_hash(id: u64) -> Option<u64> {{
+    {hash}
+}}
+
+fn measure(id: u64, per_batch: f64, batches: usize) -> (u64, Vec<f64>, Option<u64>, Option<u64>) {{
     let size = run(id);
+    let hash = output_hash(id);
     // calibrate: double until one batch takes at least per_batch seconds
     let mut iters: u64 = 1;
     loop {{
@@ -225,7 +420,7 @@ fn measure(id: u64, per_batch: f64, batches: usize) -> (u64, Vec<f64>, Option<u6
         }}
         ns.push(t.elapsed().as_nanos() as f64 / iters as f64);
     }}
-    (iters, ns, size)
+    (iters, ns, size, hash)
 }}
 
 fn main() {{
@@ -234,7 +429,12 @@ fn main() {{
     let batches: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
     let jobs: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
     let per_batch = min_secs / batches as f64;
-    let points: Vec<u64> = vec![{points}];
+    let mut points: Vec<u64> = vec![{points}];
+    // an optional fourth argument: only these points
+    if let Some(only) = args.get(4) {{
+        let only: Vec<u64> = only.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        points.retain(|p| only.contains(p));
+    }}
     let start = Instant::now();
     let queue = Arc::new(Mutex::new(points.clone()));
     let results = Arc::new(Mutex::new(Vec::new()));
@@ -244,8 +444,8 @@ fn main() {{
         let results = results.clone();
         handles.push(std::thread::spawn(move || loop {{
             let id = {{ let mut q = queue.lock().unwrap(); if q.is_empty() {{ return; }} q.remove(0) }};
-            let (iters, ns, size) = measure(id, per_batch, batches);
-            results.lock().unwrap().push((id, iters, ns, size));
+            let (iters, ns, size, hash) = measure(id, per_batch, batches);
+            results.lock().unwrap().push((id, iters, ns, size, hash));
         }}));
     }}
     for h in handles {{
@@ -256,17 +456,48 @@ fn main() {{
     results.sort_by_key(|r| r.0);
     let items: Vec<String> = results
         .iter()
-        .map(|(id, iters, ns, size)| {{
+        .map(|(id, iters, ns, size, hash)| {{
             let list: Vec<String> = ns.iter().map(|x| format!("{{x}}")).collect();
-            format!("{{{{\"id\":{{id}},\"iters\":{{iters}},\"ns_per_iter\":[{{}}],\"size\":{{}}}}}}", list.join(","), size.map(|z| z.to_string()).unwrap_or("null".into()))
+            format!("{{{{\"id\":{{id}},\"iters\":{{iters}},\"ns_per_iter\":[{{}}],\"size\":{{}},\"hash\":{{}}}}}}", list.join(","), size.map(|z| z.to_string()).unwrap_or("null".into()), hash.map(|h| format!("\"{{h:016x}}\"")).unwrap_or("null".into()))
         }})
         .collect();
     println!("{{{{\"points\":[{{}}],\"total_secs\":{{total}}}}}}", items.join(","));
 }}
 "#
-    );
-    fs::write(dir.join("src").join("main.rs"), main).map_err(|e| e.to_string())?;
-    Ok(dir)
+    ))
+}
+
+fn write_if_changed(p: &Path, text: &str) -> Result<(), String> {
+    if fs::read_to_string(p).ok().as_deref() != Some(text) {
+        fs::write(p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// Write the runner crate in `dir`, depending on the crate at `crate_path`.
+fn write_runner(cfg: &Config, dir: &Path, crate_path: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+    write_if_changed(&dir.join("Cargo.toml"), &runner_manifest(cfg, crate_path))?;
+    write_if_changed(&dir.join("src").join("main.rs"), &runner_main(cfg)?)
+}
+
+/// `cargo build --release` of a runner crate; extra RUSTFLAGS appended to the environment's.
+fn cargo_build_release(dir: &Path, extra_flags: &[String]) -> Result<(), String> {
+    let mut cmd = Command::new("cargo");
+    // the runner is looked for under `dir/target`, whatever CARGO_TARGET_DIR says
+    cmd.args(["build", "--release", "--quiet", "--target-dir"]).arg(dir.join("target")).current_dir(dir).env_remove("CARGO_TARGET_DIR");
+    if !extra_flags.is_empty() {
+        let mut flags: Vec<String> = std::env::var("RUSTFLAGS").ok().filter(|s| !s.trim().is_empty()).into_iter().collect();
+        flags.extend(extra_flags.iter().cloned());
+        cmd.env("RUSTFLAGS", flags.join(" "));
+    }
+    let out = cmd.output().map_err(|e| format!("cargo: {e}"))?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = text.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+        return Err(format!("bench runner failed to build:\n{}", tail.join("\n")));
+    }
+    Ok(())
 }
 
 static WRAPPER: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -276,7 +507,7 @@ pub fn set_wrapper(argv: Vec<String>) {
     let _ = WRAPPER.set(argv);
 }
 
-/// The command the runner is run under (`--bench-wrapper`, else DJINN_BENCH_WRAPPER); `None`: directly.
+/// The command the runners are run under (`--bench-wrapper`, else DJINN_BENCH_WRAPPER); `None`: directly.
 pub fn wrapper() -> Option<Vec<String>> {
     let w = match WRAPPER.get() {
         Some(w) => w.clone(),
@@ -293,48 +524,15 @@ pub fn timeout() -> Option<f64> {
     std::env::var("DJINN_BENCH_TIMEOUT").ok().and_then(|v| v.parse().ok()).filter(|v: &f64| *v > 0.0)
 }
 
-/// Build the runner in release mode and run it: `jobs` points at a time.
-pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &mut dyn FnMut(&str)) -> Result<Measurement, String> {
-    // no batches would make a batch infinitely long (the runner calibrates to
-    // min_time / batches)
-    let batches = batches.max(1);
-    let dir = write_runner(cfg)?;
-    log("== bench: building the workload runner (release)");
-    let out = Command::new("cargo")
-        .args(["build", "--release", "--quiet"])
-        .current_dir(&dir)
-        .output()
-        .map_err(|e| format!("cargo: {e}"))?;
-    if !out.status.success() {
-        let text = String::from_utf8_lossy(&out.stderr);
-        let tail: Vec<&str> = text.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
-        return Err(format!("bench runner failed to build:\n{}", tail.join("\n")));
-    }
-    let npoints = cfg.bench_points.as_ref().map(|p| p.len()).unwrap_or(1);
-    log(&format!(
-        "== bench: running the workload for at least {min_time:.0} s ({batches} batches){}",
-        if npoints > 1 { format!(" at each of {npoints} points, {} at a time", jobs.min(npoints)) } else { String::new() }
-    ));
-    let exe = dir.join("target").join("release").join("djinn-bench-runner");
-    let (stdout, stderr) = (dir.join("runner.out"), dir.join("runner.err"));
-    let mut cmd = match wrapper() {
-        Some(w) => {
-            log(&format!("== bench: through the bench wrapper `{}`", w.join(" ")));
-            let mut c = Command::new(&w[0]);
-            c.args(&w[1..]).arg(&exe);
-            c
-        }
-        None => Command::new(&exe),
-    };
+/// Run `cmd` with its output in `dir/<tag>.out|err`, under DJINN_BENCH_TIMEOUT; the stdout text.
+fn run_logged(mut cmd: Command, dir: &Path, tag: &str) -> Result<String, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (stdout, stderr) = (dir.join(format!("{tag}.out")), dir.join(format!("{tag}.err")));
     let mut child = cmd
-        .arg(format!("{min_time}"))
-        .arg(format!("{batches}"))
-        .arg(format!("{jobs}"))
         .stdout(fs::File::create(&stdout).map_err(|e| e.to_string())?)
         .stderr(fs::File::create(&stderr).map_err(|e| e.to_string())?)
         .spawn()
         .map_err(|e| format!("runner: {e}"))?;
-    // DJINN_BENCH_TIMEOUT (seconds): the runner is killed when it runs longer
     let limit = timeout();
     let start = std::time::Instant::now();
     let status = loop {
@@ -346,45 +544,90 @@ pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &m
             let _ = child.wait();
             return Err(format!("{TIMED_OUT} ({:.0} s, DJINN_BENCH_TIMEOUT): the runner was stopped", limit.unwrap()));
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(50));
     };
     if !status.success() {
         return Err(format!("the workload runner failed: {}", fs::read_to_string(&stderr).unwrap_or_default()));
     }
-    let text = fs::read_to_string(&stdout).map_err(|e| format!("runner output: {e}"))?;
-    // the report is the runner's last line: the workload may print too
+    fs::read_to_string(&stdout).map_err(|e| format!("runner output: {e}"))
+}
+
+/// The last non-empty line of a command's output, as JSON (the workload may print too).
+fn last_json(text: &str) -> Result<serde_json::Value, String> {
     let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let json: serde_json::Value = serde_json::from_str(last.trim()).map_err(|e| format!("runner output: {e}: {text}"))?;
+    serde_json::from_str(last.trim()).map_err(|e| format!("runner output: {e}: {}", text.chars().take(2000).collect::<String>()))
+}
+
+/// One point of a runner's report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunnerPoint {
+    pub id: u64,
+    pub iters: u64,
+    pub ns: Vec<f64>,
+    pub size: Option<u64>,
+    pub hash: Option<u64>,
+}
+
+fn parse_runner(json: &serde_json::Value) -> Result<(Vec<RunnerPoint>, f64), String> {
     let mut points = Vec::new();
     for pj in json["points"].as_array().into_iter().flatten() {
         let ns: Vec<f64> = pj["ns_per_iter"].as_array().into_iter().flatten().filter_map(|v| v.as_f64()).collect();
         if ns.is_empty() {
             return Err("runner produced no timings".into());
         }
-        let mut sorted = ns.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        points.push(Point {
-            id: pj["id"].as_u64().unwrap_or(0),
-            median_ns: sorted[sorted.len() / 2],
-            min_ns: sorted[0],
-            max_ns: sorted[sorted.len() - 1],
-            iters_per_batch: pj["iters"].as_u64().unwrap_or(0),
-            size: pj["size"].as_u64(),
-            ns_per_iter: ns,
-        });
+        points.push(RunnerPoint { id: pj["id"].as_u64().unwrap_or(0), iters: pj["iters"].as_u64().unwrap_or(0), ns, size: pj["size"].as_u64(), hash: parse_hash(&pj["hash"]) });
     }
     if points.is_empty() {
         return Err("runner produced no timings".into());
     }
+    Ok((points, json["total_secs"].as_f64().unwrap_or(0.0)))
+}
+
+/// Build the runner in release mode and run it: `jobs` points at a time.
+pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &mut dyn FnMut(&str)) -> Result<Measurement, String> {
+    // no batches would make a batch infinitely long (the runner calibrates to
+    // min_time / batches)
+    let batches = batches.max(1);
+    let dir = runner_dir(cfg);
+    write_runner(cfg, &dir, &cfg.crate_dir)?;
+    log("== bench: building the workload runner (release)");
+    cargo_build_release(&dir, &[])?;
+    let npoints = cfg.bench_points.as_ref().map(|p| p.len()).unwrap_or(1);
+    log(&format!(
+        "== bench: running the workload for at least {min_time} s ({batches} batches){}",
+        if npoints > 1 { format!(" at each of {npoints} points, {} at a time", jobs.min(npoints)) } else { String::new() }
+    ));
+    let exe = dir.join("target").join("release").join("djinn-bench-runner");
+    let mut cmd = match wrapper() {
+        Some(w) => {
+            log(&format!("== bench: through the bench wrapper `{}`", w.join(" ")));
+            let mut c = Command::new(&w[0]);
+            c.args(&w[1..]).arg(&exe);
+            c
+        }
+        None => Command::new(&exe),
+    };
+    cmd.arg(format!("{min_time}")).arg(format!("{batches}")).arg(format!("{jobs}"));
+    let text = run_logged(cmd, &dir, "runner")?;
+    let (raw, total) = parse_runner(&last_json(&text)?)?;
+    let points: Vec<Point> = raw
+        .into_iter()
+        .map(|r| {
+            let mut sorted = r.ns.clone();
+            sorted.sort_by(|a, b| a.total_cmp(b));
+            Point { id: r.id, median_ns: sorted[sorted.len() / 2], min_ns: sorted[0], max_ns: sorted[sorted.len() - 1], iters_per_batch: r.iters, size: r.size, hash: r.hash, ns_per_iter: r.ns, ..Default::default() }
+        })
+        .collect();
     let single = points.len() == 1 && points[0].size.is_none();
     let m = Measurement {
         median_ns: points.iter().map(|p| p.median_ns).sum(),
         min_ns: points.iter().map(|p| p.min_ns).sum(),
         max_ns: points.iter().map(|p| p.max_ns).sum(),
         iters_per_batch: points[0].iters_per_batch,
-        total_secs: json["total_secs"].as_f64().unwrap_or(0.0),
+        total_secs: total,
         ns_per_iter: if single { points[0].ns_per_iter.clone() } else { Vec::new() },
         points: if single { Vec::new() } else { points },
+        paired: false,
     };
     log(&format!("== bench: {}", m.line()));
     if m.is_multi() {
@@ -393,4 +636,470 @@ pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &m
         }
     }
     Ok(m)
+}
+
+// ------------------------------------------------------------------ paired
+
+/// What a paired measurement runs: the wrapper contract's input (`--djinn-paired-job <file>`) and
+/// `cargo djinn paired-job`'s.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PairedJob {
+    /// `abba/1`: per point and round, yardstick, candidate, candidate, yardstick; each side's time the faster of its two
+    pub protocol: String,
+    /// the two runners: self-contained release executables taking `<min_time> <batches> <jobs> <point>`
+    pub yardstick: PathBuf,
+    pub candidate: PathBuf,
+    /// seconds per run, split into `batches` batches
+    pub min_time: f64,
+    pub batches: usize,
+    pub rounds: usize,
+    /// points measured at once, each on its own pinned physical core
+    pub jobs: usize,
+    pub points: Vec<u64>,
+}
+
+pub const PAIRED_PROTOCOL: &str = "abba/1";
+
+/// One point of a paired result: the wrapper contract's output.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PairedPoint {
+    pub id: u64,
+    /// per round (one machine type); may be empty when `types` holds the rounds
+    #[serde(default)]
+    pub yard_ns: Vec<f64>,
+    #[serde(default)]
+    pub cand_ns: Vec<f64>,
+    /// per machine type, when the backend measured on several
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub types: BTreeMap<String, TypeRounds>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub yard_size: Option<u64>,
+    #[serde(default, with = "hex_opt", skip_serializing_if = "Option::is_none")]
+    pub hash: Option<u64>,
+    #[serde(default, with = "hex_opt", skip_serializing_if = "Option::is_none")]
+    pub yard_hash: Option<u64>,
+    #[serde(default)]
+    pub iters: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PairedResult {
+    pub points: Vec<PairedPoint>,
+}
+
+/// One CPU per physical core this process may run on (SMT siblings skipped).
+pub fn physical_cores() -> Vec<usize> {
+    let allowed: Vec<usize> = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("Cpus_allowed_list:")).map(|l| parse_cpu_list(l.split(':').nth(1).unwrap_or("").trim())))
+        .unwrap_or_default();
+    let allowed = if allowed.is_empty() { (0..std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)).collect() } else { allowed };
+    let mut seen: Vec<Vec<usize>> = Vec::new();
+    let mut cores = Vec::new();
+    for &c in &allowed {
+        if seen.iter().any(|g| g.contains(&c)) {
+            continue;
+        }
+        seen.push(fs::read_to_string(format!("/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list")).map(|s| parse_cpu_list(s.trim())).unwrap_or_else(|_| vec![c]));
+        cores.push(c);
+    }
+    cores
+}
+
+pub fn parse_cpu_list(s: &str) -> Vec<usize> {
+    let mut v = Vec::new();
+    for part in s.split(',') {
+        let part = part.trim();
+        if let Some((a, b)) = part.split_once('-') {
+            if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
+                v.extend(a..=b);
+            }
+        } else if let Ok(x) = part.parse::<usize>() {
+            v.push(x);
+        }
+    }
+    v
+}
+
+fn have_taskset() -> bool {
+    Command::new("taskset").arg("-V").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Run a paired job here (`abba/1`): per point, on its own pinned core, `rounds` rounds of y c c y. Output files go
+/// to `dir`.
+pub fn run_paired_job(job: &PairedJob, dir: &Path, log: &mut dyn FnMut(&str)) -> Result<PairedResult, String> {
+    if job.protocol != PAIRED_PROTOCOL {
+        return Err(format!("unknown paired protocol `{}` (this cargo-djinn runs `{PAIRED_PROTOCOL}`)", job.protocol));
+    }
+    for exe in [&job.yardstick, &job.candidate] {
+        if !exe.is_file() {
+            return Err(format!("runner {} does not exist", exe.display()));
+        }
+    }
+    if job.points.is_empty() {
+        return Err("a paired job without points".into());
+    }
+    let cores = physical_cores();
+    let pin = have_taskset();
+    let workers = job.jobs.max(1).min(cores.len().max(1)).min(job.points.len());
+    log(&format!(
+        "== bench: {} point(s) against the yardstick, {workers} at a time{}: {} round(s) of ABBA, {} s / {} batch(es) per run",
+        job.points.len(),
+        if pin { format!(" on pinned CPUs {:?}", &cores[..workers.min(cores.len())]) } else { " (taskset not found: unpinned)".into() },
+        job.rounds.max(1),
+        job.min_time,
+        job.batches.max(1)
+    ));
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(job.points.clone()));
+    let mut handles = Vec::new();
+    for w in 0..workers {
+        let (queue, job, dir) = (queue.clone(), job.clone(), dir.to_path_buf());
+        let cpu = if pin { cores.get(w).copied() } else { None };
+        handles.push(std::thread::spawn(move || -> Result<Vec<PairedPoint>, String> {
+            let mut out = Vec::new();
+            loop {
+                let Some(id) = ({ let mut q = queue.lock().unwrap(); if q.is_empty() { None } else { Some(q.remove(0)) } }) else { return Ok(out) };
+                let one = |exe: &Path, tag: &str| -> Result<RunnerPoint, String> {
+                    let mut cmd = match cpu {
+                        Some(c) => {
+                            let mut t = Command::new("taskset");
+                            t.arg("-c").arg(c.to_string()).arg(exe);
+                            t
+                        }
+                        None => Command::new(exe),
+                    };
+                    cmd.arg(format!("{}", job.min_time)).arg(format!("{}", job.batches.max(1))).arg("1").arg(id.to_string());
+                    let text = run_logged(cmd, &dir, tag)?;
+                    let (pts, _) = parse_runner(&last_json(&text)?)?;
+                    pts.into_iter().find(|p| p.id == id).ok_or_else(|| format!("the runner did not measure point {id}"))
+                };
+                let (yt, ct) = (format!("paired-{id}-y"), format!("paired-{id}-c"));
+                let mut p = PairedPoint { id, ..Default::default() };
+                for _ in 0..job.rounds.max(1) {
+                    let y1 = one(&job.yardstick, &yt)?;
+                    let c1 = one(&job.candidate, &ct)?;
+                    let c2 = one(&job.candidate, &ct)?;
+                    let y2 = one(&job.yardstick, &yt)?;
+                    p.cand_ns.push(median(&c1.ns).min(median(&c2.ns)));
+                    p.yard_ns.push(median(&y1.ns).min(median(&y2.ns)));
+                    (p.size, p.yard_size, p.hash, p.yard_hash, p.iters) = (c1.size, y1.size, c1.hash, y1.hash, c1.iters);
+                }
+                out.push(p);
+            }
+        }));
+    }
+    let mut points = Vec::new();
+    for h in handles {
+        points.extend(h.join().map_err(|_| "a measurement thread panicked".to_string())??);
+    }
+    points.sort_by_key(|p| p.id);
+    Ok(PairedResult { points })
+}
+
+/// A paired result as a measurement: per point the candidate's rounds, the yardstick's, the ratios (over every
+/// machine type), sizes and hashes.
+pub fn paired_measurement(r: &PairedResult, total_secs: f64) -> Result<Measurement, String> {
+    let mut points = Vec::new();
+    for pp in &r.points {
+        let mut yard = pp.yard_ns.clone();
+        let mut cand = pp.cand_ns.clone();
+        if yard.len() != cand.len() {
+            return Err(format!("point {}: {} yardstick and {} candidate rounds", pp.id, yard.len(), cand.len()));
+        }
+        let mut ratios = TypeRounds { yard_ns: yard.clone(), cand_ns: cand.clone() }.ratios();
+        for (t, tr) in &pp.types {
+            if tr.yard_ns.len() != tr.cand_ns.len() {
+                return Err(format!("point {} type {t}: {} yardstick and {} candidate rounds", pp.id, tr.yard_ns.len(), tr.cand_ns.len()));
+            }
+            ratios.extend(tr.ratios());
+            if pp.yard_ns.is_empty() {
+                yard.extend(&tr.yard_ns);
+                cand.extend(&tr.cand_ns);
+            }
+        }
+        if ratios.is_empty() {
+            return Err(format!("point {} has no paired rounds", pp.id));
+        }
+        points.push(Point {
+            id: pp.id,
+            median_ns: median(&cand),
+            min_ns: cand.iter().copied().fold(f64::INFINITY, f64::min),
+            max_ns: cand.iter().copied().fold(0.0, f64::max),
+            iters_per_batch: pp.iters,
+            size: pp.size,
+            hash: pp.hash,
+            ns_per_iter: cand,
+            yard_ns: yard,
+            ratios,
+            yard_size: pp.yard_size,
+            yard_hash: pp.yard_hash,
+            types: pp.types.clone(),
+        });
+    }
+    if points.is_empty() {
+        return Err("the paired measurement has no points".into());
+    }
+    Ok(Measurement {
+        ns_per_iter: Vec::new(),
+        median_ns: points.iter().map(|p| p.median_ns).sum(),
+        min_ns: points.iter().map(|p| p.min_ns).sum(),
+        max_ns: points.iter().map(|p| p.max_ns).sum(),
+        iters_per_batch: points[0].iters_per_batch,
+        total_secs,
+        points,
+        paired: true,
+    })
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    if src.is_dir() {
+        fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        for e in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?.flatten() {
+            let name = e.file_name();
+            if name == "target" || name == ".lake" || name == ".djinnscratch" {
+                continue;
+            }
+            copy_tree(&e.path(), &dst.join(name))?;
+        }
+    } else {
+        if let Some(p) = dst.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        fs::copy(src, dst).map_err(|e| format!("{}: {e}", src.display()))?;
+    }
+    Ok(())
+}
+
+/// FNV-1a over the relative names and contents of every file under `p` (a single file alone), 16 hex digits.
+pub fn tree_hash(p: &Path) -> String {
+    fn walk(p: &Path, out: &mut Vec<PathBuf>) {
+        if p.is_dir() {
+            let mut es: Vec<PathBuf> = fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            es.sort();
+            for e in es {
+                walk(&e, out);
+            }
+        } else if p.exists() {
+            out.push(p.to_path_buf());
+        }
+    }
+    let mut files = Vec::new();
+    walk(p, &mut files);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |b: &[u8]| {
+        for &x in b {
+            h ^= x as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for f in &files {
+        feed(f.strip_prefix(p).unwrap_or(f).to_string_lossy().as_bytes());
+        feed(&[0]);
+        if let Ok(b) = fs::read(f) {
+            feed(&b);
+        }
+        feed(&[0]);
+    }
+    format!("{h:016x}")
+}
+
+/// Make `dst` a copy of `src` only when their contents differ, so that cargo's fingerprints survive a no-op sync.
+fn sync_if_changed(src: &Path, dst: &Path) -> Result<(), String> {
+    if dst.exists() && tree_hash(src) == tree_hash(dst) {
+        return Ok(());
+    }
+    if dst.is_dir() {
+        fs::remove_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    } else if dst.exists() {
+        fs::remove_file(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    }
+    if src.exists() {
+        copy_tree(src, dst)?;
+    }
+    Ok(())
+}
+
+/// The build slot: every paired runner of the crate is built from `<slot>/crate` + `<slot>/runner`, whichever
+/// solution it holds, so that the same code gives the same binary (a path dependency's location goes into its
+/// symbols and shifts the layout; the paths are remapped too).
+fn slot_dir(cfg: &Config) -> PathBuf {
+    cfg.state_dir().join("bench").join("slot")
+}
+
+/// Bring `<slot>/crate` in line with the crate, with `solution` as its solution: the jail's manifest (absolute
+/// paths, the build gate off), `src/`, `Cargo.lock`, `bench-data` (a link) and the solution; each only when changed.
+fn sync_slot(cfg: &Config, slot: &Path, solution: &Path) -> Result<(), String> {
+    let dst = slot.join("crate");
+    fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
+    let manifest = if cfg.in_jail { fs::read_to_string(cfg.crate_dir.join("Cargo.toml")).map_err(|e| e.to_string())? } else { crate::jail::jail_cargo_toml(cfg)? };
+    write_if_changed(&dst.join("Cargo.toml"), &manifest)?;
+    sync_if_changed(&cfg.crate_dir.join("src"), &dst.join("src"))?;
+    if cfg.crate_dir.join("Cargo.lock").exists() {
+        sync_if_changed(&cfg.crate_dir.join("Cargo.lock"), &dst.join("Cargo.lock"))?;
+    }
+    if let Ok(real) = cfg.crate_dir.join("bench-data").canonicalize() {
+        let link = dst.join("bench-data");
+        if fs::read_link(&link).ok().as_deref() != Some(real.as_path()) {
+            let _ = fs::remove_file(&link);
+            let _ = std::os::unix::fs::symlink(&real, &link);
+        }
+    }
+    sync_if_changed(solution, &dst.join(cfg.sol_rel()))
+}
+
+/// Build the runner of `solution` in the build slot and copy it to `dest`.
+pub fn build_slot_runner(cfg: &Config, solution: &Path, dest: &Path, log: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
+    let slot = slot_dir(cfg);
+    log(&format!("== bench: build slot {} ← {}", slot.display(), solution.display()));
+    sync_slot(cfg, &slot, solution)?;
+    let dir = slot.join("runner");
+    write_runner(cfg, &dir, &slot.join("crate"))?;
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let remap = vec![format!("--remap-path-prefix={}=/djinn-runner", canon(&dir).display()), format!("--remap-path-prefix={}=/djinn-crate", canon(&slot.join("crate")).display())];
+    cargo_build_release(&dir, &remap)?;
+    let built = dir.join("target").join("release").join("djinn-bench-runner");
+    if let Some(p) = dest.parent() {
+        fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    let tmp = dest.with_extension("tmp");
+    fs::copy(&built, &tmp).map_err(|e| format!("{}: {e}", built.display()))?;
+    fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    Ok(dest.to_path_buf())
+}
+
+/// The yardstick runner of `solution`, cached by the solution, the crate's sources, the workload and RUSTFLAGS.
+pub fn yardstick_exe(cfg: &Config, solution: &Path, log: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
+    let key = format!("{:?}|{:?}|{}|{}|{}", cfg.bench, cfg.bench_points, std::env::var("RUSTFLAGS").unwrap_or_default(), tree_hash(solution), tree_hash(&cfg.crate_dir.join("src")));
+    let exe = runner_dir(cfg).join("yardsticks").join(tree_hash_str(&key)).join("djinn-bench-runner");
+    if exe.is_file() {
+        return Ok(exe);
+    }
+    log("== bench: building the yardstick runner (release)");
+    build_slot_runner(cfg, solution, &exe, log)
+}
+
+fn tree_hash_str(s: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &x in s.as_bytes() {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// What `measure_paired` measures.
+#[derive(Clone, Debug)]
+pub struct PairedOpts {
+    pub min_time: f64,
+    pub batches: usize,
+    pub rounds: usize,
+    pub jobs: usize,
+}
+
+/// The crate's solution against the yardstick built from `yard_solution`: built in the build slot, run here
+/// (`run_paired_job`) or through the bench wrapper's paired contract.
+pub fn measure_paired(cfg: &Config, yard_solution: &Path, opts: &PairedOpts, log: &mut dyn FnMut(&str)) -> Result<Measurement, String> {
+    let start = std::time::Instant::now();
+    let dir = runner_dir(cfg);
+    let yard = yardstick_exe(cfg, yard_solution, log)?;
+    log("== bench: building the candidate runner (release)");
+    let cand = build_slot_runner(cfg, &cfg.solution_dir(), &dir.join("candidate").join("djinn-bench-runner"), log)?;
+    let points = match &cfg.bench_points {
+        Some(p) if !p.is_empty() => p.clone(),
+        _ => vec![0],
+    };
+    let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: yard, candidate: cand, min_time: opts.min_time, batches: opts.batches.max(1), rounds: opts.rounds.max(1), jobs: opts.jobs.max(1), points };
+    let result = match wrapper() {
+        Some(w) => {
+            let jf = dir.join("paired-job.json");
+            fs::write(&jf, serde_json::to_string_pretty(&job).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", jf.display()))?;
+            log(&format!("== bench: paired job through the bench wrapper `{}`", w.join(" ")));
+            let mut c = Command::new(&w[0]);
+            c.args(&w[1..]).arg("--djinn-paired-job").arg(&jf);
+            let text = run_logged(c, &dir, "paired-wrapper")?;
+            serde_json::from_value::<PairedResult>(last_json(&text)?).map_err(|e| format!("the bench wrapper's paired result: {e}"))?
+        }
+        None => run_paired_job(&job, &dir, log)?,
+    };
+    let m = paired_measurement(&result, start.elapsed().as_secs_f64())?;
+    log(&format!("== bench: {}", m.line()));
+    for l in m.table().lines() {
+        log(&format!("   {l}"));
+    }
+    Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_travel_as_hex_strings() {
+        let p = Point { id: 1, hash: Some(u64::MAX - 1), ..Default::default() };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["hash"], "fffffffffffffffe");
+        assert!(v.get("yard_ns").is_none() && v.get("types").is_none(), "{v}");
+        let back: Point = serde_json::from_value(v).unwrap();
+        assert_eq!(back.hash, Some(u64::MAX - 1));
+        // a measurement written before these fields reads back
+        let old: Measurement = serde_json::from_str(r#"{"ns_per_iter":[1.0],"median_ns":1.0,"min_ns":1.0,"max_ns":1.0,"iters_per_batch":1,"total_secs":0.1,"points":[]}"#).unwrap();
+        assert!(!old.paired);
+    }
+
+    #[test]
+    fn a_paired_result_with_machine_types() {
+        let mut types = BTreeMap::new();
+        types.insert("a".to_string(), TypeRounds { yard_ns: vec![100.0, 100.0], cand_ns: vec![90.0, 92.0] });
+        types.insert("b".to_string(), TypeRounds { yard_ns: vec![200.0], cand_ns: vec![180.0] });
+        let r = PairedResult { points: vec![PairedPoint { id: 3, types, size: Some(10), yard_size: Some(11), hash: Some(1), yard_hash: Some(2), ..Default::default() }] };
+        let m = paired_measurement(&r, 1.0).unwrap();
+        let p = &m.points[0];
+        assert!(m.paired);
+        assert_eq!(p.ratios.len(), 3);
+        assert_eq!(p.yard_ns.len(), 3);
+        assert_eq!((p.size, p.yard_size, p.hash, p.yard_hash), (Some(10), Some(11), Some(1), Some(2)));
+        let (old, new) = m.paired_sides();
+        assert_eq!(old.points[0].size, Some(11));
+        assert!(new.points[0].median_ns < old.points[0].median_ns);
+        assert_eq!(old.noise(), 0.0);
+        // unequal rounds are an error
+        let bad = PairedResult { points: vec![PairedPoint { id: 1, yard_ns: vec![1.0], cand_ns: vec![], ..Default::default() }] };
+        assert!(paired_measurement(&bad, 0.0).is_err());
+        // the wrapper's JSON, as documented
+        let j: PairedResult = serde_json::from_str(r#"{"points":[{"id":0,"yard_ns":[10,11],"cand_ns":[9,10],"hash":"00000000000000ff","yard_hash":null}]}"#).unwrap();
+        assert_eq!(j.points[0].hash, Some(255));
+        assert_eq!(paired_measurement(&j, 0.0).unwrap().points[0].ratios.len(), 2);
+    }
+
+    #[test]
+    fn cpu_lists_parse() {
+        assert_eq!(parse_cpu_list("0-2,5, 7-8"), vec![0, 1, 2, 5, 7, 8]);
+        assert!(!physical_cores().is_empty());
+    }
+
+    #[test]
+    fn the_paired_protocol_runs_two_runners() {
+        // two fake runners: the candidate reports half the yardstick's time, sizes and a hash
+        let d = std::env::temp_dir().join(format!("djinn-paired-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let mk = |name: &str, ns: f64| {
+            let p = d.join(name);
+            fs::write(&p, format!("#!/bin/sh\necho noise\necho '{{\"points\":[{{\"id\":'$4',\"iters\":10,\"ns_per_iter\":[{ns},{ns}],\"size\":'$4'0,\"hash\":\"00000000000000aa\"}}],\"total_secs\":0}}'\n")).unwrap();
+            Command::new("chmod").arg("+x").arg(&p).status().unwrap();
+            p
+        };
+        let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: mk("y.sh", 100.0), candidate: mk("c.sh", 50.0), min_time: 0.0, batches: 2, rounds: 3, jobs: 2, points: vec![1, 2] };
+        let r = run_paired_job(&job, &d, &mut |_| {}).unwrap();
+        assert_eq!(r.points.len(), 2);
+        assert_eq!(r.points[1].cand_ns, vec![50.0; 3]);
+        assert_eq!(r.points[1].yard_ns, vec![100.0; 3]);
+        assert_eq!((r.points[1].size, r.points[1].hash), (Some(20), Some(0xaa)));
+        let m = paired_measurement(&r, 0.0).unwrap();
+        assert!((m.points[0].ratio() - 0.5).abs() < 1e-12);
+        assert!(run_paired_job(&PairedJob { protocol: "other".into(), ..job.clone() }, &d, &mut |_| {}).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
 }

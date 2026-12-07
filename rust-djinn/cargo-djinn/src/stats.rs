@@ -93,6 +93,35 @@ pub fn resolve_weights(ids: &[u64], rows: &BTreeMap<u64, Row>) -> BTreeMap<u64, 
     out
 }
 
+/// Five quantiles of a sample: min, 25%, median, 75%, max.
+pub type Quantiles = [f64; 5];
+
+fn quantiles(v: &[f64]) -> Option<Quantiles> {
+    let mut s: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
+    if s.is_empty() {
+        return None;
+    }
+    s.sort_by(|a, b| a.total_cmp(b));
+    Some([s[0], quantile(&s, 0.25), s[s.len() / 2], quantile(&s, 0.75), s[s.len() - 1]])
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// One machine type of a paired point.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct TypeStat {
+    pub machine_type: String,
+    pub rounds: usize,
+    /// `1 - exp(mean ln(candidate / yardstick))` over the type's rounds, and its bounds
+    pub gain: f64,
+    pub lo: f64,
+    pub hi: f64,
+    pub yard_q: Option<Quantiles>,
+    pub cand_q: Option<Quantiles>,
+}
+
 /// One point compared.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct PointStat {
@@ -100,19 +129,39 @@ pub struct PointStat {
     pub class: String,
     /// normalised weight in the overall gain (summed: the point's share of the old summed time)
     pub weight: f64,
+    /// paired: the yardstick's median, and the candidate's estimate (the yardstick's median × the ratio)
     pub old_ns: f64,
     pub new_ns: f64,
     pub old_size: Option<u64>,
     pub new_size: Option<u64>,
+    /// output hashes (16 hex digits), when the workload reports them
+    #[serde(default, with = "crate::bench::hex_opt", skip_serializing_if = "Option::is_none")]
+    pub old_hash: Option<u64>,
+    #[serde(default, with = "crate::bench::hex_opt", skip_serializing_if = "Option::is_none")]
+    pub new_hash: Option<u64>,
     /// `1 - new / old`, and its one-sided bounds
     pub gain: f64,
     pub lo: f64,
     pub hi: f64,
-    /// the batches' interquartile spread over the median, per side
+    /// the samples' interquartile spread over the median, per side (paired: per round)
     pub old_spread: f64,
     pub new_spread: f64,
+    /// number of samples per side (unpaired: batches; paired: rounds over every type)
     pub old_batches: usize,
     pub new_batches: usize,
+    /// min, 25%, median, 75%, max of each side's samples
+    #[serde(default)]
+    pub old_q: Option<Quantiles>,
+    #[serde(default)]
+    pub new_q: Option<Quantiles>,
+    /// paired: the spread of the ratios, and the ratios' quantiles
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rounds: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio_q: Option<Quantiles>,
+    /// paired through a wrapper that reports machine types: per type
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<TypeStat>,
 }
 
 /// One class compared (weighted only).
@@ -130,6 +179,9 @@ pub struct ClassStat {
 pub struct Stats {
     /// `summed` or `weighted`
     pub method: String,
+    /// the measurement was paired (`--paired`): per-round ratios against a yardstick
+    #[serde(default)]
+    pub paired: bool,
     /// overall gain and its one-sided bounds
     pub gain: f64,
     pub lo: f64,
@@ -175,7 +227,46 @@ fn points_of(m: &Measurement) -> Vec<Point> {
     if !m.points.is_empty() {
         return m.points.clone();
     }
-    vec![Point { id: 0, ns_per_iter: m.ns_per_iter.clone(), median_ns: m.median_ns, min_ns: m.min_ns, max_ns: m.max_ns, iters_per_batch: m.iters_per_batch, size: None }]
+    vec![Point { id: 0, ns_per_iter: m.ns_per_iter.clone(), median_ns: m.median_ns, min_ns: m.min_ns, max_ns: m.max_ns, iters_per_batch: m.iters_per_batch, size: None, ..Default::default() }]
+}
+
+/// What the bootstrap resamples, per point.
+enum Samples {
+    /// two independent samples of times: the estimate is ln(median new / median old), the base the old median
+    Unpaired { old: Vec<f64>, new: Vec<f64> },
+    /// ln ratios per round, per machine type (types count equally): the estimate is the mean over types of the mean
+    /// over rounds, the base the yardstick's median
+    Paired { base: f64, cells: Vec<Vec<f64>> },
+}
+
+impl Samples {
+    /// (base time, ln ratio) from the samples, resampled with `rng` (or as they are)
+    fn eval(&self, rng: Option<&mut Rng>, buf: &mut Vec<f64>) -> (f64, f64) {
+        let draw = |v: &[f64], rng: &mut Option<&mut Rng>, buf: &mut Vec<f64>| -> Vec<f64> {
+            buf.clear();
+            match rng {
+                Some(r) if v.len() > 1 => buf.extend((0..v.len()).map(|_| v[r.below(v.len())])),
+                _ => buf.extend_from_slice(v),
+            }
+            buf.clone()
+        };
+        let mut rng = rng;
+        match self {
+            Samples::Unpaired { old, new } => {
+                let o = median(&mut draw(old, &mut rng, buf));
+                let n = median(&mut draw(new, &mut rng, buf));
+                (o, (n / o).ln())
+            }
+            Samples::Paired { base, cells } => {
+                let mut sum = 0.0;
+                for c in cells {
+                    let d = draw(c, &mut rng, buf);
+                    sum += d.iter().sum::<f64>() / d.len() as f64;
+                }
+                (*base, sum / cells.len() as f64)
+            }
+        }
+    }
 }
 
 /// Compare `new` against `old`. `weights`: the weights file's rows (weighted), or
@@ -184,9 +275,26 @@ pub fn compare(old: &Measurement, new: &Measurement, weights: Option<&BTreeMap<u
     compare_with(old, new, weights, RESAMPLES, SEED)
 }
 
+/// The statistics of a paired measurement (`bench::measure_paired`): candidate against the yardstick per round.
+pub fn compare_paired(m: &Measurement, weights: Option<&BTreeMap<u64, Row>>) -> Stats {
+    compare_paired_with(m, weights, RESAMPLES, SEED)
+}
+
+/// A per-point sample set and what the report shows of it.
+struct PointIn {
+    id: u64,
+    samples: Samples,
+    stat: PointStat,
+    /// paired with types: (name, ln ratios, yardstick ns, candidate ns)
+    types: Vec<(String, Vec<f64>, Vec<f64>, Vec<f64>)>,
+}
+
+fn blank_stat(id: u64) -> PointStat {
+    PointStat { id, class: String::new(), weight: 0.0, old_ns: 0.0, new_ns: 0.0, old_size: None, new_size: None, old_hash: None, new_hash: None, gain: 0.0, lo: 0.0, hi: 0.0, old_spread: 0.0, new_spread: 0.0, old_batches: 0, new_batches: 0, old_q: None, new_q: None, rounds: 0, ratio_q: None, types: Vec::new() }
+}
+
 pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTreeMap<u64, Row>>, resamples: usize, seed: u64) -> Stats {
     let (op, np) = (points_of(old), points_of(new));
-    let pairs: Vec<(&Point, &Point)> = op.iter().filter_map(|o| np.iter().find(|n| n.id == o.id).map(|n| (o, n))).collect();
     let batches = |p: &Point| -> Vec<f64> {
         let v: Vec<f64> = p.ns_per_iter.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
         if v.is_empty() && p.median_ns > 0.0 {
@@ -195,14 +303,51 @@ pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTree
             v
         }
     };
-    let sides: Vec<(Vec<f64>, Vec<f64>)> = pairs.iter().map(|(o, n)| (batches(o), batches(n))).collect();
-    let ids: Vec<u64> = pairs.iter().map(|(o, _)| o.id).collect();
+    let ins: Vec<PointIn> = op
+        .iter()
+        .filter_map(|o| np.iter().find(|n| n.id == o.id).map(|n| (o, n)))
+        .map(|(o, n)| {
+            let (ob, nb) = (batches(o), batches(n));
+            let mut st = blank_stat(o.id);
+            (st.old_size, st.new_size, st.old_hash, st.new_hash) = (o.size, n.size, o.hash, n.hash);
+            (st.old_spread, st.new_spread, st.old_batches, st.new_batches) = (crate::bench::spread(&ob), crate::bench::spread(&nb), ob.len(), nb.len());
+            (st.old_q, st.new_q) = (quantiles(&ob), quantiles(&nb));
+            PointIn { id: o.id, samples: Samples::Unpaired { old: ob, new: nb }, stat: st, types: Vec::new() }
+        })
+        .collect();
+    finish(ins, weights, resamples, seed, false)
+}
+
+pub fn compare_paired_with(m: &Measurement, weights: Option<&BTreeMap<u64, Row>>, resamples: usize, seed: u64) -> Stats {
+    let logs = |r: &[f64]| -> Vec<f64> { r.iter().filter(|x| x.is_finite() && **x > 0.0).map(|x| x.ln()).collect() };
+    let ins: Vec<PointIn> = m
+        .points
+        .iter()
+        .filter(|p| !p.ratios.is_empty())
+        .map(|p| {
+            let types: Vec<(String, Vec<f64>, Vec<f64>, Vec<f64>)> = p.types.iter().map(|(t, tr)| (t.clone(), logs(&tr.ratios()), tr.yard_ns.clone(), tr.cand_ns.clone())).filter(|t| !t.1.is_empty()).collect();
+            let cells: Vec<Vec<f64>> = if types.is_empty() { vec![logs(&p.ratios)] } else { types.iter().map(|t| t.1.clone()).collect() };
+            let mut st = blank_stat(p.id);
+            (st.old_size, st.new_size, st.old_hash, st.new_hash) = (p.yard_size, p.size, p.yard_hash, p.hash);
+            (st.old_spread, st.new_spread, st.old_batches, st.new_batches) = (crate::bench::spread(&p.yard_ns), crate::bench::spread(&p.ns_per_iter), p.yard_ns.len(), p.ns_per_iter.len());
+            (st.old_q, st.new_q, st.ratio_q, st.rounds) = (quantiles(&p.yard_ns), quantiles(&p.ns_per_iter), quantiles(&p.ratios), p.ratios.len());
+            PointIn { id: p.id, samples: Samples::Paired { base: p.yard_median(), cells }, stat: st, types }
+        })
+        .collect();
+    finish(ins, weights, resamples, seed, true)
+}
+
+/// The weights, the bootstrap, and the report, for either kind of samples.
+fn finish(mut ins: Vec<PointIn>, weights: Option<&BTreeMap<u64, Row>>, resamples: usize, seed: u64, paired: bool) -> Stats {
+    let ids: Vec<u64> = ins.iter().map(|p| p.id).collect();
     let weighted = weights.is_some();
+    let mut buf = Vec::new();
+    let base: Vec<(f64, f64)> = ins.iter().map(|p| p.samples.eval(None, &mut buf)).collect();
     let resolved = match weights {
         Some(rows) => resolve_weights(&ids, rows),
         None => {
-            let total: f64 = sides.iter().map(|(o, _)| median(&mut o.clone())).sum();
-            ids.iter().zip(&sides).map(|(id, (o, _))| (*id, (format!("point {id}"), if total > 0.0 { median(&mut o.clone()) / total } else { 0.0 }))).collect()
+            let total: f64 = base.iter().map(|b| b.0).sum();
+            ids.iter().zip(&base).map(|(id, b)| (*id, (format!("point {id}"), if total > 0.0 { b.0 / total } else { 0.0 }))).collect()
         }
     };
     let w: Vec<f64> = ids.iter().map(|id| resolved.get(id).map(|x| x.1).unwrap_or(0.0)).collect();
@@ -211,21 +356,21 @@ pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTree
     classes.sort();
     classes.dedup();
 
-    // the statistics from per-point medians (old, new): overall ln ratio, per class ln ratio
-    let eval = |meds: &[(f64, f64)]| -> (f64, Vec<f64>) {
+    // overall ln ratio and per class, from per-point (base, ln ratio)
+    let eval = |pts: &[(f64, f64)]| -> (f64, Vec<f64>) {
         let overall = if weighted {
-            meds.iter().zip(&w).map(|((o, n), w)| w * (n / o).ln()).sum::<f64>()
+            pts.iter().zip(&w).map(|((_, l), w)| w * l).sum::<f64>()
         } else {
-            let (so, sn): (f64, f64) = meds.iter().fold((0.0, 0.0), |a, (o, n)| (a.0 + o, a.1 + n));
+            let (so, sn): (f64, f64) = pts.iter().fold((0.0, 0.0), |a, (b, l)| (a.0 + b, a.1 + b * l.exp()));
             (sn / so).ln()
         };
         let per_class = classes
             .iter()
             .map(|c| {
                 let (mut a, mut b) = (0.0, 0.0);
-                for (i, (o, n)) in meds.iter().enumerate() {
+                for (i, (_, l)) in pts.iter().enumerate() {
                     if &class[i] == c {
-                        a += w[i] * (n / o).ln();
+                        a += w[i] * l;
                         b += w[i];
                     }
                 }
@@ -238,32 +383,31 @@ pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTree
             .collect();
         (overall, per_class)
     };
-    let base: Vec<(f64, f64)> = sides.iter().map(|(o, n)| (median(&mut o.clone()), median(&mut n.clone()))).collect();
     let (l0, c0) = eval(&base);
 
     let mut rng = Rng(seed);
-    let (mut lb, mut cb, mut pb) = (Vec::with_capacity(resamples), vec![Vec::with_capacity(resamples); classes.len()], vec![Vec::with_capacity(resamples); sides.len()]);
-    let mut buf = Vec::new();
-    let mut draw = |v: &[f64], rng: &mut Rng| -> f64 {
-        if v.len() == 1 {
-            return v[0];
-        }
-        buf.clear();
-        buf.extend((0..v.len()).map(|_| v[rng.below(v.len())]));
-        median(&mut buf)
-    };
-    let mut meds = vec![(0.0, 0.0); sides.len()];
+    let (mut lb, mut cb, mut pb) = (Vec::with_capacity(resamples), vec![Vec::with_capacity(resamples); classes.len()], vec![Vec::with_capacity(resamples); ins.len()]);
+    // per point and type, the resampled mean ln ratio
+    let mut tb: Vec<Vec<Vec<f64>>> = ins.iter().map(|p| vec![Vec::with_capacity(resamples); p.types.len()]).collect();
+    let mut cur = vec![(0.0, 0.0); ins.len()];
     for _ in 0..resamples {
-        for (k, (o, n)) in sides.iter().enumerate() {
-            meds[k] = (draw(o, &mut rng), draw(n, &mut rng));
+        for (k, p) in ins.iter().enumerate() {
+            cur[k] = p.samples.eval(Some(&mut rng), &mut buf);
         }
-        let (l, cs) = eval(&meds);
+        let (l, cs) = eval(&cur);
         lb.push(l);
         for (v, x) in cb.iter_mut().zip(cs) {
             v.push(x);
         }
-        for (v, (o, n)) in pb.iter_mut().zip(&meds) {
-            v.push((n / o).ln());
+        for (v, (_, l)) in pb.iter_mut().zip(&cur) {
+            v.push(*l);
+        }
+        for (k, p) in ins.iter().enumerate() {
+            for (j, t) in p.types.iter().enumerate() {
+                let n = t.1.len();
+                let m = if n == 1 { t.1[0] } else { (0..n).map(|_| t.1[rng.below(n)]).sum::<f64>() / n as f64 };
+                tb[k][j].push(m);
+            }
         }
     }
     // gain bounds (lo, hi) from a ln-ratio statistic's resamples
@@ -277,30 +421,23 @@ pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTree
         (1.0 - lhi.exp(), 1.0 - llo.exp())
     };
     let (lo, hi) = bounds(lb, l0);
-    let points = pairs
-        .iter()
-        .enumerate()
-        .map(|(k, (o, n))| {
-            let x0 = (base[k].1 / base[k].0).ln();
-            let (plo, phi) = bounds(pb[k].clone(), x0);
-            PointStat {
-                id: o.id,
-                class: class[k].clone(),
-                weight: w[k],
-                old_ns: base[k].0,
-                new_ns: base[k].1,
-                old_size: o.size,
-                new_size: n.size,
-                gain: 1.0 - x0.exp(),
-                lo: plo,
-                hi: phi,
-                old_spread: crate::bench::spread(&sides[k].0),
-                new_spread: crate::bench::spread(&sides[k].1),
-                old_batches: sides[k].0.len(),
-                new_batches: sides[k].1.len(),
-            }
-        })
-        .collect();
+    let mut points = Vec::new();
+    for (k, p) in ins.iter_mut().enumerate() {
+        let x0 = base[k].1;
+        let (plo, phi) = bounds(std::mem::take(&mut pb[k]), x0);
+        let mut st = p.stat.clone();
+        st.class = class[k].clone();
+        st.weight = w[k];
+        st.old_ns = base[k].0;
+        st.new_ns = base[k].0 * x0.exp();
+        (st.gain, st.lo, st.hi) = (1.0 - x0.exp(), plo, phi);
+        for (j, t) in p.types.iter().enumerate() {
+            let t0 = t.1.iter().sum::<f64>() / t.1.len() as f64;
+            let (tlo, thi) = bounds(std::mem::take(&mut tb[k][j]), t0);
+            st.types.push(TypeStat { machine_type: t.0.clone(), rounds: t.1.len(), gain: 1.0 - t0.exp(), lo: tlo, hi: thi, yard_q: quantiles(&t.2), cand_q: quantiles(&t.3) });
+        }
+        points.push(st);
+    }
     let classes_out = if weighted {
         classes
             .iter()
@@ -313,7 +450,7 @@ pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTree
     } else {
         Vec::new()
     };
-    Stats { method: if weighted { "weighted" } else { "summed" }.into(), gain: 1.0 - l0.exp(), lo, hi, confidence: CONFIDENCE, resamples, points, classes: classes_out }
+    Stats { method: if weighted { "weighted" } else { "summed" }.into(), paired, gain: 1.0 - l0.exp(), lo, hi, confidence: CONFIDENCE, resamples, points, classes: classes_out }
 }
 
 fn pct(x: f64) -> String {
@@ -389,10 +526,10 @@ mod tests {
     fn pt(id: u64, size: Option<u64>, ns: &[f64]) -> Point {
         let mut s = ns.to_vec();
         s.sort_by(|a, b| a.total_cmp(b));
-        Point { id, ns_per_iter: ns.to_vec(), median_ns: s[s.len() / 2], min_ns: s[0], max_ns: s[s.len() - 1], iters_per_batch: 1, size }
+        Point { id, ns_per_iter: ns.to_vec(), median_ns: s[s.len() / 2], min_ns: s[0], max_ns: s[s.len() - 1], iters_per_batch: 1, size, ..Default::default() }
     }
     fn m(points: Vec<Point>) -> Measurement {
-        Measurement { ns_per_iter: vec![], median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points }
+        Measurement { ns_per_iter: vec![], median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points, ..Default::default() }
     }
 
     #[test]
@@ -461,8 +598,42 @@ mod tests {
     }
 
     #[test]
+    fn paired_statistics_cancel_drift() {
+        use crate::bench::{PairedPoint, PairedResult, TypeRounds};
+        // the machine drifts 2x over the rounds; the candidate is 10% faster in every round
+        let yard = vec![100.0, 150.0, 200.0, 120.0, 180.0];
+        let cand: Vec<f64> = yard.iter().map(|y| y * 0.9).collect();
+        let r = PairedResult { points: vec![PairedPoint { id: 1, yard_ns: yard.clone(), cand_ns: cand, size: Some(5), yard_size: Some(5), hash: Some(7), yard_hash: Some(7), ..Default::default() }] };
+        let m = crate::bench::paired_measurement(&r, 0.0).unwrap();
+        let s = compare_paired(&m, None);
+        assert!(s.paired);
+        assert!((s.gain - 0.1).abs() < 1e-9 && (s.lo - 0.1).abs() < 1e-9, "{s:?}");
+        let p = &s.points[0];
+        assert_eq!((p.rounds, p.old_hash, p.new_hash), (5, Some(7), Some(7)));
+        assert_eq!(p.old_q.unwrap()[0], 100.0);
+        assert_eq!(p.old_q.unwrap()[4], 200.0);
+        assert!(weighted_verdict(&s, 0.03, CLASS_SLACK).is_ok());
+        // unpaired, the same numbers are noise
+        let u = compare(&m.side(true), &m.side(false), None);
+        assert!(u.lo < 0.03, "{u:?}");
+        // machine types: each its own interval; types count equally
+        let mut types = BTreeMap::new();
+        types.insert("fast".to_string(), TypeRounds { yard_ns: vec![10.0, 10.1, 9.9], cand_ns: vec![8.0, 8.1, 7.9] });
+        types.insert("slow".to_string(), TypeRounds { yard_ns: vec![20.0, 20.2, 19.8], cand_ns: vec![20.0, 20.2, 19.8] });
+        let r = PairedResult { points: vec![PairedPoint { id: 2, types, ..Default::default() }] };
+        let s = compare_paired(&crate::bench::paired_measurement(&r, 0.0).unwrap(), None);
+        let p = &s.points[0];
+        assert_eq!(p.types.len(), 2);
+        assert!((p.types[0].gain - 0.2).abs() < 1e-3 && p.types[1].gain.abs() < 1e-9, "{:?}", p.types);
+        assert!((p.gain - (1.0 - 0.8f64.sqrt())).abs() < 1e-3, "{}", p.gain);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["points"][0]["types"][0]["machine_type"], "fast");
+        assert!(v["points"][0]["types"][0]["yard_q"].is_array());
+    }
+
+    #[test]
     fn a_plain_workload_is_point_zero() {
-        let single = |ns: &[f64]| Measurement { ns_per_iter: ns.to_vec(), median_ns: ns[ns.len() / 2], min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points: vec![] };
+        let single = |ns: &[f64]| Measurement { ns_per_iter: ns.to_vec(), median_ns: ns[ns.len() / 2], min_ns: 0.0, max_ns: 0.0, iters_per_batch: 1, total_secs: 0.0, points: vec![], ..Default::default() };
         let s = compare(&single(&[100.0; 5]), &single(&[50.0; 5]), None);
         assert_eq!(s.points.len(), 1);
         assert_eq!(s.points[0].id, 0);

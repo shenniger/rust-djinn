@@ -82,7 +82,7 @@ fn set_readonly_tree(p: &Path, ro: bool) {
 }
 
 /// Cargo.toml for the jail: path dependencies and tool paths made absolute.
-fn jail_cargo_toml(cfg: &Config) -> Result<String, String> {
+pub(crate) fn jail_cargo_toml(cfg: &Config) -> Result<String, String> {
     let text = fs::read_to_string(cfg.crate_dir.join("Cargo.toml")).map_err(|e| e.to_string())?;
     let mut doc: toml::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
     fn absolutize(v: &mut toml::Value, base: &Path) {

@@ -59,8 +59,16 @@ fn usage() -> ExitCode {
   guide
   bench [--min-time S] [--batches K] [--jobs J] time the workload named by [package.metadata.djinn] bench
                                                (with bench_points: every point, J at a time; default 4)
+  bench --json                                 the measurement as JSON (every batch, sizes, output hashes)
+  bench --paired [--against checkpoint|DIR] [--rounds N] [--json]
+                                               the solution against a yardstick runner (the optimize checkpoint's
+                                               solution, or DIR: a solution directory or a crate/jail holding one),
+                                               interleaved on pinned CPUs (N rounds of ABBA, default 3), with the
+                                               paired statistics
+  paired-job JOB.json                          run a paired job here, print its result (what a bench wrapper runs remotely)
   bench --bench-wrapper \"CMD ARGS\"             the bench backend: run the runner as CMD ARGS <runner> <min_time> <batches>
-                                               <jobs> (also DJINN_BENCH_WRAPPER; optimize too); its last stdout line is the report
+                                               <jobs> (also DJINN_BENCH_WRAPPER; optimize too); its last stdout line is the report;
+                                               paired: CMD ARGS --djinn-paired-job JOB.json (docs/OPTIMIZE.md)
   bench --heldout                              the same over the held-out set (bench_heldout = \"bench::workload_heldout\"),
                                                which optimize never measures; refused from a jail
   optimize (--cycles N | --limit USD) [--min-time S] [--batches K] [--jobs J] [--threshold PCT]
@@ -86,12 +94,96 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+/// `cargo djinn bench --json`'s schema name.
+const BENCH_SCHEMA: &str = "cargo-djinn.bench/1";
+
+/// `cargo djinn bench [--paired [--against checkpoint|DIR] [--rounds N]] [--json]`.
+fn bench_command(cfg: &cargo_djinn::config::Config, min_time: f64, batches: usize, jobs: usize, paired: Option<(Option<&str>, usize)>, weights: Option<&std::path::Path>, json: bool) -> Result<(), String> {
+    let mut say = |s: &str| eprintln!("{s}");
+    let Some((against, rounds)) = paired else {
+        let m = bench::measure(cfg, min_time, batches, jobs, &mut say)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "schema": BENCH_SCHEMA, "ok": true, "paired": false, "line": m.line(), "measurement": m })).unwrap_or_default());
+        } else {
+            println!("{}", m.line());
+            if m.is_multi() {
+                print!("{}", m.table());
+            }
+        }
+        return Ok(());
+    };
+    // the yardstick: the optimize checkpoint's solution, a solution directory, or a crate / jail holding one
+    let yard = match against.unwrap_or("checkpoint") {
+        "checkpoint" => {
+            let p = optimize::checkpoint_dir(cfg).join("solution");
+            if !p.is_dir() {
+                return Err("no optimize checkpoint to measure against: give --against DIR (a solution directory, or a crate or jail holding one)".into());
+            }
+            p
+        }
+        d => {
+            let d = PathBuf::from(d);
+            let inner = d.join(cfg.sol_rel());
+            if inner.is_dir() {
+                inner
+            } else if d.is_dir() {
+                d
+            } else {
+                return Err(format!("--against {}: not a directory", d.display()));
+            }
+        }
+    };
+    let m = bench::measure_paired(cfg, &yard, &bench::PairedOpts { min_time, batches, rounds, jobs }, &mut say)?;
+    let st = cargo_djinn::stats::compare_paired(&m, optimize::load_weights_from(cfg, weights)?.as_ref());
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "schema": BENCH_SCHEMA, "ok": true, "paired": true, "against": yard, "line": m.line(), "measurement": m, "stats": st })).unwrap_or_default());
+    } else {
+        println!("{}", m.line());
+        print!("{}", m.table());
+        println!("{}", st.line());
+        print!("{}", st.table());
+    }
+    Ok(())
+}
+
+/// `cargo djinn paired-job JOB.json`: the paired protocol here, the result as one JSON line.
+fn paired_job(file: Option<PathBuf>) -> ExitCode {
+    let Some(file) = file else {
+        eprintln!("usage: cargo djinn paired-job JOB.json");
+        return ExitCode::from(2);
+    };
+    let job: bench::PairedJob = match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("{}: {e}", file.display());
+            return ExitCode::from(2);
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("djinn-paired-job-{}", std::process::id()));
+    let r = bench::run_paired_job(&job, &dir, &mut |s| eprintln!("{s}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    match r {
+        Ok(r) => {
+            println!("{}", serde_json::to_string(&r).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|s| s == "djinn").unwrap_or(false) {
         args.remove(0);
     }
     let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cargo-djinn"));
+    // `paired-job JOB.json`: run a paired job here and print its result (what a remote bench wrapper runs); no crate
+    if args.first().map(|s| s == "paired-job").unwrap_or(false) {
+        return paired_job(args.get(1).map(PathBuf::from));
+    }
     let mut manifest = PathBuf::from("Cargo.toml");
     let mut cmd: Option<String> = None;
     let mut jail: Option<PathBuf> = None;
@@ -108,6 +200,9 @@ fn main() -> ExitCode {
     let mut weights: Option<PathBuf> = None;
     let mut class_slack = cargo_djinn::stats::CLASS_SLACK;
     let mut prompt_extra: Option<PathBuf> = None;
+    let mut paired = false;
+    let mut against: Option<String> = None;
+    let mut rounds = 3usize;
     let mut job_id: Option<String> = None;
     let mut sb = smoke::Bounds::default();
     let mut cycles: Option<usize> = None;
@@ -220,6 +315,12 @@ fn main() -> ExitCode {
                 }
             }
             "--json" => json = true,
+            "--paired" => paired = true,
+            "--against" => {
+                against = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c });
+                paired = true;
+            }
+            "--rounds" => rounds = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(3).max(1), Err(c) => return c },
             "--round" => round = true,
             "--defer" => defer = true,
             "--judge" => {
@@ -412,16 +513,15 @@ fn main() -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(e) => Err(e),
         },
-        Some("bench") => {
-            let mut say = |s: &str| eprintln!("{s}");
-            bench::measure(&cfg, min_time, batches, jobs, &mut say).map(|m| {
-                println!("{}", m.line());
-                if m.is_multi() {
-                    print!("{}", m.table());
-                }
-                true
-            })
-        }
+        Some("bench") => match bench_command(&cfg, min_time, batches, jobs, paired.then_some((against.as_deref(), rounds)), weights.as_deref(), json) {
+            Ok(()) => Ok(true),
+            Err(e) if json => {
+                eprintln!("{e}");
+                println!("{}", serde_json::json!({ "schema": BENCH_SCHEMA, "ok": false, "error": e }));
+                return ExitCode::from(1);
+            }
+            Err(e) => Err(e),
+        },
         Some("optimize") if sub.as_deref() == Some("pending") => return ExitCode::from(held::pending(&cfg, json)),
         Some("optimize") if sub.as_deref() == Some("accept") => return ExitCode::from(held::accept(&cfg, json)),
         Some("optimize") if sub.as_deref() == Some("reject") => return ExitCode::from(held::reject(&cfg, json)),
