@@ -658,7 +658,7 @@ pub fn obligations_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
         s.push_str("    against the type `Statements.lean` gives `X`, in the kernel, and builds\n");
         s.push_str("    `Proofs` and `Statements` only. This file shows the pinned statements. -/\n");
     }
-    s.push_str(&format!("import {0}.Spec\n{1}import {0}.Proofs\n\nopen Aeneas Std\nopen {0}.Spec\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
+    s.push_str(&format!("import {0}.Spec\n{1}import {0}.Proofs\n\nopen Aeneas Std\nopen {0}.Spec\n-- as in Spec: `decide P` on a relation takes the classical instance\nopen scoped Classical\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
     s.push_str(&obligation_decls(cx, decls, false));
     s.push_str(&format!("end {}.Obligations\n", cx.ns));
     s
@@ -708,7 +708,7 @@ pub fn statements_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
         s.push_str("    The obligations of `Obligations.lean`, elaborated without `Proofs`: the\n");
         s.push_str("    axiom audit requires each theorem there to state exactly this. -/\n");
     }
-    s.push_str(&format!("import {0}.Spec\n{1}import {0}.Vocab\n\nopen Aeneas Std\nopen {0}.Spec\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
+    s.push_str(&format!("import {0}.Spec\n{1}import {0}.Vocab\n\nopen Aeneas Std\nopen {0}.Spec\n-- as in Spec: `decide P` on a relation takes the classical instance\nopen scoped Classical\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
     s.push_str(&obligation_decls(cx, decls, true));
     s.push_str(&format!("end {}.Obligations\n", cx.ns));
     s
@@ -724,7 +724,7 @@ pub fn proofs_skeleton(cx: &EmitCx, decls: &[Lowered]) -> String {
     s.push_str("/-  Proofs.lean — the implementer's file. Written once by `cargo djinn\n");
     s.push_str("    translate`, never overwritten. Replace every `sorry`; add any helper\n");
     s.push_str("    lemmas you need (loop invariants, bridging lemmas) in this file. -/\n");
-    s.push_str(&format!("import Aeneas\nimport {0}.Spec\nimport {0}.Vocab\n{1}\nopen Aeneas Std Result\nopen {0}.Spec\nopen Djinn.Vocab\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Proofs\n\n", cx.ns, code_import(cx)));
+    s.push_str(&format!("import Aeneas\nimport {0}.Spec\nimport {0}.Vocab\n{1}\nopen Aeneas Std Result\nopen {0}.Spec\nopen Djinn.Vocab\n-- as in Spec: `decide P` on a relation takes the classical instance\nopen scoped Classical\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Proofs\n\n", cx.ns, code_import(cx)));
     for d in decls {
         s.push_str(&format!("/-! ## {} -/\n\n", d.name));
         for o in obligations(cx, d) {
