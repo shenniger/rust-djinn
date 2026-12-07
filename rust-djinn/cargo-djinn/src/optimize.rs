@@ -34,6 +34,13 @@
 //! work on (an API error) does not count. The crate as it is — it must
 //! verify — is the starting point, re-measured; `implement -B` and `clean`
 //! archive the history with the implementation it belongs to.
+//!
+//! An outside scheduler drives it one round at a time (docs/OPTIMIZE.md):
+//! `--round` runs one round and exits with its outcome; `--defer` holds a
+//! measured round instead of judging it (the judge's verdict is advice), for
+//! `optimize accept` / `reject` (`held`); `--json` reports the round, with the
+//! statistics of `stats` (per-point intervals, the summed or weighted gain).
+//! `--judge weighted` accepts on those statistics instead of `judge`.
 
 use crate::agent::{self, Agent, Opts};
 use crate::bench::{self, fmt_ns, Measurement};
@@ -60,6 +67,54 @@ pub struct OptOpts {
     pub agent: Opts,
     /// the post-mortem writer and the ideator
     pub side: Side,
+    /// `--round`: run exactly one round, then exit (its outcome is the exit status, `held::EXIT_*`)
+    pub round: bool,
+    /// `--defer`: a measured round is HELD instead of accepted or rejected; the judge's verdict is advice
+    pub defer: bool,
+    /// `--json`: the round's report as one JSON object on standard output (`held::Report`)
+    pub json: bool,
+    /// `--judge`: the acceptance rule
+    pub judge: Judge,
+    /// `--weights FILE`: the points' classes and weights (default: `<crate>/bench-weights.tsv` if present)
+    pub weights: Option<PathBuf>,
+    /// `--class-slack PCT`: `--judge weighted`'s per-class guard
+    pub class_slack: f64,
+    /// `--prompt-extra FILE`: re-read at the start of every round and appended to its prompt
+    pub prompt_extra: Option<PathBuf>,
+}
+
+/// The acceptance rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Judge {
+    /// `judge`: the frontier rule for sized points, the summed time for independent points, the time for one
+    #[default]
+    Default,
+    /// `stats::weighted_verdict`: the bootstrap interval of the summed (or, with weights, weighted) gain must clear
+    /// the bar, no class (point) slower with confidence beyond the class slack
+    Weighted,
+}
+
+impl Judge {
+    pub fn parse(s: &str) -> Option<Judge> {
+        match s {
+            "default" => Some(Judge::Default),
+            "weighted" => Some(Judge::Weighted),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Judge::Default => "default",
+            Judge::Weighted => "weighted",
+        }
+    }
+}
+
+impl OptOpts {
+    /// One round's worth of defaults around `agent`.
+    pub fn new(agent: Opts) -> OptOpts {
+        OptOpts { cycles: None, min_time: 5.0, batches: 5, jobs: 4, threshold: 0.03, agent, side: Side::default(), round: false, defer: false, json: false, judge: Judge::Default, weights: None, class_slack: crate::stats::CLASS_SLACK, prompt_extra: None }
+    }
 }
 
 /// The one-shot calls around the rounds: the post-mortem after every round,
@@ -108,7 +163,7 @@ impl Side {
         if self.postmortem_off {
             None
         } else {
-            self.postmortem.or(if a == Agent::Omp { None } else { Some(a) })
+            self.postmortem.or(if matches!(a, Agent::Omp | Agent::Custom) { None } else { Some(a) })
         }
     }
 }
@@ -181,7 +236,7 @@ impl OptimizeLog {
     pub fn load(cfg: &Config) -> Option<OptimizeLog> {
         serde_json::from_str(&fs::read_to_string(Self::path(cfg)).ok()?).ok()
     }
-    fn save(&self, cfg: &Config) {
+    pub(crate) fn save(&self, cfg: &Config) {
         let _ = fs::create_dir_all(cfg.state_dir());
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = fs::write(Self::path(cfg), s);
@@ -380,7 +435,7 @@ pub fn judge(current: &Measurement, new: &Measurement, threshold: f64, size_requ
     }
 }
 
-fn point_list(m: &Measurement) -> Vec<(u64, Option<u64>, f64)> {
+pub(crate) fn point_list(m: &Measurement) -> Vec<(u64, Option<u64>, f64)> {
     m.points.iter().map(|p| (p.id, p.size, p.median_ns)).collect()
 }
 
@@ -437,7 +492,7 @@ mod frontier_tests {
 
 // ----------------------------------------------------------- checkpoints
 
-fn checkpoint_dir(cfg: &Config) -> PathBuf {
+pub(crate) fn checkpoint_dir(cfg: &Config) -> PathBuf {
     cfg.state_dir().join("optimize").join("checkpoint")
 }
 
@@ -457,7 +512,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 /// Save the (verified) solution and proofs as the last known-good state.
-fn checkpoint(cfg: &Config) -> Result<(), String> {
+pub(crate) fn checkpoint(cfg: &Config) -> Result<(), String> {
     let d = checkpoint_dir(cfg);
     let _ = fs::remove_dir_all(&d);
     copy_tree(&cfg.solution_dir(), &d.join("solution"))?;
@@ -507,7 +562,7 @@ fn rebank(log: &mut OptimizeLog, idea_id: Option<usize>) {
     }
 }
 
-fn revert(cfg: &Config, why: &str) -> Result<(), String> {
+pub(crate) fn revert(cfg: &Config, why: &str) -> Result<(), String> {
     eprintln!("== reverting to the last known-good checkpoint ({why})");
     let d = checkpoint_dir(cfg);
     if !d.join("solution").exists() {
@@ -584,7 +639,7 @@ fn history_sections(log: &OptimizeLog) -> String {
     p
 }
 
-fn prompt(cfg: &Config, opts: &OptOpts, current: &Measurement, log: &OptimizeLog, ctx: &RoundCtx, extra: Option<&str>) -> String {
+fn prompt(cfg: &Config, opts: &OptOpts, current: &Measurement, log: &OptimizeLog, ctx: &RoundCtx, extra: Option<&str>, notes: Option<&str>) -> String {
     let (_, w) = bench::workload_path(cfg).unwrap_or_default();
     let source = bench::workload_source(cfg).unwrap_or_else(|| "(source not found)".into());
     let required = opts.threshold.max(current.noise());
@@ -678,6 +733,11 @@ saying why in your final message.\n\n{}\n",
         p.push_str(e);
         p.push('\n');
     }
+    if let Some(n) = notes.filter(|n| !n.trim().is_empty()) {
+        p.push_str("\n## Notes for this round\n\n");
+        p.push_str(n.trim_end());
+        p.push('\n');
+    }
     p
 }
 
@@ -691,11 +751,13 @@ fn size_threshold(opts: &OptOpts) -> f64 {
 /// `DJINN_KEEP_JAIL_BUILDS` newest (default 2) and a running job's. Sources, proofs, logs and
 /// analyses stay.
 fn prune_jail_builds(cfg: &Config) {
-    let protected: std::collections::HashSet<String> = status::load_jobs(cfg)
+    let mut protected: std::collections::HashSet<String> = status::load_jobs(cfg)
         .iter()
         .filter(|j| matches!(status::job_state(j), status::JobState::Running))
         .filter_map(|j| j.jail.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
+    // a held round's jail: `optimize accept` takes its files
+    protected.extend(crate::held::pending_jail_name(cfg));
     let (k, bytes) = crate::jail::prune_build_outputs(cfg, &protected, crate::jail::keep_jail_builds());
     if k > 0 {
         eprintln!("== pruned the build output of {k} finished jail(s): {:.1} GB freed", bytes as f64 / 1e9);
@@ -744,16 +806,65 @@ fn run_ideator(cfg: &Config, opts: &OptOpts, ia: Agent, log: &OptimizeLog, diges
 
 // -------------------------------------------------------------------- loop
 
-/// Exit status: 0 some attempt (in this run or an earlier one of the same
-/// history) was accepted, 1 none was, `EXIT_API_ERROR` the agent stopped on
-/// an API error (a usage limit, say).
+/// The points' classes and weights for the statistics: `--weights FILE`, else `<crate>/bench-weights.tsv` if it
+/// exists, else none (the summed gain).
+fn load_weights(cfg: &Config, opts: &OptOpts) -> Result<Option<std::collections::BTreeMap<u64, crate::stats::Row>>, String> {
+    let path = match &opts.weights {
+        Some(p) => p.clone(),
+        None => {
+            let p = cfg.crate_dir.join(crate::stats::WEIGHTS_FILE);
+            if !p.is_file() {
+                return Ok(None);
+            }
+            p
+        }
+    };
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::stats::parse_weights(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `--prompt-extra FILE`, read now (a scheduler may rewrite it between rounds); missing or empty: nothing.
+fn read_prompt_extra(opts: &OptOpts) -> Option<String> {
+    opts.prompt_extra.as_ref().and_then(|p| fs::read_to_string(p).ok()).filter(|t| !t.trim().is_empty())
+}
+
+/// A refusal before any round ran, as the exit status (and the JSON report with `--json`).
+fn refuse(opts: &OptOpts, code: u8, msg: String) -> Result<u8, String> {
+    Ok(crate::held::finish(crate::held::Report::new("round", code, msg, None), opts.json))
+}
+
+/// Exit status without `--round`: 0 some attempt (in this run or an earlier one of the same history) was accepted,
+/// 1 none was, `EXIT_API_ERROR` the agent stopped on an API error (a usage limit, say), `held::EXIT_HELD` the run
+/// ended on a held round (`--defer`), `held::EXIT_PENDING` a held round refused the start.
+/// With `--round`: the round's outcome, `held::EXIT_*` (accepted 0, rejected 10, held 11, interrupted 14, API
+/// error 5, refused 12).
 pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
+    use crate::held::{self, RoundRecord};
+    if let Some(msg) = held::pending_refusal(cfg, "optimize") {
+        return refuse(&opts, held::EXIT_PENDING, msg);
+    }
     crate::agent::ensure_no_running_job(cfg)?;
     bench::workload_path(cfg)?;
-    if opts.cycles.is_none() && opts.agent.limit_usd.is_none() {
-        return Err("give --cycles N and/or --limit USD".into());
+    if !opts.round && opts.cycles.is_none() && opts.agent.limit_usd.is_none() {
+        return Err("give --round, --cycles N and/or --limit USD".into());
     }
-    let prev = OptimizeLog::load(cfg).map(OptimizeLog::resumed);
+    if opts.agent.agent == Agent::Custom && opts.agent.agent_cmd.is_empty() {
+        return Err("--agent custom needs --agent-cmd \"CMD ARGS\"".into());
+    }
+    if let Some(p) = &opts.prompt_extra {
+        if !p.is_file() {
+            return Err(format!("--prompt-extra: {} does not exist", p.display()));
+        }
+    }
+    let weights = load_weights(cfg, &opts)?;
+    let mut prev = OptimizeLog::load(cfg).map(OptimizeLog::resumed);
+    // no round is held (refused above otherwise): a round the history still calls held lost its record (a run
+    // that ended between the two writes); it can never be accepted
+    if let Some(p) = prev.as_mut() {
+        for a in p.attempts.iter_mut().filter(|a| a.verdict.starts_with("held (")) {
+            a.verdict = format!("held round lost (no pending record): {}", a.verdict);
+        }
+    }
     if let Some(p) = &prev {
         eprintln!(
             "== optimize: resuming the history in {} — {} cycle(s) so far, {} accepted, {} → {}, spent ~${:.2}",
@@ -764,7 +875,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             fmt_ns(p.current_ns),
             p.spent_usd
         );
-        if let Some(n) = opts.cycles {
+        if let Some(n) = opts.cycles.filter(|_| !opts.round) {
             if p.cycles_done() >= n {
                 eprintln!("== all {n} cycle(s) already ran (`--cycles` counts every run of this history): give a larger --cycles to continue");
                 return Ok(if p.accepted > 0 { 0 } else { 1 });
@@ -772,7 +883,11 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         }
         if let Some(limit) = opts.agent.limit_usd {
             if p.spent_usd >= limit {
-                eprintln!("== spending limit already reached (${:.2} of ${limit:.2}, over every run of this history)", p.spent_usd);
+                let msg = format!("== spending limit already reached (${:.2} of ${limit:.2}, over every run of this history)", p.spent_usd);
+                if opts.round {
+                    return Err(msg);
+                }
+                eprintln!("{msg}");
                 return Ok(if p.accepted > 0 { 0 } else { 1 });
             }
         }
@@ -833,12 +948,17 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     }
 
     let mut api_stop = false;
+    // the last round's outcome (`held::EXIT_*`) and record, for `--round`, `--defer` and `--json`
+    let mut last: Option<(u8, RoundRecord)> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             log.interrupted = true;
             break;
         }
-        if let Some(n) = opts.cycles {
+        if opts.round && last.is_some() {
+            break;
+        }
+        if let Some(n) = opts.cycles.filter(|_| !opts.round) {
             if log.cycles_done() >= n {
                 break;
             }
@@ -850,7 +970,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             }
         }
         let cycle = log.next_cycle();
-        eprintln!("\n== cycle {cycle}{}: current {}", opts.cycles.map(|n| format!(" ({} of {n})", log.cycles_done() + 1)).unwrap_or_default(), fmt_ns(current.median_ns));
+        eprintln!("\n== cycle {cycle}{}: current {}", opts.cycles.filter(|_| !opts.round).map(|n| format!(" ({} of {n})", log.cycles_done() + 1)).unwrap_or_default(), fmt_ns(current.median_ns));
         let mut agent_opts = Opts {
             agent: opts.agent.agent,
             model: opts.agent.model.clone(),
@@ -862,6 +982,8 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             extra_args: opts.agent.extra_args.clone(),
             limit_usd: opts.agent.limit_usd.map(|l| (l - log.spent_usd).max(0.5)),
             from_scratch: false,
+            agent_cmd: opts.agent.agent_cmd.clone(),
+            agent_env: opts.agent.agent_env.clone(),
         };
         if agent_opts.limit_usd.is_some() {
             agent_opts.max_budget_usd = agent_opts.limit_usd.map(|l| format!("{l:.2}"));
@@ -893,7 +1015,8 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         });
         let tools_table = toolbox::table(&tools_dir);
         let ctx = RoundCtx { tools_table: &tools_table, idea: idea_id.and_then(|id| log.ideas.iter().find(|i| i.id == id)), has_previous_analysis: previous_analysis.is_some() };
-        let text = prompt(cfg, &opts, &current, &log, &ctx, opts.agent.extra_prompt.as_deref());
+        let notes = read_prompt_extra(&opts);
+        let text = prompt(cfg, &opts, &current, &log, &ctx, opts.agent.extra_prompt.as_deref(), notes.as_deref());
         let extras = crate::jail::JailExtras { tools_dir: Some(tools_dir.clone()), previous_analysis: previous_analysis.clone() };
         let run = agent::run_foreground(cfg, &agent_opts, &text, bin, &stop, &format!("opt{cycle}"), &extras)?;
         let cost = run.usage.cost_usd.or(run.usage.est_cost_usd);
@@ -917,13 +1040,24 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             analysis: analysis.clone(),
             idea_id,
         };
+        let mut rec = RoundRecord {
+            cycle,
+            job: run.job.id.clone(),
+            jail: jail.clone(),
+            agent: agent_opts.agent.name().into(),
+            model: agent_opts.model.clone(),
+            cost: crate::held::Cost { usd: cost, estimate: run.usage.cost_usd.is_none(), tokens_in: run.usage.input_tokens, tokens_out: run.usage.output_tokens, elapsed_secs: attempt.elapsed_secs },
+            ..Default::default()
+        };
         if run.interrupted {
             attempt.verdict = "interrupted".into();
+            rec.verdict = attempt.verdict.clone();
             rebank(&mut log, idea_id);
             log.attempts.push(attempt);
             log.interrupted = true;
             log.save(cfg);
             revert(cfg, "interrupted")?;
+            last = Some((held::EXIT_INTERRUPTED, rec));
             break;
         }
         // an API error (a usage limit, say): every further cycle would end the
@@ -931,11 +1065,13 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         if let Some(e) = &run.usage.api_error {
             eprintln!("cycle {cycle}: the agent stopped on an API error: {e}");
             attempt.verdict = API_ERROR_VERDICT.into();
+            rec.verdict = format!("{API_ERROR_VERDICT}: {e}");
             rebank(&mut log, idea_id);
             log.attempts.push(attempt);
             log.save(cfg);
             revert(cfg, "the agent stopped on an API error")?;
             api_stop = true;
+            last = Some((held::EXIT_API_ERROR, rec));
             break;
         }
         // the round's changes against HEAD, while the checkpoint is still HEAD
@@ -946,6 +1082,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         let mut round_report: Option<String> = None;
         // a revert or checkpoint that fails ends the run, after the round is on record
         let restore: Result<(), String>;
+        let mut code = held::EXIT_REJECTED;
         let accepted = 'judge: {
             // (1) it must verify, with the agent's files synced from its jail
             let r = verify::verify(cfg, Some(&jail), &mut Log::new(false));
@@ -955,9 +1092,12 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 restore = revert(cfg, "verification failed");
                 break 'judge false;
             }
+            // what is measured: the jail's files, as the verify left them
+            let candidate_fp = crate::held::jail_fingerprint(cfg, &jail);
             // (2) it must be better beyond noise and threshold: faster, for a
             // multi-point workload a better trade-off curve, for independent
-            // points faster somewhere and slower nowhere
+            // points faster somewhere and slower nowhere (`--judge weighted`:
+            // the bootstrap interval of the gain clears the bar)
             let mut m = match bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say) {
                 Err(e) if e.starts_with(bench::TIMED_OUT) => {
                     attempt.verdict = format!("slower: {e}");
@@ -967,8 +1107,24 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 }
                 r => r?,
             };
-            let mut verdict = judge(&current, &m, opts.threshold, size_threshold(&opts), true);
-            if verdict.is_err() && judge(&current, &m, opts.threshold, size_threshold(&opts), false).is_ok() {
+            // (verdict, borderline: more batches could change it, statistics)
+            let decide = |m: &Measurement| -> (Result<f64, String>, bool, crate::stats::Stats) {
+                let st = crate::stats::compare(&current, m, weights.as_ref());
+                match opts.judge {
+                    Judge::Default => {
+                        let v = judge(&current, m, opts.threshold, size_threshold(&opts), true);
+                        let borderline = v.is_err() && judge(&current, m, opts.threshold, size_threshold(&opts), false).is_ok();
+                        (v, borderline, st)
+                    }
+                    Judge::Weighted => {
+                        let v = crate::stats::weighted_verdict(&st, opts.threshold, opts.class_slack);
+                        let borderline = v.is_err() && st.straddles(opts.threshold);
+                        (v, borderline, st)
+                    }
+                }
+            };
+            let (mut verdict, borderline, mut st) = decide(&m);
+            if borderline {
                 // better than the threshold, not than the noise: measure again,
                 // longer, instead of rejecting a gain that load blurred
                 eprintln!("cycle {cycle}: borderline ({}) — re-measuring with twice the batches", verdict.as_ref().unwrap_err());
@@ -977,13 +1133,48 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                     Err(e) if e.starts_with(bench::TIMED_OUT) => eprintln!("cycle {cycle}: the re-measurement {e}; keeping the first"),
                     r => {
                         m = r?;
-                        verdict = judge(&current, &m, opts.threshold, size_threshold(&opts), true);
+                        (verdict, _, st) = decide(&m);
                     }
                 }
             }
+            eprintln!("cycle {cycle}: {}", st.line());
             attempt.ns = Some(m.median_ns);
             attempt.points = point_list(&m);
-            round_report = Some(format!("before: {}\nafter:  {}\n{}", current.line(), m.line(), if m.is_multi() { format!("before:\n{}after:\n{}", current.table(), m.table()) } else { String::new() }));
+            round_report = Some(format!(
+                "before: {}\nafter:  {}\n{}{}",
+                current.line(),
+                m.line(),
+                if m.is_multi() { format!("before:\n{}after:\n{}", current.table(), m.table()) } else { String::new() },
+                format!("statistics: {}\n{}", st.line(), st.table())
+            ));
+            rec.advice = Some(crate::held::Advice {
+                accept: verdict.is_ok(),
+                verdict: match &verdict {
+                    Ok(g) => format!("accepted ({:.1}% better)", g * 100.0),
+                    Err(why) => why.clone(),
+                },
+                gain: match &verdict {
+                    Ok(g) => Some(*g),
+                    Err(_) => Some(st.gain),
+                },
+                judge: opts.judge.name().into(),
+                threshold: opts.threshold,
+            });
+            rec.stats = Some(st);
+            rec.baseline = Some(current.clone());
+            rec.candidate = Some(m.clone());
+            if opts.defer {
+                // HELD: back to HEAD, the jail and the measurement kept for `optimize accept`
+                let advice = rec.advice.as_ref().unwrap();
+                attempt.verdict = format!("held (advice: {})", if advice.accept { advice.verdict.clone() } else { format!("reject: {}", advice.verdict) });
+                eprintln!("cycle {cycle}: HELD — {}", attempt.verdict);
+                restore = revert(cfg, "the round is held for `optimize accept` / `reject`");
+                rec.held = true;
+                rec.held_at = Some(now());
+                code = held::EXIT_HELD;
+                rec.fingerprints = Some(crate::held::Fingerprints::take(cfg, candidate_fp));
+                break 'judge false;
+            }
             match verdict {
                 Ok(improvement) => {
                     attempt.verdict = format!("accepted ({:.1}% better)", improvement * 100.0);
@@ -993,16 +1184,20 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                     log.current_points = point_list(&current);
                     log.accepted += 1;
                     restore = checkpoint(cfg);
+                    code = held::EXIT_ACCEPTED;
+                    rec.fingerprints = Some(crate::held::Fingerprints::take(cfg, candidate_fp));
                     true
                 }
                 Err(why) => {
                     attempt.verdict = why;
                     eprintln!("cycle {cycle}: {} — reverting", attempt.verdict);
                     restore = revert(cfg, "not better");
+                    rec.fingerprints = Some(crate::held::Fingerprints::take(cfg, candidate_fp));
                     false
                 }
             }
         };
+        rec.verdict = attempt.verdict.clone();
         if let Err(e) = restore {
             // the round is on record (its verdict, its cost, its idea as tried) before the error
             // ends the run: a restart resumes this history and the spending it counts
@@ -1048,6 +1243,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 }
             };
             log.spent_usd += pm_cost;
+            rec.cost.usd = Some(rec.cost.usd.unwrap_or(0.0) + pm_cost);
             eprintln!("post-mortem [{}] {}: {}", pm.verdict, pm.title, pm.one_liner);
             if let Some(i) = idea_id.and_then(|id| log.ideas.iter_mut().find(|i| i.id == id)) {
                 i.status = match pm.verdict.as_str() {
@@ -1062,6 +1258,10 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         }
         log.attempts.push(attempt);
         log.save(cfg);
+        if rec.held {
+            held::save_pending(cfg, &rec)?;
+            eprintln!("== round {cycle} is held: `cargo djinn optimize accept` lands it, `optimize reject` discards it (jail {})", jail.display());
+        }
         let adopted = toolbox::adopt_newtools(&jail, &tools_dir);
         if !adopted.is_empty() {
             eprintln!("== toolbox: adopted {}", adopted.join(", "));
@@ -1071,6 +1271,12 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             let d = cfg.state_dir().join("optimize").join("analysis");
             let _ = fs::create_dir_all(&d);
             let _ = fs::write(d.join(format!("{cycle:04}.md")), a);
+        }
+        let was_held = rec.held;
+        last = Some((code, rec));
+        // one held round at a time: the run ends on it
+        if was_held {
+            break;
         }
     }
     log.finished = Some(now());
@@ -1091,9 +1297,29 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     eprintln!("{}", log.summary_line());
     if api_stop {
         eprintln!("optimize: stopped because the agent hit an API error (see above); run again to resume this history");
-        return Ok(EXIT_API_ERROR);
     }
-    Ok(if log.accepted > 0 { 0 } else { 1 })
+    let held_now = last.as_ref().is_some_and(|(c, _)| *c == held::EXIT_HELD);
+    let code = if opts.round {
+        last.as_ref().map(|(c, _)| *c).unwrap_or(if log.interrupted { held::EXIT_INTERRUPTED } else { held::EXIT_ERROR })
+    } else if api_stop {
+        EXIT_API_ERROR
+    } else if held_now {
+        held::EXIT_HELD
+    } else if log.accepted > 0 {
+        0
+    } else {
+        1
+    };
+    if opts.json {
+        let msg = match &last {
+            Some((_, r)) => format!("round {}: {}", r.cycle, r.verdict),
+            None => "no round ran".to_string(),
+        };
+        let mut rep = held::Report::new("round", code, msg, last.map(|(_, r)| r));
+        rep.optimize = Some(serde_json::json!({ "baseline_ns": log.baseline_ns, "current_ns": log.current_ns, "speedup": log.speedup(), "attempts": log.attempts.len(), "accepted": log.accepted, "spent_usd": log.spent_usd }));
+        rep.print();
+    }
+    Ok(code)
 }
 
 #[cfg(test)]

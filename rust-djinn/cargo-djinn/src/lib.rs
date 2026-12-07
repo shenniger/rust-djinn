@@ -7,6 +7,7 @@ pub mod config;
 pub mod expand;
 pub mod guide;
 pub mod guide_verus;
+pub mod held;
 pub mod jail;
 pub mod mcp;
 pub mod models;

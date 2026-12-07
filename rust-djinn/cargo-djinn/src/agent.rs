@@ -14,6 +14,10 @@ pub enum Agent {
     Codex,
     /// Oh My Pi (`omp`, github.com/can1357/oh-my-pi): any provider its models file configures
     Omp,
+    /// `--agent-cmd "CMD ARGS"`: any command, run in the jail with the prompt on stdin; its output is the
+    /// transcript (agent.log). No MCP server is configured for it and it gets no one-shot calls (post-mortem,
+    /// ideator). A scheduler's own agent wrapper, or a deterministic stub in tests.
+    Custom,
 }
 
 impl Agent {
@@ -22,6 +26,7 @@ impl Agent {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::Omp => "omp",
+            Agent::Custom => "custom",
         }
     }
 }
@@ -42,6 +47,46 @@ pub struct Opts {
     pub limit_usd: Option<f64>,
     /// `-B`: discard the existing solution and proofs and start over.
     pub from_scratch: bool,
+    /// `--agent-cmd`: the command line of `Agent::Custom`
+    pub agent_cmd: Vec<String>,
+    /// `--agent-env KEY=VALUE` / `--agent-env-file FILE`: set in the agent's environment (credentials: an API
+    /// key, a token, a config directory). Never written to run.sh, the job record or any log.
+    pub agent_env: Vec<(String, String)>,
+}
+
+impl Opts {
+    /// The defaults: Codex, nothing extra.
+    pub fn new(agent: Agent) -> Opts {
+        Opts { agent, model: None, yolo: false, background: false, extra_prompt: None, max_budget_usd: None, effort: None, extra_args: Vec::new(), limit_usd: None, from_scratch: false, agent_cmd: Vec::new(), agent_env: Vec::new() }
+    }
+}
+
+/// `--agent-env-file`: `KEY=VALUE` lines (`#` comments, blank lines and a leading `export ` allowed; the value may
+/// be quoted). The values are not echoed in errors.
+pub fn parse_env_file(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let l = l.strip_prefix("export ").unwrap_or(l);
+        let (k, v) = parse_env_pair(l).map_err(|e| format!("line {}: {e}", n + 1))?;
+        out.push((k, v));
+    }
+    Ok(out)
+}
+
+/// `KEY=VALUE`, the key a shell identifier; surrounding quotes on the value are dropped.
+pub fn parse_env_pair(s: &str) -> Result<(String, String), String> {
+    let (k, v) = s.split_once('=').ok_or("expected KEY=VALUE")?;
+    let k = k.trim();
+    if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || k.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return Err(format!("`{k}` is not a variable name"));
+    }
+    let v = v.trim();
+    let v = if v.len() >= 2 && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\''))) { &v[1..v.len() - 1] } else { v };
+    Ok((k.to_string(), v.to_string()))
 }
 
 /// Split a `--args` string like a shell would (quotes and backslashes).
@@ -520,6 +565,11 @@ fn kill_run(pid: u32, jail: &Path, why: &str) {
 fn agent_argv(cfg: &Config, opts: &Opts, jail: &Path, bin: &Path, manifest: &Path) -> Vec<String> {
     let s = |x: &str| x.to_string();
     match opts.agent {
+        Agent::Custom => {
+            let mut a = opts.agent_cmd.clone();
+            a.extend(opts.extra_args.iter().cloned());
+            a
+        }
         Agent::Claude => {
             let mut a = vec![
                 s("claude"),
@@ -750,6 +800,7 @@ Option instead), then continue. The failure:\n{e}", x.map(|x| format!("{x}\n\n")
     if let Some((n, _)) = crate::verify::lean_threads(true) {
         cmd.env("LEAN_NUM_THREADS", n.to_string());
     }
+    cmd.envs(opts.agent_env.iter().map(|(k, v)| (k, v)));
     if opts.background {
         use std::os::unix::process::CommandExt;
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -984,7 +1035,9 @@ fn monitor(cfg: &Config, job: &Job, done: std::sync::Arc<std::sync::atomic::Atom
         }
     }
     let u = status::summarize_log(&job.log, job.model.as_deref());
-    eprintln!("{} agent exited{}; {}", stamp(), if u.ended_turn { "" } else { " WITHOUT finishing its turn (signal, crash or CLI error)" }, u.line());
+    // a custom agent's output is not a known event stream: there is no turn to finish
+    let unfinished = !u.ended_turn && job.agent != Agent::Custom.name();
+    eprintln!("{} agent exited{}; {}", stamp(), if unfinished { " WITHOUT finishing its turn (signal, crash or CLI error)" } else { "" }, u.line());
     let _ = std::io::stderr().flush();
 }
 
@@ -1020,6 +1073,7 @@ pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop:
     if let Some((n, _)) = crate::verify::lean_threads(true) {
         cmd.env("LEAN_NUM_THREADS", n.to_string());
     }
+    cmd.envs(opts.agent_env.iter().map(|(k, v)| (k, v)));
     cmd.process_group(0);
     cmd.env("DJINN_DRIVER_PID", std::process::id().to_string());
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -1133,6 +1187,7 @@ fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
             a
         }
         Agent::Omp => return Err("one-shot calls are not supported with omp".into()),
+        Agent::Custom => return Err("one-shot calls are not supported with a custom agent command".into()),
     };
     let mut cmd = Command::new("timeout");
     cmd.arg(format!("{timeout_s}")).args(&argv).current_dir(workdir);
@@ -1179,6 +1234,25 @@ fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_env_files_parse() {
+        let kv = parse_env_file("# a comment\n\nexport API_KEY=\"abc def\"\nCONFIG_DIR='/x/y'\nPLAIN=1=2\n").unwrap();
+        assert_eq!(kv, vec![("API_KEY".into(), "abc def".into()), ("CONFIG_DIR".into(), "/x/y".into()), ("PLAIN".into(), "1=2".into())]);
+        assert!(parse_env_pair("NOEQUALS").is_err());
+        assert!(parse_env_pair("1BAD=x").is_err());
+        assert!(parse_env_pair("BAD-NAME=x").is_err());
+        // the value never appears in the error
+        let e = parse_env_file("ok=1\nbad name=secret-value\n").unwrap_err();
+        assert!(e.contains("line 2") && !e.contains("secret-value"), "{e}");
+    }
+
+    #[test]
+    fn a_custom_agent_has_a_name_and_no_one_shot_calls() {
+        assert_eq!(Agent::Custom.name(), "custom");
+        let d = std::env::temp_dir();
+        assert!(one_shot(Agent::Custom, None, None, "x", &d, 5, None, 1).unwrap_err().contains("custom agent"));
+    }
 
     #[test]
     fn no_local_runs_removes_every_way_to_run_code() {

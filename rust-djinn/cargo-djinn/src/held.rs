@@ -1,0 +1,641 @@
+//! Held rounds: `cargo djinn optimize --round --defer` and `optimize accept |
+//! reject | pending`, the interface an outside scheduler drives.
+//!
+//! A deferred round runs like any other: the agent works in its jail, the
+//! harness verifies its files and measures them against the current state.
+//! Then, instead of accepting or rejecting, it is HELD: the generic judge's
+//! verdict is recorded as advice, the crate goes back to the checkpoint, and
+//! the round's record (the measurements, the statistics, the cost, the jail,
+//! the fingerprints of what was measured) is kept in
+//! `.djinnscratch/optimize/pending.json` with the jail. Whoever drives the
+//! loop then decides:
+//!
+//! - `optimize accept` lands it: the jail's files are verified against the
+//!   checkpoint (synced into the crate, the full verify) and on PASS become
+//!   the checkpoint, as an accepted round would have. It is refused when the
+//!   measurement is stale: the checkpoint, the crate's solution and proofs,
+//!   the jail's files or the toolchain changed since the round was measured.
+//! - `optimize reject` discards it (the crate is already at the checkpoint).
+//! - `optimize pending` prints it.
+//!
+//! One round is held at a time: `optimize` (with or without `--round`),
+//! `implement` and `clean` refuse while one is (`EXIT_PENDING`).
+//!
+//! Every one of these takes `--json`: one JSON object on standard output
+//! (`Report`, schema `SCHEMA`), the progress on standard error as usual.
+
+use crate::bench::Measurement;
+use crate::config::*;
+use crate::optimize::{self, OptimizeLog};
+use crate::stats::Stats;
+use crate::verify::{self, Log};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The JSON reports' schema name; bumped on an incompatible change.
+pub const SCHEMA: &str = "cargo-djinn.optimize/1";
+
+// Exit statuses of `optimize --round`, `optimize accept | reject | pending` (and of the refusals of other commands).
+/// The round was accepted (`--round`), the held round landed (`accept`), discarded (`reject`), or nothing is held (`pending`).
+pub const EXIT_ACCEPTED: u8 = 0;
+/// An error: the command could not do its job (`accept`: the held round no longer verifies; it stays held).
+pub const EXIT_ERROR: u8 = 1;
+/// Bad command line.
+pub const EXIT_USAGE: u8 = 2;
+/// The agent stopped on an API error (a usage limit, say); nothing changed.
+pub const EXIT_API_ERROR: u8 = optimize::EXIT_API_ERROR;
+/// The round was rejected: it did not verify, was not better, or the agent failed.
+pub const EXIT_REJECTED: u8 = 10;
+/// The round is held (`--round --defer`), or a round is held (`pending`).
+pub const EXIT_HELD: u8 = 11;
+/// Refused: a held round is waiting for `accept` or `reject`.
+pub const EXIT_PENDING: u8 = 12;
+/// Refused: the held round's measurement is stale (`accept`).
+pub const EXIT_STALE: u8 = 13;
+/// The round was interrupted (Ctrl-C); the crate is back at the checkpoint.
+pub const EXIT_INTERRUPTED: u8 = 14;
+/// `accept` / `reject`: no round is held.
+pub const EXIT_NOTHING_HELD: u8 = 15;
+
+/// What a code means for `command`, for the JSON reports: 0 is `accepted` for a round and `accept`, `discarded`
+/// for `reject`, `none_held` for `pending`, `ok` for `status`.
+pub fn outcome_for(command: &str, code: u8) -> &'static str {
+    match (command, code) {
+        ("reject", EXIT_ACCEPTED) => "discarded",
+        ("pending", EXIT_ACCEPTED) => "none_held",
+        ("status", EXIT_ACCEPTED) => "ok",
+        _ => outcome_name(code),
+    }
+}
+
+/// What a code means, for the JSON reports.
+pub fn outcome_name(code: u8) -> &'static str {
+    match code {
+        EXIT_ACCEPTED => "accepted",
+        EXIT_ERROR => "error",
+        EXIT_USAGE => "usage",
+        EXIT_API_ERROR => "api_error",
+        EXIT_REJECTED => "rejected",
+        EXIT_HELD => "held",
+        EXIT_PENDING => "refused_pending",
+        EXIT_STALE => "refused_stale",
+        EXIT_INTERRUPTED => "interrupted",
+        EXIT_NOTHING_HELD => "nothing_held",
+        _ => "other",
+    }
+}
+
+// ------------------------------------------------------------- fingerprints
+
+/// FNV-1a, 64 bits: stable across builds and platforms (not a security hash).
+struct Fnv(u64);
+impl Fnv {
+    fn new() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+    fn eat(&mut self, b: &[u8]) {
+        for x in b {
+            self.0 ^= *x as u64;
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    fn hex(&self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+fn eat_tree(h: &mut Fnv, root: &Path, p: &Path) {
+    if p.is_dir() {
+        let mut names: Vec<PathBuf> = fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        names.sort();
+        for n in names {
+            eat_tree(h, root, &n);
+        }
+    } else if let Ok(bytes) = fs::read(p) {
+        h.eat(p.strip_prefix(root).unwrap_or(p).to_string_lossy().as_bytes());
+        h.eat(&[0]);
+        h.eat(&bytes);
+        h.eat(&[0xff]);
+    }
+}
+
+/// The fingerprint of an implementation: the solution directory, the main proof file and the proof helpers, by
+/// relative path and content (absent counts as empty). The same files give the same fingerprint wherever they are:
+/// the crate, a jail or the checkpoint.
+pub fn files_fingerprint(solution: &Path, proof_main: &Path, helpers: &Path) -> String {
+    let mut h = Fnv::new();
+    for (tag, p) in [("solution", solution), ("proof_main", proof_main), ("helpers", helpers)] {
+        h.eat(tag.as_bytes());
+        h.eat(&[1]);
+        eat_tree(&mut h, p, p);
+    }
+    h.hex()
+}
+
+/// The crate's own files.
+pub fn crate_fingerprint(cfg: &Config) -> String {
+    files_fingerprint(&cfg.solution_dir(), &cfg.proof_main(), &cfg.proof_helpers())
+}
+
+/// A jail's files.
+pub fn jail_fingerprint(cfg: &Config, jail: &Path) -> String {
+    files_fingerprint(&crate::jail::sol_in(cfg, jail), &jail.join(cfg.proof_main_rel()), &jail.join(cfg.proof_helpers_rel()))
+}
+
+/// The checkpoint's files.
+pub fn checkpoint_fingerprint(cfg: &Config) -> String {
+    let d = optimize::checkpoint_dir(cfg);
+    files_fingerprint(&d.join("solution"), &d.join("Proofs.main"), &d.join("Proofs"))
+}
+
+/// What the measurement depends on beyond the source files, part by part: the Rust toolchain (as the crate
+/// resolves it), the verifier's toolchain, the build flags and profile, the workload's definition.
+pub fn toolchain_parts(cfg: &Config) -> BTreeMap<String, String> {
+    let run = |prog: &str, args: &[&str]| -> String {
+        std::process::Command::new(prog).args(args).current_dir(&cfg.crate_dir).output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), if o.status.success() { "" } else { "(failed)" })).unwrap_or_else(|e| format!("({prog}: {e})"))
+    };
+    let file_id = |p: &str| -> String {
+        let path = Path::new(p);
+        match fs::metadata(path) {
+            Ok(m) => format!("{p} {} {:?}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs())),
+            Err(_) => p.to_string(),
+        }
+    };
+    let mut parts = BTreeMap::new();
+    let mut put = |k: &str, v: String| {
+        let mut h = Fnv::new();
+        h.eat(v.as_bytes());
+        parts.insert(k.to_string(), h.hex());
+    };
+    put("rustc", run("rustc", &["-vV"]));
+    put("cargo", run("cargo", &["-V"]));
+    put("rustflags", std::env::var("RUSTFLAGS").unwrap_or_default());
+    put("release_profile", cfg.release_profile.clone().unwrap_or_default());
+    put("workload", format!("{:?} {:?}", cfg.bench, cfg.bench_points));
+    if cfg.is_verus() {
+        put("verus", file_id(&cfg.verus));
+    } else {
+        put("lean", fs::read_to_string(cfg.proofs.join("lean-toolchain")).unwrap_or_default());
+        put("charon", file_id(&cfg.charon));
+        put("aeneas", file_id(&cfg.aeneas));
+    }
+    parts
+}
+
+/// One fingerprint over all the parts.
+pub fn toolchain_fingerprint(parts: &BTreeMap<String, String>) -> String {
+    let mut h = Fnv::new();
+    for (k, v) in parts {
+        h.eat(k.as_bytes());
+        h.eat(&[0]);
+        h.eat(v.as_bytes());
+        h.eat(&[0xff]);
+    }
+    h.hex()
+}
+
+/// What a round's measurement was made on.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Fingerprints {
+    /// the checkpoint the round was measured against
+    pub checkpoint: String,
+    /// the crate's solution and proofs when the round ended (the checkpoint's, after the revert)
+    pub solution: String,
+    /// the jail's solution and proofs as measured
+    pub candidate: String,
+    /// `toolchain_fingerprint` of `toolchain_parts`
+    pub toolchain: String,
+    pub toolchain_parts: BTreeMap<String, String>,
+}
+
+impl Fingerprints {
+    /// Taken at the end of a round (the crate back at the checkpoint, or the checkpoint updated).
+    pub fn take(cfg: &Config, candidate: String) -> Fingerprints {
+        let parts = toolchain_parts(cfg);
+        Fingerprints { checkpoint: checkpoint_fingerprint(cfg), solution: crate_fingerprint(cfg), candidate, toolchain: toolchain_fingerprint(&parts), toolchain_parts: parts }
+    }
+}
+
+/// What changed since `fp` was taken, one entry per thing (`checkpoint`, `solution`, `candidate`, `toolchain`),
+/// each with what it means.
+pub fn stale(cfg: &Config, fp: &Fingerprints, jail: &Path) -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    if checkpoint_fingerprint(cfg) != fp.checkpoint {
+        v.push(("checkpoint".into(), "the checkpoint changed since the round was measured (another round landed, or a restart re-checkpointed the crate)".into()));
+    }
+    if crate_fingerprint(cfg) != fp.solution {
+        v.push(("solution".into(), "the crate's solution or proofs changed since the round was measured (a manual edit, or a run in progress)".into()));
+    }
+    if !jail.is_dir() {
+        v.push(("candidate".into(), format!("the round's jail {} is gone", jail.display())));
+    } else if jail_fingerprint(cfg, jail) != fp.candidate {
+        v.push(("candidate".into(), format!("the files in the round's jail {} changed since they were measured", jail.display())));
+    }
+    let parts = toolchain_parts(cfg);
+    if toolchain_fingerprint(&parts) != fp.toolchain {
+        let changed: Vec<String> = parts.keys().chain(fp.toolchain_parts.keys()).filter(|k| parts.get(*k) != fp.toolchain_parts.get(*k)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        v.push(("toolchain".into(), format!("the toolchain changed since the round was measured: {}", changed.join(", "))));
+    }
+    v
+}
+
+// ------------------------------------------------------------- the round record
+
+/// The generic judge's verdict on a round.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Advice {
+    /// the judge would accept
+    pub accept: bool,
+    /// its text: why it would accept (the gain) or reject
+    pub verdict: String,
+    /// the gain the judge measured (`None` when it rejected without one)
+    pub gain: Option<f64>,
+    /// `default` (the frontier / summed-time rule) or `weighted` (the bootstrap rule, `stats::weighted_verdict`)
+    pub judge: String,
+    pub threshold: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Cost {
+    pub usd: Option<f64>,
+    pub estimate: bool,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub elapsed_secs: u64,
+}
+
+/// One round, as `--round --json`, `pending --json` and `accept --json` report it, and as `pending.json` keeps it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RoundRecord {
+    pub cycle: usize,
+    pub job: String,
+    pub jail: PathBuf,
+    pub agent: String,
+    pub model: Option<String>,
+    /// the harness's verdict, as the history records it
+    pub verdict: String,
+    pub held: bool,
+    pub held_at: Option<u64>,
+    /// `None`: the round was never judged (it did not verify, was interrupted, ...)
+    pub advice: Option<Advice>,
+    /// the gain's confidence interval and the per-point statistics (`stats::compare`); `None` when not measured
+    pub stats: Option<Stats>,
+    pub baseline: Option<Measurement>,
+    pub candidate: Option<Measurement>,
+    pub cost: Cost,
+    pub fingerprints: Option<Fingerprints>,
+}
+
+pub fn pending_path(cfg: &Config) -> PathBuf {
+    cfg.state_dir().join("optimize").join("pending.json")
+}
+
+/// Archived held rounds: `optimize/held/<cycle>-accepted.json` / `-rejected.json`.
+fn held_archive(cfg: &Config) -> PathBuf {
+    cfg.state_dir().join("optimize").join("held")
+}
+
+/// The held round, if any. A record that cannot be read still counts as held (`Err`): it is not silently dropped.
+pub fn load_pending(cfg: &Config) -> Option<Result<RoundRecord, String>> {
+    let p = pending_path(cfg);
+    let text = fs::read_to_string(&p).ok()?;
+    Some(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display())))
+}
+
+pub fn save_pending(cfg: &Config, r: &RoundRecord) -> Result<(), String> {
+    let p = pending_path(cfg);
+    if let Some(d) = p.parent() {
+        fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let tmp = p.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(r).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// The held round's jail (directory name), protected from pruning.
+pub fn pending_jail_name(cfg: &Config) -> Option<String> {
+    load_pending(cfg)?.ok()?.jail.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+/// The refusal of a command that would change the checkpoint while a round is held.
+pub fn pending_refusal(cfg: &Config, what: &str) -> Option<String> {
+    let rec = load_pending(cfg)?;
+    let which = match rec {
+        Ok(r) => format!("round {} (jail {})", r.cycle, r.jail.display()),
+        Err(e) => format!("a round whose record cannot be read ({e})"),
+    };
+    Some(format!("refused: {which} is held; `{what}` would change the checkpoint under it. Run `cargo djinn optimize accept` or `cargo djinn optimize reject` first (`optimize pending` shows it)."))
+}
+
+/// Move the held record into the archive with its decision.
+fn archive(cfg: &Config, r: &RoundRecord, decision: &str) -> Result<(), String> {
+    let d = held_archive(cfg);
+    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let _ = fs::write(d.join(format!("{:04}-{decision}.json", r.cycle)), serde_json::to_string_pretty(r).unwrap_or_default());
+    fs::remove_file(pending_path(cfg)).map_err(|e| format!("{}: {e}", pending_path(cfg).display()))
+}
+
+// ------------------------------------------------------------- the JSON report
+
+#[derive(Serialize, Debug, Default)]
+pub struct Report {
+    pub schema: &'static str,
+    /// `round`, `pending`, `accept`, `reject`, `status`
+    pub command: String,
+    /// `outcome_name(exit_code)`
+    pub outcome: String,
+    pub exit_code: u8,
+    pub message: String,
+    pub round: Option<RoundRecord>,
+    /// `accept` refused as stale: what changed
+    pub stale: Vec<StaleItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub optimize: Option<serde_json::Value>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct StaleItem {
+    pub what: String,
+    pub detail: String,
+}
+
+impl Report {
+    pub fn new(command: &str, code: u8, message: impl Into<String>, round: Option<RoundRecord>) -> Report {
+        Report { schema: SCHEMA, command: command.into(), outcome: outcome_for(command, code).into(), exit_code: code, message: message.into(), round, stale: Vec::new(), optimize: None }
+    }
+    pub fn print(&self) {
+        println!("{}", serde_json::to_string_pretty(self).unwrap_or_else(|e| format!("{{\"schema\":\"{SCHEMA}\",\"outcome\":\"error\",\"message\":\"{e}\"}}")));
+    }
+}
+
+/// Print `r` (JSON) or its message (stderr), and return its exit code.
+pub fn finish(r: Report, json: bool) -> u8 {
+    if json {
+        r.print();
+    } else if !r.message.is_empty() {
+        eprintln!("{}", r.message);
+    }
+    r.exit_code
+}
+
+/// A held round in words.
+pub fn describe(r: &RoundRecord) -> String {
+    let mut s = format!("round {} (job {}, agent {}): {}\n  jail: {}\n", r.cycle, r.job, r.agent, r.verdict, r.jail.display());
+    if let Some(a) = &r.advice {
+        s.push_str(&format!("  advice ({} judge): {} — {}\n", a.judge, if a.accept { "accept" } else { "reject" }, a.verdict));
+    }
+    if let Some(st) = &r.stats {
+        s.push_str(&format!("  {}\n", st.line()));
+        for l in st.table().lines() {
+            s.push_str(&format!("    {l}\n"));
+        }
+    }
+    s.push_str(&format!("  cost: {}{}\n", r.cost.usd.map(|c| format!("{}${c:.2}", if r.cost.estimate { "~" } else { "" })).unwrap_or_else(|| "n/a".into()), if r.cost.elapsed_secs > 0 { format!(", {}m{:02}s", r.cost.elapsed_secs / 60, r.cost.elapsed_secs % 60) } else { String::new() }));
+    s
+}
+
+// ------------------------------------------------------------- the commands
+
+/// `optimize pending`: `EXIT_HELD` with the record when a round is held, `EXIT_ACCEPTED` (0) when none is.
+pub fn pending(cfg: &Config, json: bool) -> u8 {
+    match load_pending(cfg) {
+        None => finish(Report::new("pending", EXIT_ACCEPTED, "no round is held", None), json),
+        Some(Err(e)) => finish(Report::new("pending", EXIT_ERROR, format!("a round is held but its record cannot be read: {e}"), None), json),
+        Some(Ok(r)) => {
+            if !json {
+                eprint!("{}", describe(&r));
+            }
+            finish(Report::new("pending", EXIT_HELD, if json { format!("round {} is held", r.cycle) } else { String::new() }, Some(r)), json)
+        }
+    }
+}
+
+/// `optimize reject`: discard the held round. The crate is already at the checkpoint.
+pub fn reject(cfg: &Config, json: bool) -> u8 {
+    let r = match load_pending(cfg) {
+        None => return finish(Report::new("reject", EXIT_NOTHING_HELD, "no round is held", None), json),
+        Some(Err(e)) => return finish(Report::new("reject", EXIT_ERROR, format!("the held round's record cannot be read: {e}; remove {} by hand to discard it", pending_path(cfg).display()), None), json),
+        Some(Ok(r)) => r,
+    };
+    let mut r = r;
+    let advice = r.advice.as_ref().map(|a| a.verdict.clone()).unwrap_or_default();
+    let verdict = format!("rejected (held round; advice was: {advice})");
+    if let Some(mut log) = OptimizeLog::load(cfg) {
+        if let Some(a) = log.attempts.iter_mut().find(|a| a.cycle == r.cycle && a.verdict.starts_with("held")) {
+            a.verdict = verdict.clone();
+        }
+        log.save(cfg);
+    }
+    r.verdict = verdict;
+    r.held = false;
+    if let Err(e) = archive(cfg, &r, "rejected") {
+        return finish(Report::new("reject", EXIT_ERROR, e, Some(r)), json);
+    }
+    let msg = format!("round {} rejected; the crate stays at the checkpoint", r.cycle);
+    finish(Report::new("reject", EXIT_ACCEPTED, msg, Some(r)), json)
+}
+
+/// `optimize accept`: land the held round, as an accepted round would have landed. Refused when stale.
+pub fn accept(cfg: &Config, json: bool) -> u8 {
+    let r = match load_pending(cfg) {
+        None => return finish(Report::new("accept", EXIT_NOTHING_HELD, "no round is held", None), json),
+        Some(Err(e)) => return finish(Report::new("accept", EXIT_ERROR, format!("the held round's record cannot be read: {e}"), None), json),
+        Some(Ok(r)) => r,
+    };
+    if let Err(e) = crate::agent::ensure_no_running_job(cfg) {
+        return finish(Report::new("accept", EXIT_ERROR, e, Some(r)), json);
+    }
+    if !optimize::checkpoint_dir(cfg).join("solution").exists() {
+        return finish(Report::new("accept", EXIT_ERROR, "no checkpoint to land the round on", Some(r)), json);
+    }
+    let fp = r.fingerprints.clone().unwrap_or_default();
+    let changed = stale(cfg, &fp, &r.jail);
+    if !changed.is_empty() {
+        let mut rep = Report::new(
+            "accept",
+            EXIT_STALE,
+            format!("refused: the measurement of round {} is stale — {}. `optimize reject` it (a new round re-measures).", r.cycle, changed.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>().join("; ")),
+            Some(r),
+        );
+        rep.stale = changed.into_iter().map(|(what, detail)| StaleItem { what, detail }).collect();
+        return finish(rep, json);
+    }
+    eprintln!("== accept: round {}: verifying {} against the checkpoint", r.cycle, r.jail.display());
+    let v = verify::verify(cfg, Some(&r.jail), &mut Log::new(!json));
+    if !v.pass {
+        let back = optimize::revert(cfg, "accept: the held round does not verify");
+        let msg = format!(
+            "the held round does not verify (stage: {}); {}; it is still held: `optimize reject` it, or fix what failed and retry",
+            v.stage,
+            match back {
+                Ok(()) => "the crate is back at the checkpoint".to_string(),
+                Err(e) => format!("restoring the checkpoint failed too: {e}"),
+            }
+        );
+        return finish(Report::new("accept", EXIT_ERROR, msg, Some(r)), json);
+    }
+    if let Err(e) = optimize::checkpoint(cfg) {
+        return finish(Report::new("accept", EXIT_ERROR, format!("the round verifies, but the checkpoint could not be written: {e}"), Some(r)), json);
+    }
+    let mut r = r;
+    let advice = r.advice.as_ref().map(|a| a.verdict.clone()).unwrap_or_default();
+    let verdict = format!("accepted (held round; advice was: {advice})");
+    if let Some(mut log) = OptimizeLog::load(cfg) {
+        if let Some(a) = log.attempts.iter_mut().find(|a| a.cycle == r.cycle && a.verdict.starts_with("held")) {
+            a.verdict = verdict.clone();
+        }
+        if let Some(c) = &r.candidate {
+            log.current_ns = c.median_ns;
+            log.current_points = optimize::point_list(c);
+        }
+        log.accepted += 1;
+        log.save(cfg);
+    }
+    r.verdict = verdict;
+    r.held = false;
+    // the fingerprints after landing: the checkpoint is the candidate now
+    r.fingerprints = Some(Fingerprints::take(cfg, fp.candidate.clone()));
+    if let Err(e) = archive(cfg, &r, "accepted") {
+        return finish(Report::new("accept", EXIT_ERROR, format!("the round landed, but its held record could not be archived: {e}"), Some(r)), json);
+    }
+    let msg = format!("round {} accepted: it is the checkpoint now; the next round re-measures it", r.cycle);
+    finish(Report::new("accept", EXIT_ACCEPTED, msg, Some(r)), json)
+}
+
+/// `status --json`: the verifier's last report, the optimize history in brief, the held round, the agent jobs.
+pub fn status_json(cfg: &Config) -> serde_json::Value {
+    let report = verify::Report::load(cfg);
+    let log = OptimizeLog::load(cfg);
+    let jobs: Vec<serde_json::Value> = crate::status::load_jobs(cfg)
+        .iter()
+        .map(|j| {
+            let state = match crate::status::job_state(j) {
+                crate::status::JobState::Running => "running".to_string(),
+                crate::status::JobState::Finished(c) => format!("finished ({c})"),
+                crate::status::JobState::Gone => "gone".to_string(),
+            };
+            let u = crate::status::summarize_log(&j.log, j.model.as_deref());
+            serde_json::json!({ "id": j.id, "agent": j.agent, "state": state, "pid": j.pid, "started": j.started, "jail": j.jail, "cost_usd": u.cost_usd.or(u.est_cost_usd) })
+        })
+        .collect();
+    let pending = match load_pending(cfg) {
+        None => serde_json::Value::Null,
+        Some(Ok(r)) => serde_json::to_value(&r).unwrap_or_default(),
+        Some(Err(e)) => serde_json::json!({ "error": e }),
+    };
+    serde_json::json!({
+        "schema": SCHEMA,
+        "command": "status",
+        "crate": cfg.crate_name,
+        "backend": cfg.backend.name(),
+        "verify": report.as_ref().map(|r| serde_json::json!({
+            "pass": r.pass,
+            "stage": r.stage,
+            "time": r.time,
+            "unimplemented": r.unimplemented(),
+            "evidence_current": crate::status::evidence_check(cfg, r).message().is_none(),
+        })),
+        "optimize": log.as_ref().map(|l| serde_json::json!({
+            "baseline_ns": l.baseline_ns,
+            "current_ns": l.current_ns,
+            "speedup": l.speedup(),
+            "attempts": l.attempts.len(),
+            "cycles_done": l.cycles_done(),
+            "accepted": l.accepted,
+            "spent_usd": l.spent_usd,
+            "last": l.attempts.last().map(|a| serde_json::json!({ "cycle": a.cycle, "verdict": a.verdict, "job": a.job })),
+        })),
+        "checkpoint": optimize::checkpoint_dir(cfg).join("solution").exists().then(|| checkpoint_fingerprint(cfg)),
+        "solution": crate_fingerprint(cfg),
+        "pending": pending,
+        "jobs": jobs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("djinn-held-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn fingerprints_follow_content_not_location() {
+        let d = tmp("fp");
+        for side in ["a", "b"] {
+            fs::create_dir_all(d.join(side).join("sol")).unwrap();
+            fs::write(d.join(side).join("sol").join("mod.rs"), "fn f() {}").unwrap();
+            fs::write(d.join(side).join("Proofs.lean"), "theorem t : True := trivial").unwrap();
+        }
+        let fp = |s: &str| files_fingerprint(&d.join(s).join("sol"), &d.join(s).join("Proofs.lean"), &d.join(s).join("Proofs"));
+        assert_eq!(fp("a"), fp("b"));
+        fs::write(d.join("b").join("sol").join("mod.rs"), "fn f() { }").unwrap();
+        assert_ne!(fp("a"), fp("b"));
+        fs::write(d.join("b").join("sol").join("mod.rs"), "fn f() {}").unwrap();
+        // a new helper file counts
+        fs::create_dir_all(d.join("b").join("Proofs")).unwrap();
+        fs::write(d.join("b").join("Proofs").join("H.lean"), "").unwrap();
+        assert_ne!(fp("a"), fp("b"));
+        // a renamed file counts
+        let _ = fs::remove_dir_all(d.join("b").join("Proofs"));
+        fs::rename(d.join("b").join("sol").join("mod.rs"), d.join("b").join("sol").join("lib.rs")).unwrap();
+        assert_ne!(fp("a"), fp("b"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_toolchain_fingerprint_names_what_changed() {
+        let mut a = BTreeMap::new();
+        a.insert("rustc".to_string(), "1".to_string());
+        a.insert("lean".to_string(), "2".to_string());
+        let mut b = a.clone();
+        assert_eq!(toolchain_fingerprint(&a), toolchain_fingerprint(&b));
+        b.insert("lean".to_string(), "3".to_string());
+        assert_ne!(toolchain_fingerprint(&a), toolchain_fingerprint(&b));
+    }
+
+    #[test]
+    fn exit_codes_are_distinct_and_named() {
+        let codes = [EXIT_ACCEPTED, EXIT_ERROR, EXIT_USAGE, EXIT_API_ERROR, EXIT_REJECTED, EXIT_HELD, EXIT_PENDING, EXIT_STALE, EXIT_INTERRUPTED, EXIT_NOTHING_HELD];
+        let set: std::collections::BTreeSet<u8> = codes.iter().copied().collect();
+        assert_eq!(set.len(), codes.len());
+        // `verify`'s 3 (specification only) is not reused
+        assert!(!set.contains(&3));
+        for c in codes {
+            assert_ne!(outcome_name(c), "other");
+        }
+    }
+
+    #[test]
+    fn the_round_record_survives_the_file() {
+        let r = RoundRecord {
+            cycle: 7,
+            job: "j".into(),
+            jail: PathBuf::from("/x/jail"),
+            agent: "custom".into(),
+            verdict: "held (advice: accept)".into(),
+            held: true,
+            advice: Some(Advice { accept: true, verdict: "accepted (5.0% better)".into(), gain: Some(0.05), judge: "default".into(), threshold: 0.03 }),
+            fingerprints: Some(Fingerprints { checkpoint: "a".into(), solution: "a".into(), candidate: "b".into(), toolchain: "c".into(), toolchain_parts: BTreeMap::new() }),
+            ..Default::default()
+        };
+        let back: RoundRecord = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back.cycle, 7);
+        assert_eq!(back.fingerprints, r.fingerprints);
+        let rep = Report::new("pending", EXIT_HELD, "", Some(back));
+        let v: serde_json::Value = serde_json::from_str(&serde_json::to_string(&rep).unwrap()).unwrap();
+        assert_eq!(v["schema"], SCHEMA);
+        assert_eq!(v["outcome"], "held");
+        assert_eq!(v["exit_code"], 11);
+        assert_eq!(v["round"]["advice"]["gain"], 0.05);
+        assert_eq!(Report::new("reject", EXIT_ACCEPTED, "", None).outcome, "discarded");
+        assert_eq!(Report::new("pending", EXIT_ACCEPTED, "", None).outcome, "none_held");
+        assert_eq!(Report::new("accept", EXIT_ACCEPTED, "", None).outcome, "accepted");
+    }
+}

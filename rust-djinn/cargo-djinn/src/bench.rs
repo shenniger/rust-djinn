@@ -8,6 +8,12 @@
 //! nanoseconds per iteration. The median is the measurement and the spread
 //! between batches (the interquartile range, robust to a batch disturbed by
 //! load) the noise.
+//!
+//! The bench backend: by default the runner runs here. `--bench-wrapper "CMD
+//! ARGS"` (or DJINN_BENCH_WRAPPER) runs it as `CMD ARGS <runner> <min_time>
+//! <batches> <jobs>` instead: a command that pins it to a CPU (`taskset -c 3`),
+//! or ships it to another machine and prints the runner's output there. The
+//! last line of the command's standard output must be the runner's report.
 
 use crate::config::Config;
 use serde::{Deserialize, Serialize};
@@ -263,6 +269,22 @@ fn main() {{
     Ok(dir)
 }
 
+static WRAPPER: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// `--bench-wrapper`: the bench backend for this process (overrides DJINN_BENCH_WRAPPER; empty: run here).
+pub fn set_wrapper(argv: Vec<String>) {
+    let _ = WRAPPER.set(argv);
+}
+
+/// The command the runner is run under (`--bench-wrapper`, else DJINN_BENCH_WRAPPER); `None`: directly.
+pub fn wrapper() -> Option<Vec<String>> {
+    let w = match WRAPPER.get() {
+        Some(w) => w.clone(),
+        None => std::env::var("DJINN_BENCH_WRAPPER").ok().map(|v| crate::agent::shell_words(&v)).unwrap_or_default(),
+    };
+    (!w.is_empty()).then_some(w)
+}
+
 /// The start of `measure`'s error when the runner ran past DJINN_BENCH_TIMEOUT.
 pub const TIMED_OUT: &str = "the benchmark ran past its time limit";
 
@@ -295,7 +317,16 @@ pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &m
     ));
     let exe = dir.join("target").join("release").join("djinn-bench-runner");
     let (stdout, stderr) = (dir.join("runner.out"), dir.join("runner.err"));
-    let mut child = Command::new(&exe)
+    let mut cmd = match wrapper() {
+        Some(w) => {
+            log(&format!("== bench: through the bench wrapper `{}`", w.join(" ")));
+            let mut c = Command::new(&w[0]);
+            c.args(&w[1..]).arg(&exe);
+            c
+        }
+        None => Command::new(&exe),
+    };
+    let mut child = cmd
         .arg(format!("{min_time}"))
         .arg(format!("{batches}"))
         .arg(format!("{jobs}"))

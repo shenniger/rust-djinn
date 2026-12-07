@@ -6,13 +6,14 @@
 //!                      is verified (some `fn` not implemented yet), 1 otherwise
 //! implement [opts]     run Claude Code or Codex in a jail against the verifier
 //! status               declarations implemented/proved, agent jobs, cost
+//! optimize [opts]      hill-climb on the workload; --round [--defer] for one round, accept|reject|pending for a held one
 //! clean                archive solution + proofs in .djinnscratch/backup/, remove the derived files
 //! clean --restore [ID] bring a backup (from `clean` or `-B`) back and verify it
 //! guide                print GUIDE.md
 //! mcp --jail DIR       the MCP server the agents call (internal)
 
 use cargo_djinn::config::{load_config_with_features, Backend};
-use cargo_djinn::{agent, bench, guide, mcp, optimize, smoke, status, verify};
+use cargo_djinn::{agent, bench, guide, held, mcp, optimize, smoke, status, verify};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -41,17 +42,25 @@ fn usage() -> ExitCode {
                                                statements phase included (sorry, axioms, statement mismatches), but no
                                                kernel replay; report.toml untouched. For intermediate checks: the
                                                harness's own verify always replays
-  implement [--agent codex|claude|omp] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
-            [--limit USD] [--max-budget-usd N] [--args \"...\"] [--prompt TEXT | --prompt-file F]
+  implement [--agent codex|claude|omp|custom] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
+            [--limit USD] [--max-budget-usd N] [--args \"...\"] [--prompt TEXT | --prompt-file F] [--prompt-extra F]
             (reuses existing solution/proofs and only completes what is missing; -B starts over)
-  status [--local]                             declarations implemented/proved per the last report, agent jobs, cost;
-                                               --local also runs the verifier on the files as they are (Verus: slow)
+  agent selection (implement, optimize):
+    --agent-cmd \"CMD ARGS\"                     a custom agent (implies --agent custom): run in the jail, the prompt
+                                               on stdin, its output the transcript; no MCP server, no post-mortem
+    --agent-env KEY=VALUE                      set in the agent's environment (repeatable): credentials, a config dir
+    --agent-env-file FILE                      KEY=VALUE lines, the same (values never logged)
+  status [--local] [--json]                    declarations implemented/proved per the last report, agent jobs, cost;
+                                               --local also runs the verifier on the files as they are (Verus: slow);
+                                               --json: the report, the optimize history, the held round, the jobs
   clean                                        archive solution and proofs in .djinnscratch/backup/<time>/, remove derived files
   clean --restore [ID]                         bring a backup back (the latest, or ID from --list) and verify it
   clean --list                                 the backups and what they hold
   guide
   bench [--min-time S] [--batches K] [--jobs J] time the workload named by [package.metadata.djinn] bench
                                                (with bench_points: every point, J at a time; default 4)
+  bench --bench-wrapper \"CMD ARGS\"             the bench backend: run the runner as CMD ARGS <runner> <min_time> <batches>
+                                               <jobs> (also DJINN_BENCH_WRAPPER; optimize too); its last stdout line is the report
   bench --heldout                              the same over the held-out set (bench_heldout = \"bench::workload_heldout\"),
                                                which optimize never measures; refused from a jail
   optimize (--cycles N | --limit USD) [--min-time S] [--batches K] [--jobs J] [--threshold PCT]
@@ -59,10 +68,18 @@ fn usage() -> ExitCode {
            [--postmortem-agent claude|codex|none] [--postmortem-model M] [--postmortem-effort E] [--postmortem-max-turns N]
            [--ideator-agent claude|codex|none] [--ideator-every K] [--ideator-after-stalls M] [--ideator-model M]
            [--ideator-effort E] [--ideator-max-turns N]
+           [--judge default|weighted] [--weights FILE] [--class-slack PCT] [--prompt-extra FILE] [--bench-wrapper CMD]
            (hill-climb on the workload under the verifier; Ctrl-C reverts to the last known-good state;
             a restart resumes the history: --cycles and --limit count every run; exit 5 on an agent API error;
             a post-mortem after every round, by the round's agent unless --postmortem-agent says otherwise;
-            the ideator is off unless --ideator-agent names one)
+            the ideator is off unless --ideator-agent names one; see docs/OPTIMIZE.md)
+  optimize --round [--defer] [--json] [opts]   exactly one round; --defer: the measured round is HELD (the judge's verdict
+                                               is advice) for accept/reject. Exit: 0 accepted, 10 rejected, 11 held,
+                                               12 refused (a round is held), 14 interrupted, 5 agent API error, 1 error
+  optimize pending [--json]                    the held round (exit 11), or none (exit 0)
+  optimize accept [--json]                     land the held round: verify its jail against the checkpoint, checkpoint it
+                                               (exit 0; 13 refused: stale measurement; 15 nothing held; 1 error)
+  optimize reject [--json]                     discard the held round (exit 0; 15 nothing held)
   smoke-test [--max-len N] [--int-bound B] [--max-examples K] [--timeout S] [--only NAME]
             (bounded symbolic checks of the spec with Z3; never run by other commands)"
     );
@@ -81,18 +98,16 @@ fn main() -> ExitCode {
     let mut backend: Option<Backend> = None;
     let mut no_default_features = false;
     let mut features_cli: Vec<String> = Vec::new();
-    let mut opts = agent::Opts {
-        agent: agent::Agent::Codex,
-        model: None,
-        yolo: false,
-        background: false,
-        extra_prompt: None,
-        max_budget_usd: None,
-        effort: None,
-        extra_args: Vec::new(),
-        limit_usd: None,
-        from_scratch: false,
-    };
+    let mut opts = agent::Opts::new(agent::Agent::Codex);
+    let mut agent_given = false;
+    let mut sub: Option<String> = None;
+    let mut json = false;
+    let mut round = false;
+    let mut defer = false;
+    let mut judge = optimize::Judge::Default;
+    let mut weights: Option<PathBuf> = None;
+    let mut class_slack = cargo_djinn::stats::CLASS_SLACK;
+    let mut prompt_extra: Option<PathBuf> = None;
     let mut job_id: Option<String> = None;
     let mut sb = smoke::Bounds::default();
     let mut cycles: Option<usize> = None;
@@ -171,13 +186,55 @@ fn main() -> ExitCode {
             "--ideator-effort" => side.ideator_effort = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
             "--ideator-max-turns" => side.ideator_max_turns = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(40), Err(c) => return c },
             "--agent" => {
+                agent_given = true;
                 opts.agent = match next(&mut i, &args).as_deref() {
                     Ok("claude") => agent::Agent::Claude,
                     Ok("codex") => agent::Agent::Codex,
                     Ok("omp") => agent::Agent::Omp,
+                    Ok("custom") => agent::Agent::Custom,
                     _ => return usage(),
                 }
             }
+            "--agent-cmd" => {
+                opts.agent_cmd = agent::shell_words(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c });
+                if opts.agent_cmd.is_empty() {
+                    eprintln!("--agent-cmd expects a command");
+                    return ExitCode::from(2);
+                }
+            }
+            "--agent-env" => match agent::parse_env_pair(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }) {
+                Ok(kv) => opts.agent_env.push(kv),
+                Err(e) => {
+                    eprintln!("--agent-env: {e}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--agent-env-file" => {
+                let f = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| agent::parse_env_file(&t)) {
+                    Ok(kv) => opts.agent_env.extend(kv),
+                    Err(e) => {
+                        eprintln!("--agent-env-file {f}: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--json" => json = true,
+            "--round" => round = true,
+            "--defer" => defer = true,
+            "--judge" => {
+                judge = match optimize::Judge::parse(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }) {
+                    Some(j) => j,
+                    None => {
+                        eprintln!("--judge expects `default` or `weighted`");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--weights" => weights = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
+            "--class-slack" => class_slack = match next(&mut i, &args) { Ok(v) => v.trim_end_matches('%').parse::<f64>().map(|x| x / 100.0).unwrap_or(cargo_djinn::stats::CLASS_SLACK), Err(c) => return c },
+            "--prompt-extra" => prompt_extra = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
+            "--bench-wrapper" => bench::set_wrapper(agent::shell_words(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
             "--background" | "--bg" => opts.background = true,
             "-B" | "--from-scratch" | "--reimplement" => opts.from_scratch = true,
             "--yolo" => opts.yolo = true,
@@ -220,9 +277,29 @@ fn main() -> ExitCode {
                 }
             }
             c if cmd.is_none() && !c.starts_with('-') => cmd = Some(c.to_string()),
+            c if cmd.is_some() && sub.is_none() && !c.starts_with('-') => sub = Some(c.to_string()),
             _ => return usage(),
         }
         i += 1;
+    }
+    if !opts.agent_cmd.is_empty() {
+        if agent_given && opts.agent != agent::Agent::Custom {
+            eprintln!("--agent-cmd runs a custom agent: it cannot go with --agent {}", opts.agent.name());
+            return ExitCode::from(2);
+        }
+        opts.agent = agent::Agent::Custom;
+    } else if opts.agent == agent::Agent::Custom {
+        eprintln!("--agent custom needs --agent-cmd \"CMD ARGS\"");
+        return ExitCode::from(2);
+    }
+    // only `optimize` has subcommands
+    match (cmd.as_deref(), sub.as_deref()) {
+        (_, None) | (Some("optimize"), Some("accept" | "reject" | "pending")) => {}
+        _ => return usage(),
+    }
+    if (round || defer) && (cmd.as_deref() != Some("optimize") || sub.is_some()) {
+        eprintln!("--round and --defer belong to `cargo djinn optimize`");
+        return ExitCode::from(2);
     }
     let mut cfg = match load_config_with_features(&manifest, backend, no_default_features, &features_cli) {
         Ok(c) => c,
@@ -243,6 +320,28 @@ fn main() -> ExitCode {
             Some(h) => cfg.bench = Some(h),
             None => {
                 eprintln!("error: no held-out workload: set [package.metadata.djinn] bench_heldout = \"bench::workload_heldout\"");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    // one held round at a time: nothing else may move the checkpoint under it
+    if let Some(what) = match cmd.as_deref() {
+        Some("implement") => Some("implement"),
+        Some("clean") if !list_backups => Some("clean"),
+        _ => None,
+    } {
+        if let Some(msg) = held::pending_refusal(&cfg, what) {
+            eprintln!("{msg}");
+            return ExitCode::from(held::EXIT_PENDING);
+        }
+    }
+    if let Some(p) = &prompt_extra {
+        match std::fs::read_to_string(p) {
+            // implement: appended to the task prompt; optimize re-reads it every round
+            Ok(t) if cmd.as_deref() == Some("implement") => opts.extra_prompt = Some(match opts.extra_prompt.take() { Some(e) => format!("{e}\n\n{t}"), None => t }),
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("--prompt-extra {}: {e}", p.display());
                 return ExitCode::from(2);
             }
         }
@@ -287,6 +386,10 @@ fn main() -> ExitCode {
             Ok(report.pass)
         }
         Some("implement") => agent::implement(&cfg, opts, &bin),
+        Some("status") if json => {
+            println!("{}", serde_json::to_string_pretty(&held::status_json(&cfg)).unwrap_or_default());
+            Ok(true)
+        }
         Some("status") => {
             print!("{}", status::status_text_opts(&cfg, local));
             Ok(true)
@@ -319,10 +422,20 @@ fn main() -> ExitCode {
                 true
             })
         }
-        Some("optimize") => match optimize::optimize(&cfg, optimize::OptOpts { cycles, min_time, batches, jobs, threshold, agent: opts, side }, &bin) {
-            Ok(code) => return ExitCode::from(code),
-            Err(e) => Err(e),
-        },
+        Some("optimize") if sub.as_deref() == Some("pending") => return ExitCode::from(held::pending(&cfg, json)),
+        Some("optimize") if sub.as_deref() == Some("accept") => return ExitCode::from(held::accept(&cfg, json)),
+        Some("optimize") if sub.as_deref() == Some("reject") => return ExitCode::from(held::reject(&cfg, json)),
+        Some("optimize") => {
+            let oo = optimize::OptOpts { cycles, min_time, batches, jobs, threshold, side, round, defer, json, judge, weights, class_slack, prompt_extra, ..optimize::OptOpts::new(opts) };
+            match optimize::optimize(&cfg, oo, &bin) {
+                Ok(code) => return ExitCode::from(code),
+                Err(e) if json => {
+                    eprintln!("{e}");
+                    return ExitCode::from(held::finish(held::Report::new("round", held::EXIT_ERROR, e, None), true));
+                }
+                Err(e) => Err(e),
+            }
+        }
         Some("mcp") => match jail {
             Some(j) => {
                 mcp::serve(&cfg, &j);
