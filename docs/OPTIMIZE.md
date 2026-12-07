@@ -34,7 +34,11 @@ the agent and restores the checkpoint (`.djinnscratch/optimize/checkpoint/`).
 | `--prompt-extra FILE` | notes appended to each round's prompt, re-read at the start of every round |
 | `--bench-wrapper "CMD ARGS"` | the bench backend (see [Bench backends](#bench-backends)) |
 | `--postmortem-agent`, `--ideator-agent`, ... | the post-mortem writer and the ideator (see `cargo djinn` usage) |
+| `--paired`, `--rounds N` | measure each round against the checkpoint's runner, interleaved on pinned CPUs (see [Paired measurement](#paired-measurement)) |
+| `--max-minutes N` | the agent's time limit per round (fractions allowed); a round over it is interrupted and resumable |
+| `--prompt-template FILE`, `--no-history` | replace the built-in round prompt; leave out the history (see [Prompt control](#prompt-control)) |
 | `--round`, `--defer`, `--json` | one round, held for a decision, reported as JSON (see [Driving optimize from a scheduler](#driving-optimize-from-a-scheduler)) |
+| `--round --resume` | continue a round a usage limit or the time limit cut short (see [Resuming a round](#resuming-a-round)) |
 
 ## Acceptance
 
@@ -62,7 +66,8 @@ gain is below minus the slack. Without weights, every point is its own class.
 Sizes may not grow at any point.
 
 With either judge, a result that might clear the bar on a longer measurement
-is measured again with twice the batches before the verdict. Under the
+is measured again with twice the batches (paired: twice the rounds) before
+the verdict. Under the
 default judge that means it beats the threshold but not the noise. Under the
 weighted judge it means the interval contains the bar.
 
@@ -89,8 +94,43 @@ The intervals come from a bootstrap. Each point's batches are resampled per
 side, 2000 times, from a fixed seed, so the same measurements always give the
 same interval. The two sides are timed separately. The interval therefore
 reflects batch-to-batch noise, not drift of the machine between the two
-measurements. On a loaded machine, measure with more batches or pin the
-runner through a [bench backend](#bench-backends).
+measurements. On a loaded machine, use [paired measurement](#paired-measurement).
+
+**Paired statistics** (`--paired`). Each round of each point gives a ratio,
+candidate over yardstick. A point's estimate is the mean of the ln ratios
+over its rounds. With several machine types (a wrapper reported them), it is
+the mean over the types, which count equally. The bootstrap resamples rounds
+within each point and type. The point's `old_ns` is the yardstick's median,
+and its `new_ns` that times the estimated ratio. The summed and weighted
+gains are formed from these as above. Under `--judge default`, the yardstick
+side counts as the current timing with no spread, and the candidate side as
+the yardstick's median times each round's ratio. The bar is then the
+threshold, or the spread of the ratios if that is larger.
+
+## Paired measurement
+
+`--paired` (on `optimize` and `bench`) measures the candidate against a
+yardstick runner instead of on its own:
+
+- In `optimize`, the yardstick is the checkpoint's solution.
+- In `bench --paired --against checkpoint|DIR`, it is the checkpoint's
+  solution, or DIR (a solution directory, or a crate or jail holding one).
+
+Both runners are built from one build slot (`.djinnscratch/bench/slot`) with
+their paths remapped, so the same code gives the same binary. Yardstick
+runners are cached by solution, sources, workload and `RUSTFLAGS`. The
+protocol is `abba/1`:
+
+- per point, on its own pinned physical core (with `taskset`; SMT siblings
+  left idle; `--jobs` points at a time);
+- `--rounds N` rounds (default 3) of yardstick, candidate, candidate,
+  yardstick;
+- each run lasts `--min-time` seconds in `--batches` batches, and its time
+  is the median of those batches;
+- each side's time in a round is the faster of its two runs, and the round's
+  ratio is candidate over yardstick.
+
+Machine drift between rounds cancels in the ratio.
 
 ## Agents and credentials
 
@@ -131,6 +171,116 @@ By default the generated runner runs on this machine.
 The last line of the wrapper's standard output must be the runner's JSON
 report. The command-line flag applies to this process only. The environment
 variable also reaches the agent's `./bench` in the jail.
+
+### The paired wrapper contract
+
+With `--paired`, the wrapper runs a whole paired measurement as one job:
+`CMD ARGS --djinn-paired-job JOB.json`. The job file:
+
+```json
+{ "protocol": "abba/1",
+  "yardstick": "/abs/path/yardstick-runner", "candidate": "/abs/path/candidate-runner",
+  "min_time": 5.0, "batches": 5, "rounds": 3, "jobs": 4, "points": [1, 2, 3] }
+```
+
+Both runners are self-contained release executables that take
+`<min_time> <batches> <jobs> <point>`. Each prints one JSON line:
+`{"points":[{"id","iters","ns_per_iter":[...],"size","hash"}],"total_secs"}`.
+
+The last line of the wrapper's standard output must be the result:
+
+```json
+{ "points": [
+  { "id": 1,
+    "yard_ns": [102.1, 101.7, 103.0], "cand_ns": [91.0, 90.8, 92.2],
+    "types": { "c7i": { "yard_ns": [...], "cand_ns": [...] },
+               "c7a": { "yard_ns": [...], "cand_ns": [...] } },
+    "size": 1234, "yard_size": 1250,
+    "hash": "00ab...16 hex", "yard_hash": "00ab...",
+    "iters": 4096 } ] }
+```
+
+In the result:
+
+- `yard_ns` and `cand_ns` hold one entry per round, matched by position.
+- With machine types, give `types` instead (or as well). Then `yard_ns` and
+  `cand_ns` may be empty.
+- `size`, `hash` and `iters` are optional. A hash is 16 hex digits in a
+  string.
+
+`cargo djinn paired-job JOB.json` runs a job here and prints exactly this
+result (one type, no `types`). A remote wrapper can therefore copy the two
+runners and the job file to another machine, run `cargo djinn paired-job`
+there with the paths rewritten, and print its output. A fleet backend can
+run the job on several machine types and merge the per-type rounds under
+`types`.
+
+## Prompt control
+
+`--prompt-template FILE` replaces the built-in round prompt. The file is text
+with `{{placeholder}}`s. It is checked when `optimize` starts: an unknown
+placeholder is an error. It is re-read at every round.
+
+| Placeholder | Value |
+|---|---|
+| `{{default}}` | the built-in round prompt in full |
+| `{{head}}` | the built-in prompt's main part: role, workload, timing, acceptance rule, toolbox, hand-over rules |
+| `{{backend}}`, `{{crate}}` | Aeneas or Verus; the crate's name |
+| `{{solution_dir}}`, `{{proof_main}}`, `{{proof_helpers}}`, `{{spec}}` | the crate paths the agent works with, relative to the jail |
+| `{{workload_path}}`, `{{workload_source}}` | the workload function's path and its module's source |
+| `{{goal}}` | what better means for this workload |
+| `{{timing}}`, `{{bench_summary}}`, `{{bench_table}}` | the current timing: summary line and per-point table; each alone |
+| `{{acceptance}}`, `{{threshold}}`, `{{min_time}}` | the acceptance rule in words; the bar in percent; seconds per point |
+| `{{toolbox}}` | the toolbox table |
+| `{{idea}}` | the ideator's suggested direction, as a section (empty without one) |
+| `{{history}}`, `{{attempts}}`, `{{postmortems}}` | the earlier attempts and post-mortems; each section alone |
+| `{{baseline}}` | the timing before any attempt |
+| `{{previous_analysis}}` | the note about `PREVIOUS_ANALYSIS.md` (empty without one) |
+| `{{extra}}`, `{{notes}}` | the `--prompt`/`--prompt-file` text; the `--prompt-extra` text |
+| `{{cycle}}` | the round's number |
+
+`--no-history` leaves out the earlier attempts, the post-mortems and the
+previous round's hand-over (no `PREVIOUS_ANALYSIS.md` in the jail). In a
+template, `{{history}}`, `{{attempts}}`, `{{postmortems}}` and
+`{{previous_analysis}}` are then empty. A scheduler that keeps its own
+history can pass it through `--prompt-extra` and `{{notes}}`.
+
+## Resuming a round
+
+A round can be cut short in two ways, and both leave it resumable:
+
+- the agent stops on an API error, such as a usage limit (exit 5);
+- `--max-minutes` expires (exit 14).
+
+The jail and the agent's session id are recorded in
+`.djinnscratch/optimize/resumable.json`. The round's JSON carries them as
+`round.resume`, and `status --json` as `resumable`. The crate stays at the
+checkpoint.
+
+`cargo djinn optimize --round --resume` continues that round (`--resume`
+implies `--round`):
+
+- It runs in the same jail, with the files as the agent left them.
+- It continues the same session where there is one: Claude Code is started
+  with `--resume <session>` and told to continue. A custom agent gets the
+  session in `DJINN_RESUME_SESSION`, and reports one by printing a JSON line
+  with a `session_id` field.
+- Without a session, a fresh session gets the round's prompt again.
+- The credentials and other options given now apply, for example another
+  `--agent-env-file` after a usage limit.
+
+The resumed round then ends like any other: accepted, rejected, held with
+`--defer`, or cut short again. Its record counts `resumes`, and its cost and
+tokens cover every run.
+
+Two conditions refuse or discard a resume:
+
+- If the checkpoint changed since the round was cut short, `--resume`
+  refuses with exit 13 (stale `checkpoint`).
+- A new round without `--resume` discards the resumable round.
+
+Resuming a session works for `claude` and custom agents. Codex and omp
+rounds can only be continued in a fresh session.
 
 ## Driving optimize from a scheduler
 
@@ -197,13 +347,13 @@ re-measures.
 | 0 | accepted | landed | discarded | nothing held |
 | 1 | error | error (the round stays held) | error | unreadable record |
 | 2 | bad command line | bad command line | bad command line | bad command line |
-| 5 | the agent stopped on an API error (a usage limit) | | | |
+| 5 | the agent stopped on an API error (a usage limit); resumable | | | |
 | 10 | rejected (did not verify, not better, the agent failed) | | | |
 | 11 | held (`--defer`) | | | a round is held |
 | 12 | refused: a round is held | | | |
-| 13 | | refused: stale measurement | | |
-| 14 | interrupted (Ctrl-C) | | | |
-| 15 | | nothing held | nothing held | |
+| 13 | `--resume`: refused, the checkpoint moved | refused: stale measurement | | |
+| 14 | interrupted (Ctrl-C, or `--max-minutes`: then resumable) | | | |
+| 15 | `--resume`: nothing to resume | nothing held | nothing held | |
 
 `implement` and `clean` also exit 12 while a round is held. Plain `optimize`
 (without `--round`) keeps its old statuses: 0 if some round was ever
@@ -220,7 +370,8 @@ standard error.
   "schema": "cargo-djinn.optimize/1",
   "command": "round",            // round | pending | accept | reject
   "outcome": "held",             // accepted | rejected | held | refused_pending | refused_stale |
-                                 // interrupted | api_error | nothing_held | none_held | discarded | error
+                                 // interrupted | api_error | nothing_held | none_held | discarded |
+                                 // nothing_to_resume | error
   "exit_code": 11,
   "message": "round 3: held (advice: accepted (4.1% better))",
   "round": {
@@ -260,6 +411,44 @@ In this object:
 - `fingerprints` are taken when the round ends. After `accept`, they describe
   the new checkpoint.
 
+**Additions within `cargo-djinn.optimize/1`.** These fields are all optional,
+so a reader of the first version can ignore them.
+
+- `round.resume`, for a round cut short (exit 5 or 14):
+  `{ "cycle", "job", "jail", "agent", "model", "session_id", "reason"
+  ("api_error" | "time_limit"), "detail", "cost_usd", "tokens_in",
+  "tokens_out", "elapsed_secs", "resumes", "idea_id", "checkpoint",
+  "suspended_at" }`.
+- `round.resumes`: how often the round was continued.
+- On every measured point (`round.baseline.points[]` and
+  `round.candidate.points[]`):
+  - `ns_per_iter`: every sample (the batches; paired: the candidate's time
+    per round);
+  - `size` and `hash` (16 hex digits) when the workload reports them;
+  - paired only: `yard_ns` (the yardstick's time per round), `ratios`
+    (candidate over yardstick per round, over every machine type),
+    `yard_size`, `yard_hash`, and `types` (`{ "<type>": { "yard_ns",
+    "cand_ns" } }`) when a wrapper reported machine types.
+- `round.candidate.paired: true` marks a paired round. `round.candidate` is
+  then the full paired measurement, and `round.baseline` the yardstick's
+  side in the unpaired form.
+- On each point of `round.stats.points[]`:
+  - `old_hash`, `new_hash`;
+  - `old_q` and `new_q`: min, 25%, median, 75%, max of each side's samples;
+  - paired only: `rounds`, `ratio_q`, and `types`, which gives per machine
+    type `{ "machine_type", "rounds", "gain", "lo", "hi", "yard_q",
+    "cand_q" }`.
+- `round.stats.paired`.
+- `status --json`: `resumable`.
+
+**`cargo djinn bench --json`** prints
+`{ "schema": "cargo-djinn.bench/1", "ok": true, "paired": false, "line",
+"measurement" }`. With `--paired`, it also carries `"against": DIR` and
+`"stats"` (the paired statistics, as `round.stats`). On an error it prints
+`{ "schema", "ok": false, "error" }` and exits 1. A scheduler can take its
+own baseline with `bench --json`, or compare any two solutions with
+`bench --paired --against DIR --json`.
+
 `cargo djinn status --json` reports the state for a scheduler:
 
 - the last verify (`pass`, `stage`, unimplemented functions, whether the
@@ -267,6 +456,7 @@ In this object:
 - the optimize history in brief;
 - the checkpoint's and the crate's fingerprints;
 - the held round (or `null`);
+- the resumable round (or `null`);
 - the agent jobs.
 
 ### Testing a scheduler without an LLM
@@ -286,6 +476,21 @@ cargo djinn optimize --round --defer --json --agent-cmd ./stub.sh --min-time 0.5
 
 `rust-djinn/cargo-djinn/tests/cli_held.rs` tests the refusals, `pending`,
 `reject`, stale `accept`, the JSON and the exit statuses on a crate with no
-verifier. It also holds an ignored test of the whole loop:
-`DJINN_E2E_CRATE=<scratch copy of a verified crate> cargo test -p cargo-djinn
---test cli_held -- --ignored`.
+verifier. `tests/cli_bench.rs` tests `bench --json`, and
+`bench --paired --against`, both here and through a wrapper that reports
+two machine types. Two ignored tests in `cli_held.rs` run the whole loop with
+stub agents on a scratch copy of a verified crate:
+
+- `round_defer_accept_reject` covers `--defer`, `accept` and `reject`;
+- `paired_time_limit_resume_template` covers `--paired`, `--max-minutes`,
+  `--resume` after the time limit and after a usage limit,
+  `--prompt-template` and `--no-history`.
+
+Run them with:
+
+```sh
+DJINN_E2E_CRATE=<scratch copy> cargo test -p cargo-djinn --test cli_held -- --ignored
+```
+
+To simulate a usage limit, a stub prints a Claude-style result line:
+`{"type":"result","is_error":true,"result":"You have hit your limit","session_id":"S1"}`.
