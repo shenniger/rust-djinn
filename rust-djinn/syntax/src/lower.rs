@@ -942,7 +942,7 @@ impl<'a> L<'a> {
                                 self.pattern_names.push(lean.clone());
                                 lean_binders.push(lean.clone());
                                 self.seen_types.push(fty.clone());
-                                let term = if builtin { lean.clone() } else { view_term(&lean, fty) };
+                                let term = if builtin { lean.clone() } else { view_term(&lean, fty, self.names) };
                                 binds.push((b.clone(), term, SType::Of(fty.clone())));
                             }
                         }
@@ -1898,7 +1898,7 @@ impl<'a> L<'a> {
                 let (_, fty) = sdef.fields.iter().find(|(n, _)| n == f).ok_or_else(|| Error::new(span, format!("`{sname}` has no field `{f}`")))?;
                 self.uses_types = true;
                 let base = if is_atom(&t) { t } else { format!("({t})") };
-                (view_term(&format!("{base}.{}", lean_ident(f)), fty), SType::Of(fty.clone()))
+                (view_term(&format!("{base}.{}", lean_ident(f)), fty, self.names), SType::Of(fty.clone()))
             }
             ExprKind::Index(s, i) => {
                 let (st, et) = self.seq(s)?;
@@ -1920,6 +1920,8 @@ impl<'a> L<'a> {
                     _ => return err("index must be an integer".into()),
                 };
                 self.guards.push(guard);
+                // `a[i]![j]!` does not parse: Mathlib's `![` (vector notation) is one token
+                let st = if st.ends_with("]!") { format!("({st})") } else { st };
                 (format!("{st}[{idx}]!"), et)
             }
             ExprKind::Slice(s, a, b) => {
@@ -2670,13 +2672,27 @@ mod bit_tests {
     }
 
     #[test]
+    fn indexing_twice_parenthesizes_the_inner_index() {
+        let l = lowered("djinn! { pub rel h(v: &Vec<Vec<bool>>, c: int, i: int) -> r: bool { r == v[c][i]; } }");
+        assert!(l[0].spec[0].contains("(v[c.toNat]!)[i.toNat]!"), "{}", l[0].spec[0]);
+    }
+
+    #[test]
+    fn nested_sequence_views_name_the_element_type() {
+        // `(v.val.map f)[i]!`: Lean elaborates `f` before it knows the element type, so the
+        // binder's type is written out
+        let t = crate::ast::RType::Seq(Box::new(crate::ast::RType::Seq(Box::new(crate::ast::RType::Int { signed: false, bits: 32 }), crate::ast::SeqKind::Vec)), crate::ast::SeqKind::Vec);
+        assert_eq!(crate::types::view_of("v", &t, &crate::types::TypeNames::new()), "(v.val.map (fun (y : alloc.vec.Vec U32) => y.val))");
+    }
+
+    #[test]
     fn maps_of_strings_are_viewed_entrywise() {
         use crate::ast::{RType, SeqKind};
         let t = RType::Map(Box::new(RType::Seq(Box::new(RType::Int { signed: false, bits: 8 }), SeqKind::String)), Box::new(RType::Int { signed: false, bits: 8 }));
         assert_eq!(crate::types::view_type(&t, &Default::default()), "List (List U8 × U8)");
-        assert_eq!(crate::types::view_of("m", &t), "(m.entries.map (fun y => ((Djinn.Vocab.bytes y.1), y.2)))");
+        assert_eq!(crate::types::view_of("m", &t, &crate::types::TypeNames::new()), "(m.entries.map (fun (y : String × U8) => ((Djinn.Vocab.bytes y.1), y.2)))");
         let t = RType::Map(Box::new(RType::Int { signed: false, bits: 32 }), Box::new(RType::Int { signed: false, bits: 64 }));
-        assert_eq!(crate::types::view_of("m", &t), "m.entries");
+        assert_eq!(crate::types::view_of("m", &t, &crate::types::TypeNames::new()), "m.entries");
     }
 
     #[test]

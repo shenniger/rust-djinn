@@ -175,8 +175,10 @@ pub fn spec_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
             s.push_str(&format!(
                 // first without unfolding the callees' relations: the spelled-out
                 // precondition and the guards are usually enough, and a smaller
-                // context keeps omega out of trouble; then with everything unfolded
-                "termination_by {measure}\ndecreasing_by all_goals (simp_wf; (try simp only [List.getElem!_eq_getElem?_getD] at *); first | ((try simp only [{lens}] at *); omega) | ({unfold} (try simp only [{lens}] at *); omega))\n"
+                // context keeps omega out of trouble; then with everything unfolded;
+                // last, for a measure with an `if` (`2 * k + if out { 1 } else { 0 }`),
+                // which omega does not see through: split it and use the branch's facts
+                "termination_by {measure}\ndecreasing_by all_goals (simp_wf; (try simp only [List.getElem!_eq_getElem?_getD] at *); first | ((try simp only [{lens}] at *); omega) | ({unfold} (try simp only [{lens}] at *); omega) | ({unfold} (try simp only [{lens}] at *); (repeat' split) <;> (try simp_all) <;> omega))\n"
             ));
         }
         if !d.choices.is_empty() {
@@ -443,7 +445,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
         let impl_name = cx.impl_names.get(&d.name).cloned().unwrap_or_else(|| format!("{}.{}", cx.ns, d.name));
         let params = binders(cx, &d.impl_params, false);
         let pnames = names(&d.impl_params);
-        let in_views: Vec<String> = d.impl_params.iter().map(|(n, t)| view_of(&lean_ident(n), t)).collect();
+        let in_views: Vec<String> = d.impl_params.iter().map(|(n, t)| view_of(&lean_ident(n), t, cx.type_names)).collect();
         let outs: Vec<(String, RType)> = {
             let mut o = Vec::new();
             let ret = d.outputs.iter().find(|(n, _)| !d.impl_params.iter().any(|(p, _)| p == n));
@@ -460,7 +462,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
             }
             o
         };
-        let out_views: Vec<String> = outs.iter().map(|(n, t)| view_of(&lean_ident(n), t)).collect();
+        let out_views: Vec<String> = outs.iter().map(|(n, t)| view_of(&lean_ident(n), t, cx.type_names)).collect();
         v.push(Obligation {
             name: format!("{}.impl_correct", d.name),
             doc: "GUARANTEE: the implementation meets the relation, TERMINATES and NEVER\n    PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is\n    `Aeneas.Std.WP.spec`, which is inhabited only by `ok`.".into(),
@@ -497,7 +499,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
                 // returns a tuple, and the postcondition is `WP.uncurry'` of it —
                 // take the tuple apart and give each output in its view
                 let xs: Vec<String> = (0..outs.len()).map(|k| format!("x_{k}_")).collect();
-                let views: Vec<String> = outs.iter().zip(&xs).map(|((_, t), x)| view_of(x, t)).collect();
+                let views: Vec<String> = outs.iter().zip(&xs).map(|((_, t), x)| view_of(x, t, cx.type_names)).collect();
                 format!(
                     "by\n  intro {pnames} h_pre_\n  have h_impl_ := {}.impl_correct {pnames} h_pre_\n  rw [Aeneas.Std.WP.spec_equiv_exists] at h_impl_\n  obtain ⟨⟨{}⟩, _, h_post_⟩ := h_impl_\n  exact ⟨{}, h_post_⟩",
                     d.name,
@@ -658,7 +660,7 @@ pub fn obligations_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
         s.push_str("    against the type `Statements.lean` gives `X`, in the kernel, and builds\n");
         s.push_str("    `Proofs` and `Statements` only. This file shows the pinned statements. -/\n");
     }
-    s.push_str(&format!("import {0}.Spec\n{1}import {0}.Proofs\n\nopen Aeneas Std\nopen {0}.Spec\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
+    s.push_str(&format!("import {0}.Spec\n{1}import {0}.Proofs\n\nopen Aeneas Std\nopen {0}.Spec\n-- as in Spec: `decide P` on a relation takes the classical instance\nopen scoped Classical\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
     s.push_str(&obligation_decls(cx, decls, false));
     s.push_str(&format!("end {}.Obligations\n", cx.ns));
     s
@@ -708,7 +710,7 @@ pub fn statements_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
         s.push_str("    The obligations of `Obligations.lean`, elaborated without `Proofs`: the\n");
         s.push_str("    axiom audit requires each theorem there to state exactly this. -/\n");
     }
-    s.push_str(&format!("import {0}.Spec\n{1}import {0}.Vocab\n\nopen Aeneas Std\nopen {0}.Spec\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
+    s.push_str(&format!("import {0}.Spec\n{1}import {0}.Vocab\n\nopen Aeneas Std\nopen {0}.Spec\n-- as in Spec: `decide P` on a relation takes the classical instance\nopen scoped Classical\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Obligations\n\n", cx.ns, code_import(cx)));
     s.push_str(&obligation_decls(cx, decls, true));
     s.push_str(&format!("end {}.Obligations\n", cx.ns));
     s
@@ -724,7 +726,7 @@ pub fn proofs_skeleton(cx: &EmitCx, decls: &[Lowered]) -> String {
     s.push_str("/-  Proofs.lean — the implementer's file. Written once by `cargo djinn\n");
     s.push_str("    translate`, never overwritten. Replace every `sorry`; add any helper\n");
     s.push_str("    lemmas you need (loop invariants, bridging lemmas) in this file. -/\n");
-    s.push_str(&format!("import Aeneas\nimport {0}.Spec\nimport {0}.Vocab\n{1}\nopen Aeneas Std Result\nopen {0}.Spec\nopen Djinn.Vocab\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Proofs\n\n", cx.ns, code_import(cx)));
+    s.push_str(&format!("import Aeneas\nimport {0}.Spec\nimport {0}.Vocab\n{1}\nopen Aeneas Std Result\nopen {0}.Spec\nopen Djinn.Vocab\n-- as in Spec: `decide P` on a relation takes the classical instance\nopen scoped Classical\n\nset_option maxHeartbeats 1000000\n\nnamespace {0}.Proofs\n\n", cx.ns, code_import(cx)));
     for d in decls {
         s.push_str(&format!("/-! ## {} -/\n\n", d.name));
         for o in obligations(cx, d) {
