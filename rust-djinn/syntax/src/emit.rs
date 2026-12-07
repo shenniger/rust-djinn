@@ -175,8 +175,10 @@ pub fn spec_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
             s.push_str(&format!(
                 // first without unfolding the callees' relations: the spelled-out
                 // precondition and the guards are usually enough, and a smaller
-                // context keeps omega out of trouble; then with everything unfolded
-                "termination_by {measure}\ndecreasing_by all_goals (simp_wf; (try simp only [List.getElem!_eq_getElem?_getD] at *); first | ((try simp only [{lens}] at *); omega) | ({unfold} (try simp only [{lens}] at *); omega))\n"
+                // context keeps omega out of trouble; then with everything unfolded;
+                // last, for a measure with an `if` (`2 * k + if out { 1 } else { 0 }`),
+                // which omega does not see through: split it and use the branch's facts
+                "termination_by {measure}\ndecreasing_by all_goals (simp_wf; (try simp only [List.getElem!_eq_getElem?_getD] at *); first | ((try simp only [{lens}] at *); omega) | ({unfold} (try simp only [{lens}] at *); omega) | ({unfold} (try simp only [{lens}] at *); (repeat' split) <;> (try simp_all) <;> omega))\n"
             ));
         }
         if !d.choices.is_empty() {
