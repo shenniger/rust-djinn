@@ -167,6 +167,9 @@ pub struct Usage {
     /// unknown until the `result` event — the counts and the estimate are a
     /// lower bound.
     pub input_only: bool,
+    /// The agent's session, to resume it: Claude Code's `session_id`, Codex's thread id, or the `session_id` field
+    /// of any JSON line a custom agent prints (the last one wins).
+    pub session_id: Option<String>,
 }
 
 impl Usage {
@@ -225,7 +228,11 @@ pub fn summarize_log(path: &PathBuf, model_hint: Option<&str>) -> Usage {
         if v["type"] == "thread.started" {
             if let Some(t) = v["thread_id"].as_str() {
                 codex_thread = Some(t.to_string());
+                u.session_id = Some(t.to_string());
             }
+        }
+        if let Some(sid) = v["session_id"].as_str().filter(|s| !s.is_empty()) {
+            u.session_id = Some(sid.to_string());
         }
         // Claude Code stream-json
         if v["type"] == "system" && v["subtype"] == "init" {

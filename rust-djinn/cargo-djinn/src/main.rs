@@ -77,6 +77,7 @@ fn usage() -> ExitCode {
            [--ideator-agent claude|codex|none] [--ideator-every K] [--ideator-after-stalls M] [--ideator-model M]
            [--ideator-effort E] [--ideator-max-turns N]
            [--judge default|weighted] [--weights FILE] [--class-slack PCT] [--prompt-extra FILE] [--bench-wrapper CMD]
+           [--paired [--rounds N]] [--max-minutes N] [--prompt-template FILE] [--no-history]
            (hill-climb on the workload under the verifier; Ctrl-C reverts to the last known-good state;
             a restart resumes the history: --cycles and --limit count every run; exit 5 on an agent API error;
             a post-mortem after every round, by the round's agent unless --postmortem-agent says otherwise;
@@ -84,6 +85,9 @@ fn usage() -> ExitCode {
   optimize --round [--defer] [--json] [opts]   exactly one round; --defer: the measured round is HELD (the judge's verdict
                                                is advice) for accept/reject. Exit: 0 accepted, 10 rejected, 11 held,
                                                12 refused (a round is held), 14 interrupted, 5 agent API error, 1 error
+  optimize --round --resume [--json] [opts]   continue the round an API error (exit 5) or --max-minutes (exit 14) cut
+                                               short: the same jail and agent session (claude --resume), on the
+                                               credentials given now (--agent-env-file); refused (13) if the checkpoint moved
   optimize pending [--json]                    the held round (exit 11), or none (exit 0)
   optimize accept [--json]                     land the held round: verify its jail against the checkpoint, checkpoint it
                                                (exit 0; 13 refused: stale measurement; 15 nothing held; 1 error)
@@ -203,6 +207,10 @@ fn main() -> ExitCode {
     let mut paired = false;
     let mut against: Option<String> = None;
     let mut rounds = 3usize;
+    let mut max_minutes: Option<f64> = None;
+    let mut resume = false;
+    let mut prompt_template: Option<PathBuf> = None;
+    let mut no_history = false;
     let mut job_id: Option<String> = None;
     let mut sb = smoke::Bounds::default();
     let mut cycles: Option<usize> = None;
@@ -320,6 +328,19 @@ fn main() -> ExitCode {
                 against = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c });
                 paired = true;
             }
+            "--max-minutes" => {
+                let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                match v.parse::<f64>() {
+                    Ok(m) if m > 0.0 => max_minutes = Some(m),
+                    _ => {
+                        eprintln!("--max-minutes expects a positive number of minutes");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--resume" => resume = true,
+            "--prompt-template" => prompt_template = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
+            "--no-history" => no_history = true,
             "--rounds" => rounds = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(3).max(1), Err(c) => return c },
             "--round" => round = true,
             "--defer" => defer = true,
@@ -398,8 +419,12 @@ fn main() -> ExitCode {
         (_, None) | (Some("optimize"), Some("accept" | "reject" | "pending")) => {}
         _ => return usage(),
     }
-    if (round || defer) && (cmd.as_deref() != Some("optimize") || sub.is_some()) {
-        eprintln!("--round and --defer belong to `cargo djinn optimize`");
+    if against.is_some() && cmd.as_deref() != Some("bench") {
+        eprintln!("--against belongs to `cargo djinn bench --paired` (optimize measures against its checkpoint)");
+        return ExitCode::from(2);
+    }
+    if (round || defer || resume || prompt_template.is_some() || no_history) && (cmd.as_deref() != Some("optimize") || sub.is_some()) {
+        eprintln!("--round, --defer, --resume, --prompt-template and --no-history belong to `cargo djinn optimize`");
         return ExitCode::from(2);
     }
     let mut cfg = match load_config_with_features(&manifest, backend, no_default_features, &features_cli) {
@@ -526,7 +551,7 @@ fn main() -> ExitCode {
         Some("optimize") if sub.as_deref() == Some("accept") => return ExitCode::from(held::accept(&cfg, json)),
         Some("optimize") if sub.as_deref() == Some("reject") => return ExitCode::from(held::reject(&cfg, json)),
         Some("optimize") => {
-            let oo = optimize::OptOpts { cycles, min_time, batches, jobs, threshold, side, round, defer, json, judge, weights, class_slack, prompt_extra, ..optimize::OptOpts::new(opts) };
+            let oo = optimize::OptOpts { cycles, min_time, batches, jobs, threshold, side, round, defer, json, judge, weights, class_slack, prompt_extra, paired, rounds, max_minutes, resume, prompt_template, no_history, ..optimize::OptOpts::new(opts) };
             match optimize::optimize(&cfg, oo, &bin) {
                 Ok(code) => return ExitCode::from(code),
                 Err(e) if json => {

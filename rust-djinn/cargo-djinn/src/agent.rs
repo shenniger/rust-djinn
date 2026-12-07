@@ -52,12 +52,14 @@ pub struct Opts {
     /// `--agent-env KEY=VALUE` / `--agent-env-file FILE`: set in the agent's environment (credentials: an API
     /// key, a token, a config directory). Never written to run.sh, the job record or any log.
     pub agent_env: Vec<(String, String)>,
+    /// `--max-minutes`: stop the agent after this long (an optimize round's time limit; fractions allowed)
+    pub max_minutes: Option<f64>,
 }
 
 impl Opts {
     /// The defaults: Codex, nothing extra.
     pub fn new(agent: Agent) -> Opts {
-        Opts { agent, model: None, yolo: false, background: false, extra_prompt: None, max_budget_usd: None, effort: None, extra_args: Vec::new(), limit_usd: None, from_scratch: false, agent_cmd: Vec::new(), agent_env: Vec::new() }
+        Opts { agent, model: None, yolo: false, background: false, extra_prompt: None, max_budget_usd: None, effort: None, extra_args: Vec::new(), limit_usd: None, from_scratch: false, agent_cmd: Vec::new(), agent_env: Vec::new(), max_minutes: None }
     }
 }
 
@@ -539,17 +541,23 @@ pub fn clean(cfg: &Config) -> Result<(), String> {
 /// an agent never outlives a driver that died by SIGKILL, SIGHUP or a crash;
 /// background runs and manual `bash run.sh` re-runs have no driver to watch.
 fn run_script(jail: &Path, argv: &[String], log: &Path) -> String {
+    run_script_with(jail, argv, log, "PROMPT.md")
+}
+
+/// `run_script` with the prompt read from `prompt` (a file in the jail).
+fn run_script_with(jail: &Path, argv: &[String], log: &Path, prompt: &str) -> String {
     format!(
         "#!/bin/bash\n# how the agent was invoked; re-run with `bash run.sh`\ncd {jail}\n\
 if [ -n \"$DJINN_DRIVER_PID\" ]; then\n\
   ( while kill -0 \"$DJINN_DRIVER_PID\" 2>/dev/null; do sleep 2; done; echo driver-died > exit-code; date +%s > ended; kill -TERM -$$ 2>/dev/null; sleep 2; kill -KILL -$$ 2>/dev/null ) &\n\
   WATCHDOG=$!\n\
 fi\n\
-date +%s > started\n{cmd} < PROMPT.md 2>&1 | tee -a {log}\necho \"${{PIPESTATUS[0]}}\" > exit-code\ndate +%s > ended\n\
+date +%s > started\n{cmd} < {prompt} 2>&1 | tee -a {log}\necho \"${{PIPESTATUS[0]}}\" > exit-code\ndate +%s > ended\n\
 [ -n \"$WATCHDOG\" ] && kill \"$WATCHDOG\" 2>/dev/null\nexit 0\n",
         jail = sh_quote(&jail.to_string_lossy()),
         cmd = argv.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" "),
-        log = sh_quote(&log.to_string_lossy())
+        log = sh_quote(&log.to_string_lossy()),
+        prompt = sh_quote(prompt)
     )
 }
 
@@ -563,6 +571,12 @@ fn kill_run(pid: u32, jail: &Path, why: &str) {
 }
 
 fn agent_argv(cfg: &Config, opts: &Opts, jail: &Path, bin: &Path, manifest: &Path) -> Vec<String> {
+    agent_argv_resume(cfg, opts, jail, bin, manifest, None)
+}
+
+/// `agent_argv`, continuing the session `resume` (Claude Code: `--resume`; a custom agent gets it in its environment,
+/// `DJINN_RESUME_SESSION`).
+fn agent_argv_resume(cfg: &Config, opts: &Opts, jail: &Path, bin: &Path, manifest: &Path, resume: Option<&str>) -> Vec<String> {
     let s = |x: &str| x.to_string();
     match opts.agent {
         Agent::Custom => {
@@ -581,6 +595,9 @@ fn agent_argv(cfg: &Config, opts: &Opts, jail: &Path, bin: &Path, manifest: &Pat
                 s(".mcp.json"),
                 s("--strict-mcp-config"),
             ];
+            if let Some(sid) = resume {
+                a.extend([s("--resume"), s(sid)]);
+            }
             a.extend(claude_permission_prompts_args());
             a.extend(claude_permission_args(jail, opts.yolo, no_local_runs()));
             if let Some(m) = &opts.model {
@@ -1046,7 +1063,28 @@ pub struct AgentRun {
     pub job: Job,
     pub exit_ok: bool,
     pub interrupted: bool,
+    /// stopped by `Opts::max_minutes` (then `interrupted` too)
+    pub timed_out: bool,
     pub usage: status::Usage,
+}
+
+/// Continue an agent's work in its jail (`run_foreground_with`): after a usage limit, say.
+#[derive(Clone, Debug)]
+pub struct ResumeFrom {
+    pub jail: std::path::PathBuf,
+    /// the agent's session to continue (`Usage::session_id`); `None`: a fresh session on the jail as it is
+    pub session: Option<String>,
+    /// the how-many-th continuation of this jail (names its prompt, script and log)
+    pub n: u32,
+}
+
+/// The prompt of a resumed session.
+pub const RESUME_PROMPT: &str = "Your session was interrupted (a usage limit of the account, or the harness) and has been resumed, possibly on \
+other credentials. Continue the task where you left off; your files in this directory are as you left them.";
+
+/// Agents whose sessions `run_foreground_with` can resume.
+pub fn can_resume_session(a: Agent) -> bool {
+    matches!(a, Agent::Claude | Agent::Custom)
 }
 
 /// Run an agent in a fresh jail with `prompt`, in the foreground, printing
@@ -1056,19 +1094,47 @@ pub struct AgentRun {
 /// `extras`: what an optimize round's jail gets beyond the crate (the toolbox, the previous
 /// round's hand-over).
 pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop: &std::sync::atomic::AtomicBool, label: &str, extras: &crate::jail::JailExtras) -> Result<AgentRun, String> {
+    run_foreground_with(cfg, opts, prompt, bin, stop, label, extras, None)
+}
+
+/// `run_foreground`; with `resume`, in that jail (not a new one), continuing its session when there is one
+/// (`prompt` is then what the resumed agent is told), its prompt, script and log `PROMPT-resume-N.md`,
+/// `run-resume-N.sh`, `agent-resume-N.log`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_foreground_with(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop: &std::sync::atomic::AtomicBool, label: &str, extras: &crate::jail::JailExtras, resume: Option<&ResumeFrom>) -> Result<AgentRun, String> {
     use std::os::unix::process::CommandExt;
     use std::sync::atomic::Ordering;
     let started = now();
     let id = format!("{}-{}-{}", id_time(started), label, opts.agent.name());
-    let jail = crate::jail::create_with(cfg, &id, bin, extras)?;
-    fs::write(jail.join("PROMPT.md"), prompt).map_err(|e| e.to_string())?;
-    let argv = agent_argv(cfg, opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"));
-    let log_path = jail.join("agent.log");
-    let script = run_script(&jail, &argv, &log_path);
-    fs::write(jail.join("run.sh"), &script).map_err(|e| e.to_string())?;
-    eprintln!("jail: {}", jail.display());
+    let (jail, prompt_file, log_name, script_name) = match resume {
+        None => (crate::jail::create_with(cfg, &id, bin, extras)?, "PROMPT.md".to_string(), "agent.log".to_string(), "run.sh".to_string()),
+        Some(r) => {
+            if !r.jail.is_dir() {
+                return Err(format!("the jail to resume, {}, is gone", r.jail.display()));
+            }
+            if r.session.is_some() && !can_resume_session(opts.agent) {
+                return Err(format!("resuming a session is supported for claude and custom agents, not {}", opts.agent.name()));
+            }
+            (r.jail.clone(), format!("PROMPT-resume-{}.md", r.n), format!("agent-resume-{}.log", r.n), format!("run-resume-{}.sh", r.n))
+        }
+    };
+    fs::write(jail.join(&prompt_file), prompt).map_err(|e| e.to_string())?;
+    let session = resume.and_then(|r| r.session.clone());
+    let argv = agent_argv_resume(cfg, opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"), session.as_deref());
+    let log_path = jail.join(&log_name);
+    let script = run_script_with(&jail, &argv, &log_path, &prompt_file);
+    fs::write(jail.join(&script_name), &script).map_err(|e| e.to_string())?;
+    eprintln!("jail: {}{}", jail.display(), match (resume, &session) {
+        (Some(_), Some(s)) => format!(" (resuming session {s})"),
+        (Some(_), None) => " (continuing in the same jail, a fresh session)".to_string(),
+        _ => String::new(),
+    });
+    let _ = fs::remove_file(jail.join("exit-code"));
     let mut cmd = Command::new("bash");
-    cmd.arg(jail.join("run.sh")).current_dir(&jail);
+    cmd.arg(jail.join(&script_name)).current_dir(&jail);
+    if let Some(s) = &session {
+        cmd.env("DJINN_RESUME_SESSION", s);
+    }
     // the agent's own `lake build` / `lake env lean` calls (verify::lean_threads)
     if let Some((n, _)) = crate::verify::lean_threads(true) {
         cmd.env("LEAN_NUM_THREADS", n.to_string());
@@ -1093,12 +1159,22 @@ pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop:
         std::thread::spawn(move || monitor(&cfg, &job, done))
     };
     let mut interrupted = false;
+    let mut timed_out = false;
+    let t0 = std::time::Instant::now();
     let exit_ok = loop {
         if stop.load(Ordering::SeqCst) {
             eprintln!("\ninterrupted: stopping the agent (pid {})", child.id());
             kill_run(child.id(), &jail, "interrupted");
             let _ = child.wait();
             interrupted = true;
+            break false;
+        }
+        if opts.max_minutes.is_some_and(|m| t0.elapsed().as_secs_f64() >= m * 60.0) {
+            eprintln!("\nthe round's time limit ({} min) is up: stopping the agent (pid {})", opts.max_minutes.unwrap(), child.id());
+            kill_run(child.id(), &jail, "timeout");
+            let _ = child.wait();
+            interrupted = true;
+            timed_out = true;
             break false;
         }
         match child.try_wait() {
@@ -1112,7 +1188,7 @@ pub fn run_foreground(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, stop:
     let _ = sup.join();
     let _ = mon.join();
     let usage = status::summarize_log(&log_path, job.model.as_deref());
-    Ok(AgentRun { job, exit_ok, interrupted, usage })
+    Ok(AgentRun { job, exit_ok, interrupted, timed_out, usage })
 }
 
 /// What one invocation of the agent answered.

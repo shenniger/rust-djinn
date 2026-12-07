@@ -81,6 +81,18 @@ pub struct OptOpts {
     pub class_slack: f64,
     /// `--prompt-extra FILE`: re-read at the start of every round and appended to its prompt
     pub prompt_extra: Option<PathBuf>,
+    /// `--paired`: measure each round against the checkpoint's runner (`bench::measure_paired`)
+    pub paired: bool,
+    /// `--rounds N`: rounds of ABBA per point when paired
+    pub rounds: usize,
+    /// `--max-minutes N`: the agent's time limit per round (fractions allowed)
+    pub max_minutes: Option<f64>,
+    /// `--resume`: continue the round an API error or the time limit cut short (`held::Resumable`); implies `round`
+    pub resume: bool,
+    /// `--prompt-template FILE`: the round prompt, with `{{placeholders}}` (`PROMPT_PLACEHOLDERS`)
+    pub prompt_template: Option<PathBuf>,
+    /// `--no-history`: no earlier attempts, post-mortems or previous hand-over in the prompt
+    pub no_history: bool,
 }
 
 /// The acceptance rule.
@@ -113,7 +125,7 @@ impl Judge {
 impl OptOpts {
     /// One round's worth of defaults around `agent`.
     pub fn new(agent: Opts) -> OptOpts {
-        OptOpts { cycles: None, min_time: 5.0, batches: 5, jobs: 4, threshold: 0.03, agent, side: Side::default(), round: false, defer: false, json: false, judge: Judge::Default, weights: None, class_slack: crate::stats::CLASS_SLACK, prompt_extra: None }
+        OptOpts { cycles: None, min_time: 5.0, batches: 5, jobs: 4, threshold: 0.03, agent, side: Side::default(), round: false, defer: false, json: false, judge: Judge::Default, weights: None, class_slack: crate::stats::CLASS_SLACK, prompt_extra: None, paired: false, rounds: 3, max_minutes: None, resume: false, prompt_template: None, no_history: false }
     }
 }
 
@@ -592,6 +604,8 @@ struct RoundCtx<'a> {
     idea: Option<&'a Idea>,
     /// the jail holds `PREVIOUS_ANALYSIS.md`
     has_previous_analysis: bool,
+    /// the round's number
+    cycle: usize,
 }
 
 fn clip_chars(s: &str, n: usize) -> String {
@@ -602,11 +616,9 @@ fn clip_chars(s: &str, n: usize) -> String {
     }
 }
 
-/// The prompt's "Earlier attempts" and "Post-mortems" sections.
-fn history_sections(log: &OptimizeLog) -> String {
+/// The prompt's "Earlier attempts" section (with the baseline line).
+fn attempts_section(log: &OptimizeLog) -> String {
     let mut p = String::new();
-    let with_pm: Vec<&Attempt> = log.attempts.iter().rev().filter(|a| a.postmortem.is_some()).collect();
-    let (full, older) = with_pm.split_at(with_pm.len().min(FULL_POSTMORTEMS));
     p.push_str("\n## Earlier attempts (do not repeat what failed)\n\n");
     for a in log.attempts.iter().filter(|a| a.verdict != API_ERROR_VERDICT) {
         let t = a.ns.map(|n| format!(" — measured {}", fmt_ns(n))).unwrap_or_default();
@@ -616,6 +628,14 @@ fn history_sections(log: &OptimizeLog) -> String {
         }
     }
     p.push_str(&format!("\nBaseline before any attempt: {}.\n", fmt_ns(log.baseline_ns)));
+    p
+}
+
+/// The prompt's "Post-mortems" section (empty without post-mortems).
+fn postmortems_section(log: &OptimizeLog) -> String {
+    let mut p = String::new();
+    let with_pm: Vec<&Attempt> = log.attempts.iter().rev().filter(|a| a.postmortem.is_some()).collect();
+    let (full, older) = with_pm.split_at(with_pm.len().min(FULL_POSTMORTEMS));
     if !with_pm.is_empty() {
         p.push_str("\n## Post-mortems (newest first)\n\nWritten from each round's transcript and measurement. Treat these as measurements, not opinions.\n\n");
         for a in full {
@@ -639,12 +659,142 @@ fn history_sections(log: &OptimizeLog) -> String {
     p
 }
 
-fn prompt(cfg: &Config, opts: &OptOpts, current: &Measurement, log: &OptimizeLog, ctx: &RoundCtx, extra: Option<&str>, notes: Option<&str>) -> String {
+/// The prompt's "Earlier attempts" and "Post-mortems" sections.
+#[cfg(test)]
+fn history_sections(log: &OptimizeLog) -> String {
+    format!("{}{}", attempts_section(log), postmortems_section(log))
+}
+
+/// The placeholders of `--prompt-template` (`{{name}}`), each with what it holds.
+pub const PROMPT_PLACEHOLDERS: &[(&str, &str)] = &[
+    ("default", "the built-in round prompt in full (everything below, assembled)"),
+    ("head", "the built-in prompt's main part: the role, the workload, the timing, the acceptance rule, the toolbox, the hand-over rules"),
+    ("backend", "Aeneas or Verus"),
+    ("crate", "the crate's name"),
+    ("solution_dir", "the solution directory, relative to the jail"),
+    ("proof_main", "the main proof file, relative to the jail"),
+    ("proof_helpers", "the proof helper directory, relative to the jail"),
+    ("spec", "the specification file(s)"),
+    ("workload_path", "the workload function's path, e.g. bench::workload"),
+    ("workload_source", "the source of the workload's module"),
+    ("goal", "what better means for this workload (FASTER, BETTER — ...)"),
+    ("timing", "the current timing: the bench summary line (and the per-point table for several points)"),
+    ("bench_summary", "the bench summary line alone"),
+    ("bench_table", "the per-point table (empty for a single workload)"),
+    ("acceptance", "the acceptance rule in words"),
+    ("threshold", "the bar in percent, e.g. 3.0"),
+    ("min_time", "seconds per point of a measurement"),
+    ("toolbox", "the toolbox table"),
+    ("idea", "the ideator's suggested direction, as a section (empty without one)"),
+    ("history", "the earlier attempts and the post-mortems (empty with --no-history or before any attempt)"),
+    ("attempts", "the earlier attempts section alone"),
+    ("postmortems", "the post-mortems section alone"),
+    ("baseline", "the timing before any attempt"),
+    ("previous_analysis", "the note that PREVIOUS_ANALYSIS.md holds the previous round's hand-over (empty without one)"),
+    ("extra", "--prompt / --prompt-file text (empty without)"),
+    ("notes", "--prompt-extra text (empty without)"),
+    ("cycle", "the round's number"),
+];
+
+/// `{{name}}` occurrences in `t`, in order.
+fn placeholders_in(t: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut rest = t;
+    while let Some(i) = rest.find("{{") {
+        let after = &rest[i + 2..];
+        match after.find("}}") {
+            Some(j) => {
+                v.push(after[..j].trim().to_string());
+                rest = &after[j + 2..];
+            }
+            None => break,
+        }
+    }
+    v
+}
+
+/// A template's unknown placeholders, as an error.
+pub fn check_template(t: &str) -> Result<(), String> {
+    let bad: Vec<String> = placeholders_in(t).into_iter().filter(|n| !PROMPT_PLACEHOLDERS.iter().any(|(k, _)| k == n)).collect();
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("unknown placeholder(s) {}; known: {}", bad.iter().map(|b| format!("{{{{{b}}}}}")).collect::<Vec<_>>().join(", "), PROMPT_PLACEHOLDERS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")))
+    }
+}
+
+/// `t` with every `{{name}}` replaced by `vals[name]`.
+pub fn render_template(t: &str, vals: &std::collections::BTreeMap<&str, String>) -> Result<String, String> {
+    check_template(t)?;
+    let mut out = String::new();
+    let mut rest = t;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let Some(j) = after.find("}}") else {
+            out.push_str(&rest[i..]);
+            rest = "";
+            break;
+        };
+        out.push_str(vals.get(after[..j].trim()).map(|s| s.as_str()).unwrap_or(""));
+        rest = &after[j + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The round's prompt: the built-in one, or `--prompt-template` rendered with the same parts.
+fn prompt(cfg: &Config, opts: &OptOpts, current: &Measurement, log: &OptimizeLog, ctx: &RoundCtx, extra: Option<&str>, notes: Option<&str>) -> Result<String, String> {
+    let vals = prompt_parts(cfg, opts, current, log, ctx, extra, notes);
+    match &opts.prompt_template {
+        None => Ok(vals["default"].clone()),
+        Some(f) => {
+            let t = fs::read_to_string(f).map_err(|e| format!("--prompt-template {}: {e}", f.display()))?;
+            render_template(&t, &vals).map_err(|e| format!("--prompt-template {}: {e}", f.display()))
+        }
+    }
+}
+
+/// Every placeholder's value (`PROMPT_PLACEHOLDERS`).
+fn prompt_parts(cfg: &Config, opts: &OptOpts, current: &Measurement, log: &OptimizeLog, ctx: &RoundCtx, extra: Option<&str>, notes: Option<&str>) -> std::collections::BTreeMap<&'static str, String> {
     let (_, w) = bench::workload_path(cfg).unwrap_or_default();
     let source = bench::workload_source(cfg).unwrap_or_else(|| "(source not found)".into());
     let required = opts.threshold.max(current.noise());
     let size_required = size_threshold(opts);
-    let mut p = format!(
+    let goal = if current.independent_points() { "FASTER — in the summed time of the workload's points" } else if current.is_multi() { "BETTER — faster at every compression ratio, or denser at every speed" } else { "FASTER" };
+    let timing = if current.is_multi() { format!("{}\n\n```\n{}```", current.line(), current.table()) } else { current.line() };
+    let rule = if current.independent_points() {
+        format!(
+            "the summed time of the points (the sizes do not trade off against time) must run at least \
+{pct:.1}% faster (or the points' measured noise, if larger) on a re-measurement by the harness, and no \
+single point may run more than {loss:.0}% slower.",
+            pct = opts.threshold * 100.0,
+            loss = POINT_LOSS * 100.0
+        )
+    } else if current.is_multi() {
+        format!(
+            "the trade-off curve improves, judged as lean-zip judges codecs: every point is (size, time); \
+the achievable frontier is the lower convex hull of the points (mixing two adjacent points reaches the \
+segment between them); your frontier must be nowhere above the current one — at every current size, your \
+time at that size (interpolated) is not more than {pct:.1}% worse, the smallest size is still reached, the \
+fastest point is not slower — and better somewhere: at least {pct:.1}% faster at some current size, or at \
+least {spct:.1}% smaller at some current time. Sizes are exact; times carry noise ({thr:.0}% threshold, or \
+the measured noise if larger). The point labels mean nothing to the rule: a level may change what it does, \
+as long as the curve improves. Making a level faster by compressing less is accepted only if the curve as \
+a whole does not suffer.",
+            pct = required * 100.0,
+            spct = size_required * 100.0,
+            thr = opts.threshold * 100.0
+        )
+    } else {
+        format!(
+            "the workload runs at least {pct:.1}% faster than the current timing on a re-measurement by the \
+harness ({thr:.0}% threshold, or the measured noise if larger).",
+            pct = required * 100.0,
+            thr = opts.threshold * 100.0
+        )
+    };
+    let head = format!(
         "You are the OPTIMIZER in a Djinn-on-{backend} project. The implementation in `{sol}/` is \
 already verified against the specification in `{spec}` (read-only). Your job is to make it {goal} on \
 the performance workload below while keeping it verified. Nothing else counts.\n\n\
@@ -679,66 +829,56 @@ you changed and why, the timing you observed, and the variants you measured and 
         backend = if cfg.is_verus() { "Verus" } else { "Aeneas" },
         verifier = if cfg.is_verus() { "Verus" } else { "Aeneas" },
         model = if cfg.is_verus() { String::new() } else { format!(" (the Aeneas model of your new code appears in `{}/{}/Code/` after a `verify`)", cfg.proofs_rel(), cfg.ns) },
-        goal = if current.independent_points() { "FASTER — in the summed time of the workload's points" } else if current.is_multi() { "BETTER — faster at every compression ratio, or denser at every speed" } else { "FASTER" },
-        timing = if current.is_multi() { format!("{}\n\n```\n{}```", current.line(), current.table()) } else { current.line() },
-        rule = if current.independent_points() {
-            format!(
-                "the summed time of the points (the sizes do not trade off against time) must run at least \
-{pct:.1}% faster (or the points' measured noise, if larger) on a re-measurement by the harness, and no \
-single point may run more than {loss:.0}% slower.",
-                pct = opts.threshold * 100.0,
-                loss = POINT_LOSS * 100.0
-            )
-        } else if current.is_multi() {
-            format!(
-                "the trade-off curve improves, judged as lean-zip judges codecs: every point is (size, time); \
-the achievable frontier is the lower convex hull of the points (mixing two adjacent points reaches the \
-segment between them); your frontier must be nowhere above the current one — at every current size, your \
-time at that size (interpolated) is not more than {pct:.1}% worse, the smallest size is still reached, the \
-fastest point is not slower — and better somewhere: at least {pct:.1}% faster at some current size, or at \
-least {spct:.1}% smaller at some current time. Sizes are exact; times carry noise ({thr:.0}% threshold, or \
-the measured noise if larger). The point labels mean nothing to the rule: a level may change what it does, \
-as long as the curve improves. Making a level faster by compressing less is accepted only if the curve as \
-a whole does not suffer.",
-                pct = required * 100.0,
-                spct = size_required * 100.0,
-                thr = opts.threshold * 100.0
-            )
-        } else {
-            format!(
-                "the workload runs at least {pct:.1}% faster than the current timing on a re-measurement by the \
-harness ({thr:.0}% threshold, or the measured noise if larger).",
-                pct = required * 100.0,
-                thr = opts.threshold * 100.0
-            )
-        },
+        goal = goal,
+        timing = timing,
+        rule = rule,
         tableinfo = if current.is_multi() { "; it prints the per-point table (size and time per point)" } else { "; it prints nanoseconds per workload iteration" },
         min = opts.min_time,
     );
-    if let Some(idea) = ctx.idea {
-        p.push_str(&format!(
+
+    let idea = ctx.idea.map(|idea| {
+        format!(
             "\n## Suggested direction\n\nThe ideator proposes this for the round. Take it if the evidence holds up; you may decline it, \
 saying why in your final message.\n\n{}\n",
             idea.text_for_prompt()
-        ));
-    }
-    if log.cycles_done() > 0 {
-        p.push_str(&history_sections(log));
-    }
-    if ctx.has_previous_analysis {
-        p.push_str("\n`PREVIOUS_ANALYSIS.md` (this directory) is the previous round's hand-over: its findings with numbers and what it meant to try next.\n");
-    }
-    if let Some(e) = extra {
-        p.push_str("\nAdditional instructions from the human:\n");
-        p.push_str(e);
-        p.push('\n');
-    }
-    if let Some(n) = notes.filter(|n| !n.trim().is_empty()) {
-        p.push_str("\n## Notes for this round\n\n");
-        p.push_str(n.trim_end());
-        p.push('\n');
-    }
-    p
+        )
+    });
+    let with_history = !opts.no_history && log.cycles_done() > 0;
+    let attempts = if with_history { attempts_section(log) } else { String::new() };
+    let postmortems = if with_history { postmortems_section(log) } else { String::new() };
+    let prev = if ctx.has_previous_analysis && !opts.no_history { "\n`PREVIOUS_ANALYSIS.md` (this directory) is the previous round's hand-over: its findings with numbers and what it meant to try next.\n".to_string() } else { String::new() };
+    let extra_s = extra.map(|e| format!("\nAdditional instructions from the human:\n{e}\n")).unwrap_or_default();
+    let notes_s = notes.filter(|n| !n.trim().is_empty()).map(|n| format!("\n## Notes for this round\n\n{}\n", n.trim_end())).unwrap_or_default();
+    let default = format!("{head}{}{attempts}{postmortems}{prev}{extra_s}{notes_s}", idea.clone().unwrap_or_default());
+    let mut m = std::collections::BTreeMap::new();
+    m.insert("default", default);
+    m.insert("head", head);
+    m.insert("backend", if cfg.is_verus() { "Verus" } else { "Aeneas" }.to_string());
+    m.insert("crate", cfg.crate_name.clone());
+    m.insert("solution_dir", cfg.sol_rel());
+    m.insert("proof_main", cfg.proof_main_rel());
+    m.insert("proof_helpers", cfg.proof_helpers_rel());
+    m.insert("spec", cfg.specs_display());
+    m.insert("workload_path", w);
+    m.insert("workload_source", source);
+    m.insert("goal", goal.to_string());
+    m.insert("timing", timing);
+    m.insert("bench_summary", current.line());
+    m.insert("bench_table", if current.is_multi() { current.table() } else { String::new() });
+    m.insert("acceptance", rule);
+    m.insert("threshold", format!("{:.1}", opts.threshold * 100.0));
+    m.insert("min_time", format!("{}", opts.min_time));
+    m.insert("toolbox", ctx.tools_table.to_string());
+    m.insert("idea", idea.unwrap_or_default());
+    m.insert("history", format!("{attempts}{postmortems}"));
+    m.insert("attempts", attempts);
+    m.insert("postmortems", postmortems);
+    m.insert("baseline", fmt_ns(log.baseline_ns));
+    m.insert("previous_analysis", prev);
+    m.insert("extra", extra.unwrap_or("").to_string());
+    m.insert("notes", notes.unwrap_or("").to_string());
+    m.insert("cycle", ctx.cycle.to_string());
+    m
 }
 
 /// The relative size gain that counts as an improvement on its own: sizes are
@@ -848,6 +988,25 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     if let Some(msg) = held::pending_refusal(cfg, "optimize") {
         return refuse(&opts, held::EXIT_PENDING, msg);
     }
+    let mut opts = opts;
+    if opts.resume {
+        opts.round = true;
+    }
+    let mut resuming: Option<held::Resumable> = None;
+    if opts.resume {
+        match held::load_resumable(cfg) {
+            None => return refuse(&opts, held::EXIT_NOTHING_HELD, "nothing to resume: no round was cut short by an API error or its time limit".into()),
+            Some(r) => {
+                if !r.jail.is_dir() {
+                    return Err(format!("the round to resume lost its jail {}", r.jail.display()));
+                }
+                if r.session_id.is_some() && !agent::can_resume_session(opts.agent.agent) {
+                    return Err(format!("round {} has a session to resume, which {} cannot continue (claude and custom agents can)", r.cycle, opts.agent.agent.name()));
+                }
+                resuming = Some(r);
+            }
+        }
+    }
     crate::agent::ensure_no_running_job(cfg)?;
     bench::workload_path(cfg)?;
     if !opts.round && opts.cycles.is_none() && opts.agent.limit_usd.is_none() {
@@ -860,6 +1019,10 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         if !p.is_file() {
             return Err(format!("--prompt-extra: {} does not exist", p.display()));
         }
+    }
+    if let Some(f) = &opts.prompt_template {
+        let t = fs::read_to_string(f).map_err(|e| format!("--prompt-template {}: {e}", f.display()))?;
+        check_template(&t).map_err(|e| format!("--prompt-template {}: {e}", f.display()))?;
     }
     let weights = load_weights(cfg, &opts)?;
     let mut prev = OptimizeLog::load(cfg).map(OptimizeLog::resumed);
@@ -919,6 +1082,15 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         eprintln!("note: the solution or proofs differ from the last checkpoint (a cycle cut short, or a manual edit); continuing from the crate as it is — it verifies");
     }
     checkpoint(cfg)?;
+    if let Some(r) = &resuming {
+        if held::checkpoint_fingerprint(cfg) != r.checkpoint {
+            let mut rep = held::Report::new("round", held::EXIT_STALE, format!("refused: round {} was cut short on another checkpoint; its jail no longer builds on this one. Run a new round instead", r.cycle), None);
+            rep.stale = vec![held::StaleItem { what: "checkpoint".into(), detail: "the checkpoint changed since the round was cut short".into() }];
+            return Ok(held::finish(rep, opts.json));
+        }
+    } else if let Some(r) = held::load_resumable(cfg) {
+        eprintln!("note: round {} was cut short and could be resumed (`optimize --round --resume`); a new round discards that", r.cycle);
+    }
     // 2. baseline (resuming: the current state, re-measured; the history
     // keeps the original baseline)
     let measured = bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say)?;
@@ -974,7 +1146,18 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 break;
             }
         }
-        let cycle = log.next_cycle();
+        let resuming_now = resuming.take();
+        let cycle = match &resuming_now {
+            Some(r) => {
+                // the cut-short attempt is replaced by the round's outcome
+                log.attempts.retain(|a| a.cycle != r.cycle);
+                r.cycle
+            }
+            None => {
+                held::clear_resumable(cfg);
+                log.next_cycle()
+            }
+        };
         eprintln!("\n== cycle {cycle}{}: current {}", opts.cycles.filter(|_| !opts.round).map(|n| format!(" ({} of {n})", log.cycles_done() + 1)).unwrap_or_default(), fmt_ns(current.median_ns));
         let mut agent_opts = Opts {
             agent: opts.agent.agent,
@@ -989,14 +1172,15 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             from_scratch: false,
             agent_cmd: opts.agent.agent_cmd.clone(),
             agent_env: opts.agent.agent_env.clone(),
+            max_minutes: opts.max_minutes,
         };
         if agent_opts.limit_usd.is_some() {
             agent_opts.max_budget_usd = agent_opts.limit_usd.map(|l| format!("{l:.2}"));
         }
         // the previous rounds' verdicts are final: finished jails' build output goes (sources, proofs, logs stay)
         prune_jail_builds(cfg);
-        // the ideator, before the round, and one banked idea for it
-        if let Some(ia) = opts.side.ideator {
+        // the ideator, before the round, and one banked idea for it (not for a resumed round)
+        if let Some(ia) = opts.side.ideator.filter(|_| resuming_now.is_none()) {
             let accepted_so_far: Vec<bool> = log.attempts.iter().filter(|a| a.verdict != API_ERROR_VERDICT).map(|a| a.verdict.starts_with("accepted")).collect();
             if let Some(why) = ideator::should_fire(cycle, opts.side.ideator_every, opts.side.ideator_after_stalls, &accepted_so_far, log.last_ideator) {
                 eprintln!("== ideator ({why}): {}", ia.name());
@@ -1013,19 +1197,44 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 log.save(cfg);
             }
         }
-        let idea_id = log.ideas.iter_mut().find(|i| i.status == "banked").map(|i| {
-            i.status = "suggested".into();
-            i.suggested_cycle = Some(cycle);
-            i.id
-        });
+        let idea_id = match &resuming_now {
+            Some(r) => r.idea_id,
+            None => log.ideas.iter_mut().find(|i| i.status == "banked").map(|i| {
+                i.status = "suggested".into();
+                i.suggested_cycle = Some(cycle);
+                i.id
+            }),
+        };
         let tools_table = toolbox::table(&tools_dir);
-        let ctx = RoundCtx { tools_table: &tools_table, idea: idea_id.and_then(|id| log.ideas.iter().find(|i| i.id == id)), has_previous_analysis: previous_analysis.is_some() };
+        let ctx = RoundCtx { tools_table: &tools_table, idea: idea_id.and_then(|id| log.ideas.iter().find(|i| i.id == id)), has_previous_analysis: previous_analysis.is_some() && !opts.no_history, cycle };
         let notes = read_prompt_extra(&opts);
-        let text = prompt(cfg, &opts, &current, &log, &ctx, opts.agent.extra_prompt.as_deref(), notes.as_deref());
-        let extras = crate::jail::JailExtras { tools_dir: Some(tools_dir.clone()), previous_analysis: previous_analysis.clone() };
-        let run = agent::run_foreground(cfg, &agent_opts, &text, bin, &stop, &format!("opt{cycle}"), &extras)?;
-        let cost = run.usage.cost_usd.or(run.usage.est_cost_usd);
-        log.spent_usd += cost.unwrap_or(0.0);
+        let extras = crate::jail::JailExtras { tools_dir: Some(tools_dir.clone()), previous_analysis: if opts.no_history { None } else { previous_analysis.clone() } };
+        let run = match &resuming_now {
+            None => {
+                let text = prompt(cfg, &opts, &current, &log, &ctx, opts.agent.extra_prompt.as_deref(), notes.as_deref())?;
+                agent::run_foreground(cfg, &agent_opts, &text, bin, &stop, &format!("opt{cycle}"), &extras)?
+            }
+            Some(r) => {
+                // a session to continue is told to go on; without one, a fresh session gets the round's prompt again
+                let text = match &r.session_id {
+                    Some(_) => agent::RESUME_PROMPT.to_string(),
+                    None => fs::read_to_string(r.jail.join("PROMPT.md")).map_err(|e| format!("{}: {e}", r.jail.join("PROMPT.md").display()))?,
+                };
+                let from = agent::ResumeFrom { jail: r.jail.clone(), session: r.session_id.clone(), n: r.resumes + 1 };
+                eprintln!("== resuming round {cycle} ({}: {})", r.reason, r.detail);
+                agent::run_foreground_with(cfg, &agent_opts, &text, bin, &stop, &format!("opt{cycle}r{}", r.resumes + 1), &extras, Some(&from))?
+            }
+        };
+        let this_cost = run.usage.cost_usd.or(run.usage.est_cost_usd);
+        log.spent_usd += this_cost.unwrap_or(0.0);
+        // a resumed round's cost and tokens: every run's
+        let prev = resuming_now.as_ref().map(|r| (r.cost_usd, r.tokens_in, r.tokens_out, r.elapsed_secs)).unwrap_or_default();
+        let cost = match (this_cost, resuming_now.is_some()) {
+            (Some(c), _) => Some(c + prev.0),
+            (None, true) => Some(prev.0),
+            (None, false) => None,
+        };
+        let resumes = resuming_now.as_ref().map(|r| r.resumes + 1).unwrap_or(0);
         let jail = run.job.jail.clone();
         let analysis = fs::read_to_string(jail.join("ANALYSIS.md")).ok().filter(|t| !t.trim().is_empty());
         let mut attempt = Attempt {
@@ -1037,9 +1246,9 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             summary: run.usage.last_message.chars().take(1200).collect(),
             cost_usd: cost,
             cost_is_estimate: run.usage.cost_usd.is_none(),
-            tokens_in: run.usage.input_tokens,
-            tokens_out: run.usage.output_tokens,
-            elapsed_secs: status::job_elapsed(&run.job),
+            tokens_in: run.usage.input_tokens + prev.1,
+            tokens_out: run.usage.output_tokens + prev.2,
+            elapsed_secs: status::job_elapsed(&run.job) + prev.3,
             agent: agent_opts.agent.name().into(),
             postmortem: None,
             analysis: analysis.clone(),
@@ -1051,9 +1260,47 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             jail: jail.clone(),
             agent: agent_opts.agent.name().into(),
             model: agent_opts.model.clone(),
-            cost: crate::held::Cost { usd: cost, estimate: run.usage.cost_usd.is_none(), tokens_in: run.usage.input_tokens, tokens_out: run.usage.output_tokens, elapsed_secs: attempt.elapsed_secs },
+            cost: crate::held::Cost { usd: cost, estimate: run.usage.cost_usd.is_none(), tokens_in: attempt.tokens_in, tokens_out: attempt.tokens_out, elapsed_secs: attempt.elapsed_secs },
+            resumes,
             ..Default::default()
         };
+        // what `--resume` needs to continue this round
+        let resumable = |reason: &str, detail: String| held::Resumable {
+            cycle,
+            job: run.job.id.clone(),
+            jail: jail.clone(),
+            agent: agent_opts.agent.name().into(),
+            model: agent_opts.model.clone(),
+            session_id: run.usage.session_id.clone().or_else(|| resuming_now.as_ref().and_then(|r| r.session_id.clone())),
+            reason: reason.into(),
+            detail,
+            cost_usd: cost.unwrap_or(0.0),
+            tokens_in: attempt.tokens_in,
+            tokens_out: attempt.tokens_out,
+            elapsed_secs: attempt.elapsed_secs,
+            resumes,
+            idea_id,
+            checkpoint: held::checkpoint_fingerprint(cfg),
+            suspended_at: now(),
+        };
+        // the round's time limit: interrupted, the jail and the session kept for `--resume`
+        if run.timed_out {
+            let m = opts.max_minutes.unwrap_or(0.0);
+            attempt.verdict = format!("interrupted (round time limit: {m} min)");
+            rec.verdict = attempt.verdict.clone();
+            let r = resumable("time_limit", format!("{m} min"));
+            held::save_resumable(cfg, &r)?;
+            rec.resume = Some(r);
+            rebank(&mut log, idea_id);
+            log.attempts.push(attempt);
+            log.save(cfg);
+            revert(cfg, "the round's time limit")?;
+            last = Some((held::EXIT_INTERRUPTED, rec));
+            if opts.round {
+                break;
+            }
+            continue;
+        }
         if run.interrupted {
             attempt.verdict = "interrupted".into();
             rec.verdict = attempt.verdict.clone();
@@ -1071,6 +1318,10 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             eprintln!("cycle {cycle}: the agent stopped on an API error: {e}");
             attempt.verdict = API_ERROR_VERDICT.into();
             rec.verdict = format!("{API_ERROR_VERDICT}: {e}");
+            let r = resumable("api_error", e.clone());
+            held::save_resumable(cfg, &r)?;
+            eprintln!("== round {cycle} can be resumed: `cargo djinn optimize --round --resume` (session {}; other credentials: --agent-env-file)", r.session_id.as_deref().unwrap_or("none: a fresh one in the same jail"));
+            rec.resume = Some(r);
             rebank(&mut log, idea_id);
             log.attempts.push(attempt);
             log.save(cfg);
@@ -1079,6 +1330,8 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             last = Some((held::EXIT_API_ERROR, rec));
             break;
         }
+        // the round reaches its verdict: nothing left to resume
+        held::clear_resumable(cfg);
         // the round's changes against HEAD, while the checkpoint is still HEAD
         let ck = checkpoint_dir(cfg);
         let (jsol, jmain, jhelpers) = (crate::jail::sol_in(cfg, &jail), jail.join(cfg.proof_main_rel()), jail.join(cfg.proof_helpers_rel()));
@@ -1103,7 +1356,16 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             // multi-point workload a better trade-off curve, for independent
             // points faster somewhere and slower nowhere (`--judge weighted`:
             // the bootstrap interval of the gain clears the bar)
-            let mut m = match bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say) {
+            // `--paired`: against the checkpoint's runner, round by round; otherwise on its own
+            let yard_solution = checkpoint_dir(cfg).join("solution");
+            let mut measure_round = |scale: usize| -> Result<Measurement, String> {
+                if opts.paired {
+                    bench::measure_paired(cfg, &yard_solution, &bench::PairedOpts { min_time: opts.min_time, batches: opts.batches, rounds: opts.rounds * scale, jobs: opts.jobs }, &mut say)
+                } else {
+                    bench::measure(cfg, opts.min_time * scale as f64, opts.batches * scale, opts.jobs, &mut say)
+                }
+            };
+            let mut m = match measure_round(1) {
                 Err(e) if e.starts_with(bench::TIMED_OUT) => {
                     attempt.verdict = format!("slower: {e}");
                     eprintln!("cycle {cycle}: {}", attempt.verdict);
@@ -1114,11 +1376,17 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             };
             // (verdict, borderline: more batches could change it, statistics)
             let decide = |m: &Measurement| -> (Result<f64, String>, bool, crate::stats::Stats) {
-                let st = crate::stats::compare(&current, m, weights.as_ref());
+                // paired: the yardstick's side is the current state, measured in the same rounds
+                let (st, old, new) = if m.paired {
+                    let (o, n) = m.paired_sides();
+                    (crate::stats::compare_paired(m, weights.as_ref()), o, n)
+                } else {
+                    (crate::stats::compare(&current, m, weights.as_ref()), current.clone(), m.clone())
+                };
                 match opts.judge {
                     Judge::Default => {
-                        let v = judge(&current, m, opts.threshold, size_threshold(&opts), true);
-                        let borderline = v.is_err() && judge(&current, m, opts.threshold, size_threshold(&opts), false).is_ok();
+                        let v = judge(&old, &new, opts.threshold, size_threshold(&opts), true);
+                        let borderline = v.is_err() && judge(&old, &new, opts.threshold, size_threshold(&opts), false).is_ok();
                         (v, borderline, st)
                     }
                     Judge::Weighted => {
@@ -1132,9 +1400,9 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             if borderline {
                 // better than the threshold, not than the noise: measure again,
                 // longer, instead of rejecting a gain that load blurred
-                eprintln!("cycle {cycle}: borderline ({}) — re-measuring with twice the batches", verdict.as_ref().unwrap_err());
+                eprintln!("cycle {cycle}: borderline ({}) — re-measuring with twice the {}", verdict.as_ref().unwrap_err(), if opts.paired { "rounds" } else { "batches" });
                 // past the time limit, the first measurement's verdict stands
-                match bench::measure(cfg, opts.min_time * 2.0, opts.batches * 2, opts.jobs, &mut say) {
+                match measure_round(2) {
                     Err(e) if e.starts_with(bench::TIMED_OUT) => eprintln!("cycle {cycle}: the re-measurement {e}; keeping the first"),
                     r => {
                         m = r?;
@@ -1166,7 +1434,8 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 threshold: opts.threshold,
             });
             rec.stats = Some(st);
-            rec.baseline = Some(current.clone());
+            // paired: the yardstick's side as the baseline, the full paired measurement as the candidate
+            rec.baseline = Some(if m.paired { m.side(true) } else { current.clone() });
             rec.candidate = Some(m.clone());
             if opts.defer {
                 // HELD: back to HEAD, the jail and the measurement kept for `optimize accept`
@@ -1184,7 +1453,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 Ok(improvement) => {
                     attempt.verdict = format!("accepted ({:.1}% better)", improvement * 100.0);
                     eprintln!("cycle {cycle}: ACCEPTED — {} → {} ({:.1}% better)", fmt_ns(current.median_ns), fmt_ns(m.median_ns), improvement * 100.0);
-                    current = m;
+                    current = m.side(false);
                     log.current_ns = current.median_ns;
                     log.current_points = point_list(&current);
                     log.accepted += 1;
@@ -1391,6 +1660,20 @@ mod resume_tests {
 #[cfg(test)]
 mod history_tests {
     use super::*;
+
+    #[test]
+    fn prompt_templates_render_known_placeholders_only() {
+        let mut vals = std::collections::BTreeMap::new();
+        vals.insert("cycle", "7".to_string());
+        vals.insert("history", String::new());
+        assert_eq!(render_template("round {{cycle}}{{ history }} done", &vals).unwrap(), "round 7 done");
+        let e = render_template("{{cycle}} {{nonsense}}", &vals).unwrap_err();
+        assert!(e.contains("{{nonsense}}") && e.contains("history"), "{e}");
+        assert!(check_template("no placeholders, an unclosed {{ brace").is_ok());
+        // every documented placeholder is accepted
+        let all: String = PROMPT_PLACEHOLDERS.iter().map(|(k, _)| format!("{{{{{k}}}}}")).collect();
+        assert!(check_template(&all).is_ok());
+    }
 
     #[test]
     fn post_mortems_replace_the_agents_summaries() {

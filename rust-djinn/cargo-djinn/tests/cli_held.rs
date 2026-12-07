@@ -213,3 +213,118 @@ fn round_defer_accept_reject() {
     assert_eq!(c, 0);
     let _ = fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn nothing_to_resume() {
+    let d = mini("noresume");
+    let (c, out, err) = run(&d, &["optimize", "--round", "--resume", "--json", "--agent-cmd", "true"]);
+    assert_eq!(c, 15, "{err}");
+    assert_eq!(json(&out)["outcome"], "nothing_to_resume");
+    let (c, _, _) = run(&d, &["optimize", "--round", "--prompt-template", "/nonexistent", "--agent-cmd", "true"]);
+    assert_eq!(c, 1);
+    let (c, _, _) = run(&d, &["bench", "--resume"]);
+    assert_eq!(c, 2);
+    let _ = fs::remove_dir_all(&d);
+}
+
+fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, serde_json::Value, String) {
+    let out = Command::new(bin()).arg("djinn").args(args).arg("--manifest-path").arg(dir.join("Cargo.toml")).envs(env.iter().copied()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    let v = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("not JSON ({e}): {}\n{err}", String::from_utf8_lossy(&out.stdout)));
+    (out.status.code().unwrap_or(-1), v, err)
+}
+
+/// The phase-2 seams on a crate that verifies (`DJINN_E2E_CRATE`, as `round_defer_accept_reject`): `--paired`, the
+/// round time limit, resuming after a usage limit and after the time limit, `--prompt-template` and `--no-history`.
+#[test]
+#[ignore]
+fn paired_time_limit_resume_template() {
+    let Some(dir) = std::env::var_os("DJINN_E2E_CRATE").map(PathBuf::from) else {
+        eprintln!("DJINN_E2E_CRATE is not set: skipped");
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("djinn-e2e2-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let stub = scratch.join("stub-agent.sh");
+    fs::write(
+        &stub,
+        "#!/bin/bash\nprompt=$(cat)\nprintf '%s' \"$prompt\" > seen-prompt.txt\n\
+[ -n \"$DJINN_RESUME_SESSION\" ] && echo \"$DJINN_RESUME_SESSION $STUB_CRED\" > resumed.txt\n\
+if [ -n \"$STUB_SLEEP\" ] && [ -z \"$DJINN_RESUME_SESSION\" ]; then echo '{\"session_id\":\"T1\"}'; sleep \"$STUB_SLEEP\"; fi\n\
+if [ -n \"$STUB_LIMIT\" ] && [ -z \"$DJINN_RESUME_SESSION\" ]; then echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"You have hit your limit\",\"session_id\":\"S1\"}'; exit 1; fi\n\
+sol=$(ls -d djinn/solution djinn/verus/solution 2>/dev/null | head -1)\necho \"// stub $(date +%s%N)\" >> $sol/mod.rs\necho done\n",
+    )
+    .unwrap();
+    Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
+    let s = stub.to_str().unwrap();
+    let base = ["optimize", "--round", "--defer", "--json", "--min-time", "0.2", "--agent-cmd", s];
+
+    // --paired: the round is measured against the checkpoint's runner
+    let mut a = base.to_vec();
+    a.extend(["--paired", "--rounds", "2", "--batches", "2"]);
+    let (c, v, err) = run_env(&dir, &a, &[]);
+    assert_eq!(c, 11, "{err}");
+    let r = &v["round"];
+    assert_eq!(r["candidate"]["paired"], true, "{v}");
+    assert_eq!(r["stats"]["paired"], true);
+    assert_eq!(r["candidate"]["points"][0]["ratios"].as_array().unwrap().len(), 2);
+    assert_eq!(r["stats"]["points"][0]["rounds"], 2);
+    assert!(r["baseline"]["paired"].is_null() || r["baseline"]["paired"] == false);
+    let (c, _, _) = run(&dir, &["optimize", "reject"]);
+    assert_eq!(c, 0);
+
+    // the round's time limit: interrupted, resumable with its session
+    let mut a = base.to_vec();
+    a.extend(["--max-minutes", "0.05"]);
+    let (c, v, err) = run_env(&dir, &a, &[("STUB_SLEEP", "60")]);
+    assert_eq!(c, 14, "{err}");
+    let res = &v["round"]["resume"];
+    assert_eq!((res["reason"].as_str(), res["session_id"].as_str()), (Some("time_limit"), Some("T1")), "{v}");
+    let jail = PathBuf::from(res["jail"].as_str().unwrap());
+    // resumed in the same jail and session, on other credentials
+    let mut a = base.to_vec();
+    a.extend(["--resume", "--agent-env", "STUB_CRED=second"]);
+    let (c, v, err) = run_env(&dir, &a, &[]);
+    assert_eq!(c, 11, "{err}");
+    assert_eq!(v["round"]["jail"].as_str(), jail.to_str());
+    assert_eq!(v["round"]["resumes"], 1);
+    assert_eq!(fs::read_to_string(jail.join("resumed.txt")).unwrap().trim(), "T1 second");
+    assert!(fs::read_to_string(jail.join("seen-prompt.txt")).unwrap().contains("resumed"));
+    let (c, _, _) = run(&dir, &["optimize", "reject"]);
+    assert_eq!(c, 0);
+
+    // a usage limit: exit 5, the session in the JSON, resumed
+    let (c, v, err) = run_env(&dir, &base, &[("STUB_LIMIT", "1")]);
+    assert_eq!(c, 5, "{err}");
+    assert_eq!(v["outcome"], "api_error");
+    assert_eq!((v["round"]["resume"]["reason"].as_str(), v["round"]["resume"]["session_id"].as_str()), (Some("api_error"), Some("S1")));
+    let (c, out, _) = run(&dir, &["status", "--json"]);
+    assert_eq!((c, json(&out)["resumable"]["session_id"].as_str()), (0, Some("S1")));
+    let mut a = base.to_vec();
+    a.push("--resume");
+    let (c, v, err) = run_env(&dir, &a, &[]);
+    assert_eq!(c, 11, "{err}");
+    assert_eq!(v["round"]["resumes"], 1);
+    let (c, _, _) = run(&dir, &["optimize", "reject"]);
+    assert_eq!(c, 0);
+    let (c, out, _) = run(&dir, &["optimize", "--round", "--resume", "--json", "--agent-cmd", s]);
+    assert_eq!((c, json(&out)["outcome"].as_str()), (15, Some("nothing_to_resume")));
+
+    // the prompt from a template, without history
+    let t = scratch.join("template.md");
+    fs::write(&t, "ROUND {{cycle}} of {{crate}} on {{backend}}.\nHISTORY[{{history}}]\nNOTES[{{notes}}]\n{{timing}}\n").unwrap();
+    let note = scratch.join("note.md");
+    fs::write(&note, "focus here").unwrap();
+    let mut a = base.to_vec();
+    a.extend(["--prompt-template", t.to_str().unwrap(), "--no-history", "--prompt-extra", note.to_str().unwrap()]);
+    let (c, v, err) = run_env(&dir, &a, &[]);
+    assert_eq!(c, 11, "{err}");
+    let jail = PathBuf::from(v["round"]["jail"].as_str().unwrap());
+    let p = fs::read_to_string(jail.join("PROMPT.md")).unwrap();
+    assert!(p.starts_with(&format!("ROUND {} of ", v["round"]["cycle"])), "{p}");
+    assert!(p.contains("HISTORY[]") && p.contains("NOTES[focus here]") && p.contains("per iteration"), "{p}");
+    assert!(!jail.join("PREVIOUS_ANALYSIS.md").exists());
+    let (c, _, _) = run(&dir, &["optimize", "reject"]);
+    assert_eq!(c, 0);
+    let _ = fs::remove_dir_all(&scratch);
+}

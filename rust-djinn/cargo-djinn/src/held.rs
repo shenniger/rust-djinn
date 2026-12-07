@@ -66,6 +66,7 @@ pub fn outcome_for(command: &str, code: u8) -> &'static str {
         ("reject", EXIT_ACCEPTED) => "discarded",
         ("pending", EXIT_ACCEPTED) => "none_held",
         ("status", EXIT_ACCEPTED) => "ok",
+        ("round", EXIT_NOTHING_HELD) => "nothing_to_resume",
         _ => outcome_name(code),
     }
 }
@@ -286,6 +287,66 @@ pub struct RoundRecord {
     pub candidate: Option<Measurement>,
     pub cost: Cost,
     pub fingerprints: Option<Fingerprints>,
+    /// the round ended on an API error or its time limit and can be continued: `optimize --round --resume`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resumable>,
+    /// how often this round was continued (`--resume`) before it ended
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub resumes: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A round cut short (an API error, a usage limit, its time limit) whose jail and agent session can be continued
+/// with `optimize --round --resume`, possibly on other credentials. Kept in `.djinnscratch/optimize/resumable.json`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Resumable {
+    pub cycle: usize,
+    /// the last run's job
+    pub job: String,
+    pub jail: PathBuf,
+    pub agent: String,
+    pub model: Option<String>,
+    /// the agent's session (`None`: none was reported; a resume starts a fresh session in the same jail)
+    pub session_id: Option<String>,
+    /// `api_error` or `time_limit`
+    pub reason: String,
+    /// the API error's text, or the time limit
+    pub detail: String,
+    /// spent on the round so far, over every run
+    pub cost_usd: f64,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub elapsed_secs: u64,
+    /// continuations so far
+    pub resumes: u32,
+    /// the ideator's idea the round had
+    pub idea_id: Option<usize>,
+    /// the checkpoint the jail was made from: a resume is refused when it changed
+    pub checkpoint: String,
+    pub suspended_at: u64,
+}
+
+pub fn resumable_path(cfg: &Config) -> PathBuf {
+    cfg.state_dir().join("optimize").join("resumable.json")
+}
+
+pub fn load_resumable(cfg: &Config) -> Option<Resumable> {
+    serde_json::from_str(&fs::read_to_string(resumable_path(cfg)).ok()?).ok()
+}
+
+pub fn save_resumable(cfg: &Config, r: &Resumable) -> Result<(), String> {
+    let p = resumable_path(cfg);
+    if let Some(d) = p.parent() {
+        fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    fs::write(&p, serde_json::to_string_pretty(r).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+pub fn clear_resumable(cfg: &Config) {
+    let _ = fs::remove_file(resumable_path(cfg));
 }
 
 pub fn pending_path(cfg: &Config) -> PathBuf {
@@ -550,6 +611,7 @@ pub fn status_json(cfg: &Config) -> serde_json::Value {
         "checkpoint": optimize::checkpoint_dir(cfg).join("solution").exists().then(|| checkpoint_fingerprint(cfg)),
         "solution": crate_fingerprint(cfg),
         "pending": pending,
+        "resumable": load_resumable(cfg),
         "jobs": jobs,
     })
 }
