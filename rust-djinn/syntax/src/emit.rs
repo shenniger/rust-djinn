@@ -443,7 +443,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
         let impl_name = cx.impl_names.get(&d.name).cloned().unwrap_or_else(|| format!("{}.{}", cx.ns, d.name));
         let params = binders(cx, &d.impl_params, false);
         let pnames = names(&d.impl_params);
-        let in_views: Vec<String> = d.impl_params.iter().map(|(n, t)| view_of(&lean_ident(n), t)).collect();
+        let in_views: Vec<String> = d.impl_params.iter().map(|(n, t)| view_of(&lean_ident(n), t, cx.type_names)).collect();
         let outs: Vec<(String, RType)> = {
             let mut o = Vec::new();
             let ret = d.outputs.iter().find(|(n, _)| !d.impl_params.iter().any(|(p, _)| p == n));
@@ -460,7 +460,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
             }
             o
         };
-        let out_views: Vec<String> = outs.iter().map(|(n, t)| view_of(&lean_ident(n), t)).collect();
+        let out_views: Vec<String> = outs.iter().map(|(n, t)| view_of(&lean_ident(n), t, cx.type_names)).collect();
         v.push(Obligation {
             name: format!("{}.impl_correct", d.name),
             doc: "GUARANTEE: the implementation meets the relation, TERMINATES and NEVER\n    PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is\n    `Aeneas.Std.WP.spec`, which is inhabited only by `ok`.".into(),
@@ -497,7 +497,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
                 // returns a tuple, and the postcondition is `WP.uncurry'` of it —
                 // take the tuple apart and give each output in its view
                 let xs: Vec<String> = (0..outs.len()).map(|k| format!("x_{k}_")).collect();
-                let views: Vec<String> = outs.iter().zip(&xs).map(|((_, t), x)| view_of(x, t)).collect();
+                let views: Vec<String> = outs.iter().zip(&xs).map(|((_, t), x)| view_of(x, t, cx.type_names)).collect();
                 format!(
                     "by\n  intro {pnames} h_pre_\n  have h_impl_ := {}.impl_correct {pnames} h_pre_\n  rw [Aeneas.Std.WP.spec_equiv_exists] at h_impl_\n  obtain ⟨⟨{}⟩, _, h_post_⟩ := h_impl_\n  exact ⟨{}, h_post_⟩",
                     d.name,

@@ -109,35 +109,48 @@ pub fn view_type(t: &RType, names: &TypeNames) -> String {
 /// The view of a variable of Aeneas type `t`, as the `impl_correct`
 /// statements have always written it: `.val` on sequences, identity
 /// elsewhere (Aeneas's coercions bridge `Option (Vec α)` to `Option (List α)`).
-pub fn view_of(var: &str, t: &RType) -> String {
+pub fn view_of(var: &str, t: &RType, names: &TypeNames) -> String {
     match t {
         RType::Seq(_, SeqKind::String) => format!("(Djinn.Vocab.bytes {var})"),
-        RType::Seq(e, _) if needs_view(e) => format!("({var}.val.map (fun y => {}))", view_term("y", e)),
+        RType::Seq(e, _) if needs_view(e) => format!("({var}.val.map {})", view_fun(e, names)),
         RType::Seq(..) => format!("{var}.val"),
-        RType::Map(..) => view_term(var, t),
-        RType::Result(..) if needs_view(t) => view_term(var, t),
+        RType::Map(..) => view_term(var, t, names),
+        RType::Result(..) if needs_view(t) => view_term(var, t, names),
         _ => var.to_string(),
     }
 }
 
 /// The view of an Aeneas-typed term, written out in full (no coercions):
 /// used for pattern-bound fields.
-pub fn view_term(term: &str, t: &RType) -> String {
+pub fn view_term(term: &str, t: &RType, names: &TypeNames) -> String {
     match t {
         RType::Seq(_, SeqKind::String) => format!("(Djinn.Vocab.bytes {term})"),
-        RType::Seq(e, _) if needs_view(e) => format!("({term}.val.map (fun y => {}))", view_term("y", e)),
+        RType::Seq(e, _) if needs_view(e) => format!("({term}.val.map {})", view_fun(e, names)),
         RType::Seq(..) => format!("{term}.val"),
         // the entries in their views (a `String` key is its bytes), as `view_type` says
-        RType::Map(k, v) if needs_view(k) || needs_view(v) => format!("({term}.entries.map (fun y => ({}, {})))", view_term("y.1", k), view_term("y.2", v)),
+        RType::Map(k, v) if needs_view(k) || needs_view(v) => format!(
+            "({term}.entries.map (fun (y : {} × {}) => ({}, {})))",
+            aeneas_type(k, names),
+            aeneas_type(v, names),
+            view_term("y.1", k, names),
+            view_term("y.2", v, names)
+        ),
         RType::Map(..) => format!("{term}.entries"),
-        RType::Option(e) if needs_view(e) => format!("({term}.map (fun y => {}))", view_term("y", e)),
+        RType::Option(e) if needs_view(e) => format!("({term}.map {})", view_fun(e, names)),
         RType::Result(a, b) if needs_view(a) || needs_view(b) => format!(
             "(match {term} with | .Ok y => .Ok {} | .Err y => .Err {})",
-            paren(view_term("y", a)),
-            paren(view_term("y", b))
+            paren(view_term("y", a, names)),
+            paren(view_term("y", b, names))
         ),
         _ => term.to_string(),
     }
+}
+
+/// `fun y => <view of y>` for an element of Aeneas type `e`, with the binder's type written out:
+/// where the mapped term is itself indexed (`(v.val.map f)[i]!`), Lean elaborates `f` before it
+/// knows the list's element type, and `y.val` alone does not resolve.
+fn view_fun(e: &RType, names: &TypeNames) -> String {
+    format!("(fun (y : {}) => {})", aeneas_type(e, names), view_term("y", e, names))
 }
 
 /// Does the view of a value of this type differ from the value?
