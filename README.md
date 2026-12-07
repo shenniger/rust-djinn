@@ -175,7 +175,9 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
    also audits the axioms the proofs rest on: Lean's own three and
    `Djinn.Vocab.platform_64`, the assumption that the target is 64-bit.
 5. `cargo djinn bench` and `cargo djinn optimize` time a workload and
-   hill-climb on it under the verifier.
+   hill-climb on it under the verifier. An outside scheduler can drive it one
+   round at a time and decide each round itself
+   ([docs/OPTIMIZE.md](docs/OPTIMIZE.md)).
 6. `rust-djinn-lsp` shows the proof status after every function in VS Code and
    Neovim, lints with the smoke-test as you type, and runs the commands.
 
@@ -185,7 +187,7 @@ with Rust.
 ## This Repository
 
 ```
-docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
+docs/              INSTALL.md, FIRST_STEPS.md, OPTIMIZE.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
 rust-djinn/        the tools (Cargo workspace)
   syntax/            parser, checks, lowering to Lean and to Verus, emitters
   macros/            the `djinn! { … }` macro

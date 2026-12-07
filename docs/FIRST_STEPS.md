@@ -234,6 +234,11 @@ after cycles without progress, it banks ideas with evidence, and the next
 cycles get one each as a suggested direction. Finished cycles' build output
 is removed, except the newest `DJINN_KEEP_JAIL_BUILDS` (default 2).
 
+[OPTIMIZE.md](OPTIMIZE.md) is the reference: the acceptance rules and the
+statistics behind them, custom agents and credentials, bench backends, and
+`optimize --round --defer` with `optimize accept` / `reject`. These let a
+scheduler of your own run one round at a time and decide on each.
+
 ### Leaving a choice to the implementer: `any`
 
 Normally every `fn` is unambiguous: you decide *what* is computed and the
@@ -339,7 +344,7 @@ The ones you will use:
 | `cargo djinn implement [--agent codex\|claude] [--limit USD]` | runs the agent until every obligation checks; reuses what already passes, `-B` starts over, `--background` returns at once and `status` follows the job |
 | `cargo djinn verify` | the whole chain: `cargo build`, Charon, Aeneas, the Lean build, the axiom audit (with `--backend verus`: `cargo build`, the audit of the implementer's files, Verus — see [VERUS.md](VERUS.md)); every run writes `djinn/report.toml` |
 | `cargo djinn translate` | regenerates the Lean specification, obligations and the agent's guide without verifying (with `--backend verus`: the Verus relations, the pinned obligations, the mirrored modules and the guide; new proof stubs are appended to `proofs.rs`, untouched ones refreshed) |
-| `cargo djinn bench` / `optimize` | see above |
+| `cargo djinn bench` / `optimize` | see above and [OPTIMIZE.md](OPTIMIZE.md); `optimize --round [--defer]`, `optimize accept \| reject \| pending` for a scheduler |
 | `cargo djinn clean [--list \| --restore [ID]]` | sets the implementation and proofs aside under `.djinnscratch/backup/`, lists the backups, or brings one back and verifies it |
 | `cargo djinn guide` | prints the guide the agent is given |
 
