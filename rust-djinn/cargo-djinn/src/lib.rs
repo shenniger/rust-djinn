@@ -14,6 +14,7 @@ pub mod ideator;
 pub mod optimize;
 pub mod postmortem;
 pub mod smoke;
+pub mod stats;
 pub mod status;
 pub mod toolbox;
 pub mod verify;
