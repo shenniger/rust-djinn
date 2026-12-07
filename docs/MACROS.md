@@ -147,11 +147,17 @@ Macros and [Djinn dependencies](MODULES.md) combine both ways:
   are not the whole of it. A dependency counts as one when a declaration
   of its calls a macro, a macro is called among the declarations of one of
   its `djinn!` blocks, or a file under its `src/` calls at item level a
-  macro that may expand to a `djinn!` block: one the dependency defines
-  itself (`macro_rules!`, in any of its files), one of its own Djinn
-  dependencies' (by path, or imported with `use`), or a call whose
-  arguments mention `djinn` (`cfg_if!` around a block). A macro of std or
-  of some other crate (`thread_local!`, `bitflags!`) does not count, so a
+  macro that may expand to a `djinn!` block. Where specification is
+  written (a specification file, a file in the module tree of one, or a
+  file that invokes `djinn!`, `func!` or `rel!`) that is any macro the
+  dependency defines itself (`macro_rules!`, in any of its files), one of
+  its own Djinn dependencies' (by path, or imported with `use`), or a call
+  whose arguments mention `djinn` (`cfg_if!` around a block). In any other
+  file (the driver, a C ABI, other glue) only a macro that can reach a
+  `djinn!` block counts: a Djinn dependency's, or one whose definition
+  invokes `djinn!`, `func!` or `rel!` or such a macro in turn; an ordinary
+  helper macro there is not specification. A macro of std or of some
+  other crate (`thread_local!`, `bitflags!`) does not count, so a
   dependency that uses no specification macros is read from its files as
   before. `cargo djinn` then expands it too (`cargo check -p <dep>` with the
   driver, from this crate, with the features the dependency graph gives it)

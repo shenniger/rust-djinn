@@ -1152,6 +1152,35 @@ mod tests {
         assert_eq!(call_end(&u("x ! = y"), 0), None);
     }
 
+    /// A crate without the driver (`expand = "off"`): its specification is
+    /// `src/spec.rs`, `extra` one more file.
+    fn crate_without_driver(name: &str, spec: &str, extra: (&str, &str)) -> Config {
+        let dir = env::temp_dir().join(format!("djinn-require-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[package.metadata.djinn]\nspec = \"src/spec.rs\"\nexpand = \"off\"\n").unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub mod spec;\npub mod capi;\n").unwrap();
+        fs::write(dir.join("src/spec.rs"), spec).unwrap();
+        fs::write(dir.join("src").join(extra.0), extra.1).unwrap();
+        crate::config::load_config(&dir.join("Cargo.toml")).unwrap()
+    }
+
+    #[test]
+    fn without_the_driver_only_specification_macros_fail() {
+        let spec = "macro_rules! mk { ($n:ident) => { djinn! { pub fn $n(x: u32) -> r: u32 { r == x; } } }; }\ndjinn! { pub fn f(x: u32) -> r: u32 { r == x; } }";
+        // an ordinary helper macro of the glue: nothing to expand
+        let glue = crate_without_driver("glue", spec, ("capi.rs", "macro_rules! op2 { ($n:ident) => { pub extern \"C\" fn $n() {} }; }\nop2!(add);\ncrate::op2!(sub);"));
+        assert_eq!(require(&glue), Ok(()));
+        // a call in the glue of a macro that expands to a `djinn!` block:
+        // part of the specification, which cannot be read without the driver
+        let gen = crate_without_driver("gen", spec, ("capi.rs", "crate::mk!(g);"));
+        let e = require(&gen).unwrap_err();
+        assert!(e.contains("`crate::mk!` is called where it may produce specification"), "{e}");
+        // and so is any call of the crate's own macros in the specification file
+        let own = crate_without_driver("own", &format!("{spec}\nmacro_rules! op2 {{ () => {{}}; }}\nop2!();"), ("capi.rs", ""));
+        assert!(require(&own).unwrap_err().contains("`op2!` is called"));
+    }
+
     #[test]
     fn offsets_are_in_characters() {
         let t = "ab\nçd fn\n";
