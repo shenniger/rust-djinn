@@ -218,6 +218,12 @@ fn check_expr(e: &Expr, scope: &Scope, muts: &HashSet<String>, old_ok: bool) -> 
                 | Method::Windows2All { seq, var, pred }
                 | Method::FilterSum { seq, var, pred } => with_var(seq, var, pred),
                 Method::MapSum { seq, var, body } => with_var(seq, var, body),
+                Method::RangeAll { lo, hi, var, pred } | Method::RangeAny { lo, hi, var, pred } => {
+                    rec(lo)?;
+                    rec(hi)?;
+                    bind_ok(scope, var, span)?;
+                    check_expr(pred, &scope.with(&[var.clone()]), muts, old_ok)
+                }
                 Method::RangeSum { lo, hi, filter, var, body } => {
                     rec(lo)?;
                     rec(hi)?;

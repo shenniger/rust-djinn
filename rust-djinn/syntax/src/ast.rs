@@ -299,6 +299,8 @@ impl Decl {
                         Method::Count { var, .. }
                         | Method::All { var, .. }
                         | Method::Any { var, .. }
+                        | Method::RangeAll { var, .. }
+                        | Method::RangeAny { var, .. }
                         | Method::Windows2All { var, .. }
                         | Method::FilterSum { var, .. }
                         | Method::MapSum { var, .. } => {
@@ -324,6 +326,8 @@ impl Decl {
                     Method::Count { pred, .. }
                     | Method::All { pred, .. }
                     | Method::Any { pred, .. }
+                    | Method::RangeAll { pred, .. }
+                    | Method::RangeAny { pred, .. }
                     | Method::Windows2All { pred, .. }
                     | Method::FilterSum { pred, .. } => {
                         expr(pred, out);
@@ -760,6 +764,8 @@ impl Expr {
                     Method::Count { seq, var, pred } => Method::Count { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::All { seq, var, pred } => Method::All { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::Any { seq, var, pred } => Method::Any { seq: g(seq), var: var.clone(), pred: pred.clone() },
+                    Method::RangeAll { lo, hi, var, pred } => Method::RangeAll { lo: g(lo), hi: g(hi), var: var.clone(), pred: pred.clone() },
+                    Method::RangeAny { lo, hi, var, pred } => Method::RangeAny { lo: g(lo), hi: g(hi), var: var.clone(), pred: pred.clone() },
                     Method::FilterSum { seq, var, pred } => Method::FilterSum { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::MapSum { seq, var, body } => Method::MapSum { seq: g(seq), var: var.clone(), body: body.clone() },
                     Method::RangeSum { lo, hi, filter, var, body } => {
@@ -865,6 +871,10 @@ pub enum Method {
     Count { seq: Expr, var: String, pred: Expr },
     All { seq: Expr, var: String, pred: Expr },
     Any { seq: Expr, var: String, pred: Expr },
+    /// `forall var in lo..hi, pred`
+    RangeAll { lo: Expr, hi: Expr, var: String, pred: Expr },
+    /// `exists var in lo..hi, pred`
+    RangeAny { lo: Expr, hi: Expr, var: String, pred: Expr },
     Sum(Expr),
     /// `s.iter().filter(|var| pred).sum()`
     FilterSum { seq: Expr, var: String, pred: Expr },
@@ -968,6 +978,7 @@ impl Method {
             Method::BitCount(_, x) => vec![x],
             Method::SizeBound { .. } | Method::SizeBits => vec![],
             Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } | Method::FilterSum { seq, pred, .. } => vec![seq, pred],
+            Method::RangeAll { lo, hi, pred, .. } | Method::RangeAny { lo, hi, pred, .. } => vec![lo, hi, pred],
             Method::MapSum { seq, body, .. } => vec![seq, body],
             Method::RangeSum { lo, hi, filter, body, .. } => {
                 let mut v = vec![lo, hi];
@@ -986,6 +997,7 @@ impl Method {
             Method::BitCount(_, x) => vec![x],
             Method::SizeBound { .. } | Method::SizeBits => vec![],
             Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } | Method::FilterSum { seq, pred, .. } => vec![seq, pred],
+            Method::RangeAll { lo, hi, pred, .. } | Method::RangeAny { lo, hi, pred, .. } => vec![lo, hi, pred],
             Method::MapSum { seq, body, .. } => vec![seq, body],
             Method::RangeSum { lo, hi, filter, body, .. } => {
                 let mut v = vec![lo, hi];
@@ -999,7 +1011,7 @@ impl Method {
     }
     /// Is the result a proposition (rather than a value)?
     pub fn is_prop(&self) -> bool {
-        matches!(self, Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..))
+        matches!(self, Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::RangeAll { .. } | Method::RangeAny { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..))
     }
 }
 

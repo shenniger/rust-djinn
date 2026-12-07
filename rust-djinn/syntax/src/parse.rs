@@ -909,6 +909,7 @@ fn parse_expr_tts(tts: &[TokenTree], span: Span) -> Result<Expr> {
 }
 
 pub fn parse_expr_tokens(tokens: TokenStream) -> Result<Expr> {
+    let tokens = rewrite_quantifiers(tokens);
     let span = tokens.clone().into_iter().next().map(|t| t.span()).unwrap_or_else(Span::call_site);
     // `A => B` inside an expression (e.g. an `ensures`): implication, as ¬A ∨ B
     let tts: Vec<TokenTree> = tokens.clone().into_iter().collect();
@@ -921,6 +922,77 @@ pub fn parse_expr_tokens(tokens: TokenStream) -> Result<Expr> {
     let rewritten = rewrite_in(tokens);
     let e: syn::Expr = syn::parse2(rewritten).map_err(|e| Error::new(e.span(), format!("{e}")))?;
     convert_expr(&e)
+}
+
+/// Rewrite expression-level quantifier sugar:
+///   - `forall x in s, pred`       -> `__djinn_forall((s), |x| (pred))`
+///   - `exists x in s, pred`       -> `__djinn_exists((s), |x| (pred))`
+///   - `forall i in lo..hi, pred`  -> `__djinn_range_forall((lo), (hi), |i| (pred))`
+///   - `exists i in lo..hi, pred`  -> `__djinn_range_exists((lo), (hi), |i| (pred))`
+///
+/// Runs before `rewrite_in` so the quantifier's `in` is never mistaken for
+/// membership `x in s`, and wraps the body in parens so `=>` inside the body
+/// binds inside the quantifier rather than splitting the outer expression.
+fn rewrite_quantifiers(tokens: TokenStream) -> TokenStream {
+    let tts: Vec<TokenTree> = tokens
+        .into_iter()
+        .map(|t| match t {
+            TokenTree::Group(g) => {
+                let mut ng = Group::new(g.delimiter(), rewrite_quantifiers(g.stream()));
+                ng.set_span(g.span());
+                TokenTree::Group(ng)
+            }
+            t => t,
+        })
+        .collect();
+    for i in 0..tts.len() {
+        let is_all = is_ident(&tts[i], "forall");
+        let is_ex = is_ident(&tts[i], "exists");
+        if !(is_all || is_ex) {
+            continue;
+        }
+        let Some(TokenTree::Ident(var)) = tts.get(i + 1) else { continue };
+        if !matches!(tts.get(i + 2), Some(t) if is_ident(t, "in")) {
+            continue;
+        }
+        let Some(comma) = (i + 3..tts.len()).find(|&j| is_punct(&tts[j], ',')) else { continue };
+        if comma == i + 3 || comma + 1 >= tts.len() {
+            continue;
+        }
+        let qspan = tts[i].span();
+        let domain = &tts[i + 3..comma];
+        let body: TokenStream = tts[comma + 1..].iter().cloned().collect();
+        let body = rewrite_quantifiers(body);
+        let mut out: Vec<TokenTree> = tts[..i].to_vec();
+        let parens = |s: TokenStream| -> TokenTree {
+            let mut g = Group::new(Delimiter::Parenthesis, s);
+            g.set_span(qspan);
+            TokenTree::Group(g)
+        };
+        let mut arg_list: Vec<TokenTree> = Vec::new();
+        let fn_name = if let Some(dd) = (0..domain.len()).find(|&k| is_dotdot(domain, k)) {
+            let lo: TokenStream = domain[..dd].iter().cloned().collect();
+            let hi: TokenStream = domain[dd + 2..].iter().cloned().collect();
+            arg_list.push(parens(rewrite_quantifiers(lo)));
+            arg_list.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+            arg_list.push(parens(rewrite_quantifiers(hi)));
+            arg_list.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+            if is_all { "__djinn_range_forall" } else { "__djinn_range_exists" }
+        } else {
+            let seq: TokenStream = domain.iter().cloned().collect();
+            arg_list.push(parens(rewrite_quantifiers(seq)));
+            arg_list.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+            if is_all { "__djinn_forall" } else { "__djinn_exists" }
+        };
+        arg_list.push(TokenTree::Punct(Punct::new('|', Spacing::Alone)));
+        arg_list.push(TokenTree::Ident(var.clone()));
+        arg_list.push(TokenTree::Punct(Punct::new('|', Spacing::Alone)));
+        arg_list.push(parens(body));
+        out.push(TokenTree::Ident(syn::Ident::new(fn_name, qspan)));
+        out.push(parens(arg_list.into_iter().collect()));
+        return out.into_iter().collect();
+    }
+    tts.into_iter().collect()
 }
 
 /// Rewrite `A in B` and `A not in B` (at comparison precedence) into calls
@@ -1300,6 +1372,34 @@ fn convert_expr(e: &syn::Expr) -> Result<Expr> {
                 }
                 _ => return err("calls must be to a plain name, or `dep::name` for a Djinn dependency's declaration"),
             };
+            // Expression-level quantifier sugar (`forall` / `exists`)
+            if matches!(name.as_str(), "__djinn_forall" | "__djinn_exists") && c.args.len() == 2 {
+                let seq = convert_expr(&c.args[0])?;
+                let (var, pred) = match &c.args[1] {
+                    S::Closure(cl) => (closure_param(cl)?, convert_expr(&cl.body)?),
+                    _ => return err("malformed quantifier"),
+                };
+                let m = if name == "__djinn_forall" {
+                    Method::All { seq, var, pred }
+                } else {
+                    Method::Any { seq, var, pred }
+                };
+                return mk(ExprKind::Method(Box::new(m)));
+            }
+            if matches!(name.as_str(), "__djinn_range_forall" | "__djinn_range_exists") && c.args.len() == 3 {
+                let lo = convert_expr(&c.args[0])?;
+                let hi = convert_expr(&c.args[1])?;
+                let (var, pred) = match &c.args[2] {
+                    S::Closure(cl) => (closure_param(cl)?, convert_expr(&cl.body)?),
+                    _ => return err("malformed range quantifier"),
+                };
+                let m = if name == "__djinn_range_forall" {
+                    Method::RangeAll { lo, hi, var, pred }
+                } else {
+                    Method::RangeAny { lo, hi, var, pred }
+                };
+                return mk(ExprKind::Method(Box::new(m)));
+            }
             // `x in range(f)` / `x in domain(f)`: the right operand names a function
             if (name == "__djinn_in" || name == "__djinn_notin") && c.args.len() == 2 {
                 if let S::Call(inner) = &c.args[1] {

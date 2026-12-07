@@ -1432,6 +1432,22 @@ impl<'a> L<'a> {
                     let (v, p) = self.under_elem(var, et, &st, pred)?;
                     format!("(∃ {v}, {v} ∈ {st} ∧ {p})")
                 }
+                Method::RangeAll { lo, hi, var, pred } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let v = lean_ident(var);
+                    let cond = format!("{lo_t} ≤ {v} ∧ {v} < {hi_t}");
+                    let p = self.under_binders(&[(var.clone(), v.clone(), SType::Int)], "ℤ", &cond, pred)?;
+                    format!("(∀ {v} : ℤ, {lo_t} ≤ {v} → {v} < {hi_t} → {p})")
+                }
+                Method::RangeAny { lo, hi, var, pred } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let v = lean_ident(var);
+                    let cond = format!("{lo_t} ≤ {v} ∧ {v} < {hi_t}");
+                    let p = self.under_binders(&[(var.clone(), v.clone(), SType::Int)], "ℤ", &cond, pred)?;
+                    format!("(∃ {v} : ℤ, {lo_t} ≤ {v} ∧ {v} < {hi_t} ∧ {p})")
+                }
                 Method::Windows2All { seq, var, pred } => {
                     let (st, et) = self.seq(seq)?;
                     // `w[0]` and `w[1]` are two fresh variables, read like the
@@ -2141,7 +2157,7 @@ impl<'a> L<'a> {
                 Method::SizeBound { signed: false, .. } => ("((Usize.max : ℕ) : ℤ)".into(), SType::Int),
                 Method::SizeBound { signed: true, max } => (if *max { "Isize.max" } else { "Isize.min" }.into(), SType::Int),
                 // a proposition as a value: its truth as a `Bool`
-                Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..) => {
+                Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::RangeAll { .. } | Method::RangeAny { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..) => {
                     let p = self.prop(e)?;
                     (format!("(decide ({p}))"), SType::Of(RType::Bool))
                 }
@@ -2280,6 +2296,8 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
         },
         Method::All { seq, var, pred } if var != w => Method::All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Any { seq, var, pred } if var != w => Method::Any { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::RangeAll { lo, hi, var, pred } if var != w => Method::RangeAll { lo: subst_window(lo, w, a, b), hi: subst_window(hi, w, a, b), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::RangeAny { lo, hi, var, pred } if var != w => Method::RangeAny { lo: subst_window(lo, w, a, b), hi: subst_window(hi, w, a, b), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Windows2All { seq, var, pred } if var != w => Method::Windows2All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         _ => return e2,
     };
@@ -2693,6 +2711,25 @@ mod bit_tests {
         assert_eq!(crate::types::view_of("m", &t, &crate::types::TypeNames::new()), "(m.entries.map (fun (y : String × U8) => ((Djinn.Vocab.bytes y.1), y.2)))");
         let t = RType::Map(Box::new(RType::Int { signed: false, bits: 32 }), Box::new(RType::Int { signed: false, bits: 64 }));
         assert_eq!(crate::types::view_of("m", &t, &crate::types::TypeNames::new()), "m.entries");
+    }
+
+    #[test]
+    fn quantifier_sugar_seq_and_range() {
+        let l = lowered(
+            "djinn! {
+                #[requires(a.len() == b.len() && a.len() == h.len())]
+                #[requires(forall x in a, x >= 0)]
+                #[requires(forall i in 0..a.len(), h[i] => a[i] == b[i])]
+                #[ensures(r == (exists i in 0..a.len(), a[i] > 0))]
+                pub fn check(a: &[i64], b: &[i64], h: &[bool]) -> r: bool {
+                    r == exists x in a, x > 0;
+                }
+            }",
+        );
+        assert!(l[0].pre[1].contains("∀ x, x ∈ a →"), "{}", l[0].pre[1]);
+        assert!(l[0].pre[2].contains("∀ i : ℤ, 0 ≤ i → i < (a.length : ℤ) →"), "{}", l[0].pre[2]);
+        assert!(l[0].ensures[0].contains("∃ i : ℤ, 0 ≤ i ∧ i < (a.length : ℤ) ∧"), "{}", l[0].ensures[0]);
+        assert!(l[0].spec[0].contains("∃ x, x ∈ a ∧"), "{}", l[0].spec[0]);
     }
 
     #[test]

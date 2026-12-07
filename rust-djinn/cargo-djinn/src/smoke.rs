@@ -1161,6 +1161,16 @@ impl<'a> Lo<'a> {
                     }
                     or(v)
                 }
+                Method::RangeAll { lo, hi, var, pred } | Method::RangeAny { lo, hi, var, pred } => {
+                    let all = matches!(&**m, Method::RangeAll { .. });
+                    let l = self.num(lo)?.lit().ok_or("non-literal lower bound in range quantifier")?;
+                    let h = self.num(hi)?.lit().ok_or("non-literal upper bound in range quantifier")?;
+                    let mut v = Vec::new();
+                    for i in l..h {
+                        v.push(self.with(vec![(var.clone(), Val::Int(IntT::Lit(i)))], |l| l.prop(pred))?);
+                    }
+                    if all { and(v) } else { or(v) }
+                }
                 Method::Windows2All { seq, var, pred } => {
                     let elems = self.seq(seq)?;
                     let mut v = Vec::new();

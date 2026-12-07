@@ -634,6 +634,18 @@ impl<'a> Lw<'a> {
                     V::Bool(quote! { { let mut __ok = false; for #e in (#st).iter() { if #p { __ok = true; break; } } __ok } })
                 }
             }
+            M::RangeAll { lo, hi, var, pred } | M::RangeAny { lo, hi, var, pred } => {
+                let all = matches!(m, M::RangeAll { .. });
+                let lo = self.int(lo)?;
+                let hi = self.int(hi)?;
+                let k = self.fresh("k");
+                let p = self.with_binder(var, V::Int(quote! { #k }), |s| s.boolean(pred))?;
+                if all {
+                    V::Bool(quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = true; let mut #k = __lo; while #k < __hi { if !(#p) { __ok = false; break; } #k += 1; } __ok } })
+                } else {
+                    V::Bool(quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = false; let mut #k = __lo; while #k < __hi { if #p { __ok = true; break; } #k += 1; } __ok } })
+                }
+            }
             M::Windows2All { seq, var, pred } => {
                 let (st, el) = self.seq(seq)?;
                 let w = self.fresh("w");
@@ -1431,6 +1443,19 @@ mod tests {
             }";
         let s = pre(src, "f").unwrap();
         assert!(s.contains("matches !") && s.contains("as_ref") && s.contains("as_bytes"), "{s}");
+    }
+
+    #[test]
+    fn quantifier_sugar_preconditions() {
+        let src = "djinn! {
+            #[requires(a.len() == b.len() && a.len() == h.len())]
+            #[requires(forall x in a, x >= 0)]
+            #[requires(forall i in 0..a.len(), h[i] => a[i] == b[i])]
+            #[requires(exists i in 0..a.len(), a[i] == 0)]
+            pub fn f(a: &[i64], b: &[i64], h: &[bool]) -> r: bool { r == true; }
+        }";
+        let s = pre(src, "f").unwrap();
+        assert!(s.contains("for __djinn_e") && s.contains("while __djinn_k"), "{s}");
     }
 
     fn comp(src: &str, f: &str) -> R<String> {

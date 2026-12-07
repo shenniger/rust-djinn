@@ -1783,6 +1783,22 @@ impl<'a> L<'a> {
                     let (v, p) = self.under_elem(var, et, &st, pred)?;
                     self.quant("exists", &[(v.clone(), tl)], &format!("{st}.contains({v}) && {p}"))
                 }
+                Method::RangeAll { lo, hi, var, pred } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let v = verus_ident(var);
+                    let cond = format!("{lo_t} <= {v} && {v} < {hi_t}");
+                    let p = self.under_binders(&[(var.clone(), v.clone(), SType::Int)], "int", &cond, pred)?;
+                    self.quant("forall", &[(v.clone(), "int".into())], &format!("{lo_t} <= {v} && {v} < {hi_t} ==> {p}"))
+                }
+                Method::RangeAny { lo, hi, var, pred } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let v = verus_ident(var);
+                    let cond = format!("{lo_t} <= {v} && {v} < {hi_t}");
+                    let p = self.under_binders(&[(var.clone(), v.clone(), SType::Int)], "int", &cond, pred)?;
+                    self.quant("exists", &[(v.clone(), "int".into())], &format!("{lo_t} <= {v} && {v} < {hi_t} && {p}"))
+                }
                 Method::Windows2All { seq, var, pred } => {
                     let (st, et) = self.seq(seq)?;
                     let a = self.avoid(format!("{var}0"));
@@ -2516,7 +2532,7 @@ impl<'a> L<'a> {
                 Method::SizeBits => ("(usize::BITS as int)".into(), SType::Int),
                 Method::SizeBound { signed: false, .. } => ("(usize::MAX as int)".into(), SType::Int),
                 Method::SizeBound { signed: true, max } => (if *max { "(isize::MAX as int)" } else { "(isize::MIN as int)" }.into(), SType::Int),
-                Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) => {
+                Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::RangeAll { .. } | Method::RangeAny { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) => {
                     let p = self.prop(e)?;
                     (format!("({p})"), SType::Of(RType::Bool))
                 }
@@ -2628,6 +2644,8 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
         },
         Method::All { seq, var, pred } if var != w => Method::All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Any { seq, var, pred } if var != w => Method::Any { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::RangeAll { lo, hi, var, pred } if var != w => Method::RangeAll { lo: subst_window(lo, w, a, b), hi: subst_window(hi, w, a, b), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::RangeAny { lo, hi, var, pred } if var != w => Method::RangeAny { lo: subst_window(lo, w, a, b), hi: subst_window(hi, w, a, b), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Windows2All { seq, var, pred } if var != w => Method::Windows2All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         _ => return e2,
     };
@@ -2932,6 +2950,25 @@ mod tests {
         assert!(s.contains("completion_spec(g, a.unwrap())"), "{s}");
         assert!(s.contains("a == Option::None"), "{s}");
         assert!(l[1].wf.iter().any(|w| w.contains("completion_pre(g)")), "{:?}", l[1].wf);
+    }
+
+    #[test]
+    fn quantifier_sugar_seq_and_range() {
+        let l = lowered(
+            "djinn! {
+                #[requires(a.len() == b.len() && a.len() == h.len())]
+                #[requires(forall x in a, x >= 0)]
+                #[requires(forall i in 0..a.len(), h[i] => a[i] == b[i])]
+                #[ensures(r == (exists i in 0..a.len(), a[i] > 0))]
+                pub fn check(a: &[i64], b: &[i64], h: &[bool]) -> r: bool {
+                    r == exists x in a, x > 0;
+                }
+            }",
+        );
+        assert!(l[0].pre[1].contains("forall|x: i64|") && l[0].pre[1].contains("a.contains(x) ==>"), "{}", l[0].pre[1]);
+        assert!(l[0].pre[2].contains("forall|i: int|") && l[0].pre[2].contains("0 <= i && i < (a.len() as int) ==>"), "{}", l[0].pre[2]);
+        assert!(l[0].ensures[0].contains("exists|i: int|") && l[0].ensures[0].contains("0 <= i && i < (a.len() as int) &&"), "{}", l[0].ensures[0]);
+        assert!(l[0].spec[0].contains("exists|x: i64|") && l[0].spec[0].contains("a.contains(x) &&"), "{}", l[0].spec[0]);
     }
 
     #[test]
