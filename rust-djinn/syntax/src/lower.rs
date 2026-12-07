@@ -1920,6 +1920,8 @@ impl<'a> L<'a> {
                     _ => return err("index must be an integer".into()),
                 };
                 self.guards.push(guard);
+                // `a[i]![j]!` does not parse: Mathlib's `![` (vector notation) is one token
+                let st = if st.ends_with("]!") { format!("({st})") } else { st };
                 (format!("{st}[{idx}]!"), et)
             }
             ExprKind::Slice(s, a, b) => {
@@ -2667,6 +2669,12 @@ mod bit_tests {
         assert!(l[2].pre[1].starts_with("(∀ e', e' ∈ ps → (((Djinn.Vocab.bytes e'.«name»).length : ℤ)") && l[2].pre[1].contains("∀ e'', e'' ∈ e'.tags.val"), "{}", l[2].pre[1]);
         // a caller owes them: `k` calls `g`, whose input is a struct with strings
         assert_eq!(l[3].wf, vec!["(g_pre p)".to_string()]);
+    }
+
+    #[test]
+    fn indexing_twice_parenthesizes_the_inner_index() {
+        let l = lowered("djinn! { pub rel h(v: &Vec<Vec<bool>>, c: int, i: int) -> r: bool { r == v[c][i]; } }");
+        assert!(l[0].spec[0].contains("(v[c.toNat]!)[i.toNat]!"), "{}", l[0].spec[0]);
     }
 
     #[test]
