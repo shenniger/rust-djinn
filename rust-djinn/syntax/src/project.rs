@@ -976,11 +976,130 @@ impl Dep {
     }
 }
 
-/// The crate's Djinn dependencies, from `cargo metadata`. With `cache`, a
-/// directory (the scratch space) holding `deps.json`, keyed by the manifest
-/// and lock file: the macro reads it on every expansion, and runs `cargo
-/// metadata` only when it is missing or stale.
+/// The crate's Djinn dependencies: the Djinn crates among its direct Cargo
+/// dependencies (`cargo metadata`) that its specification files name
+/// (`named_deps`), each with its own Djinn dependencies chosen the same way.
+/// With `cache`, a directory (the scratch space) holding `deps.json`, keyed
+/// by the manifest and lock file: the macro reads it on every expansion, and
+/// runs `cargo metadata` only when it is missing or stale. The cache holds
+/// every Djinn crate among the dependencies; which of them the
+/// specification names is decided afresh from the files on every call.
 pub fn deps(crate_dir: &Path, cache: Option<&Path>) -> Result<Vec<Dep>, String> {
+    let manifest: toml::Value = toml::from_str(&fs::read_to_string(crate_dir.join("Cargo.toml")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let manual: Option<Vec<String>> = match manifest.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")).and_then(|m| m.get("spec")) {
+        Some(toml::Value::String(s)) => Some(vec![s.clone()]),
+        Some(toml::Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()),
+        _ => None,
+    };
+    let all = djinn_crates(crate_dir, &manifest, cache)?;
+    Ok(named_deps(all, &spec_files(crate_dir, manual.as_deref())))
+}
+
+/// Of `deps`, those that a file of `specs` names as the first segment of a
+/// path (`use dep::name;`, `use dep::{a, b};`, `dep::name(..)`), recursively
+/// with each kept dependency's own specification files. A Djinn crate that
+/// is only an ordinary Rust dependency (its code called from the driver or
+/// the glue, never named by the specification) is not a Djinn dependency:
+/// its declarations stay out of the crate's specification, so its names may
+/// repeat the crate's own.
+pub fn named_deps(deps: Vec<Dep>, specs: &[SpecFile]) -> Vec<Dep> {
+    if deps.is_empty() {
+        return deps;
+    }
+    let texts: Vec<String> = specs.iter().filter_map(|f| fs::read_to_string(&f.path).ok()).collect();
+    deps.into_iter()
+        .filter(|d| texts.iter().any(|t| names_crate(t, &d.name)))
+        .map(|mut d| {
+            d.deps = named_deps(std::mem::take(&mut d.deps), &d.specs);
+            d
+        })
+        .collect()
+}
+
+/// Does the source `text` name the crate `name` as the head of a path
+/// (`name::…`, not `other::name::…`)? Comments and strings do not count; a
+/// text that does not lex is searched as plain text.
+pub fn names_crate(text: &str, name: &str) -> bool {
+    fn scan(ts: TokenStream, name: &str) -> bool {
+        let toks: Vec<TokenTree> = ts.into_iter().collect();
+        let colon = |i: usize| matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+        for (i, t) in toks.iter().enumerate() {
+            match t {
+                TokenTree::Ident(id) if id == name && colon(i + 1) && colon(i + 2) && !(i > 0 && colon(i - 1)) => return true,
+                TokenTree::Group(g) if scan(g.stream(), name) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+    match text.parse::<TokenStream>() {
+        Ok(ts) => scan(ts, name),
+        Err(_) => text.contains(&format!("{name}::")),
+    }
+}
+
+#[cfg(test)]
+mod named_deps_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_head_names_a_crate() {
+        assert!(names_crate("djinn! { use ukanren::{appendo, all}; }", "ukanren"));
+        assert!(names_crate("djinn! { pub rel p(l: &[i64]) -> r: bool { r == ukanren::membero(l, 1); } }", "ukanren"));
+        assert!(names_crate("use ukanren::*;", "ukanren"));
+        // not a comment, a string, another crate's module or a longer name
+        assert!(!names_crate("// ukanren::appendo\n/// ukanren::all\nconst S: &str = \"ukanren::x\";", "ukanren"));
+        assert!(!names_crate("use crate::ukanren::x; use ukanren_extra::y; fn ukanren() {}", "ukanren"));
+    }
+
+    fn dep(name: &str, dir: &Path, specs: &[&str], deps: Vec<Dep>) -> Dep {
+        Dep {
+            name: name.into(),
+            version: "0.1.0".into(),
+            dir: dir.to_path_buf(),
+            specs: specs.iter().map(|s| SpecFile { path: dir.join(s), module: Some("spec".into()) }).collect(),
+            ns: name.into(),
+            work_dir: dir.join("djinn"),
+            features: vec![],
+            deps,
+        }
+    }
+
+    #[test]
+    fn only_named_dependencies_are_djinn_dependencies() {
+        let root = std::env::temp_dir().join(format!("djinn-named-deps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (rel, text) in [
+            // the crate names `a`; `b` is only an ordinary dependency (its
+            // `Edge` would clash with the crate's own)
+            ("me/src/spec.rs", "djinn! { use a::conso; pub struct Edge { pub x: u8 } }"),
+            ("me/src/bench.rs", "fn main() { b::decode(&[]); }"),
+            // `a` names `c` but not `d`
+            ("a/src/spec.rs", "djinn! { pub rel conso(x: u8) -> r: u8 { r == c::id(x); } }"),
+            ("b/src/spec.rs", "djinn! { pub struct Edge { pub y: u16 } }"),
+            ("c/src/spec.rs", "djinn! { pub rel id(x: u8) -> r: u8 { r == x; } }"),
+            ("d/src/spec.rs", "djinn! { pub rel nope(x: u8) -> r: u8 { r == x; } }"),
+        ] {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        let c = dep("c", &root.join("c"), &["src/spec.rs"], vec![]);
+        let d = dep("d", &root.join("d"), &["src/spec.rs"], vec![]);
+        let a = dep("a", &root.join("a"), &["src/spec.rs"], vec![c.clone(), d]);
+        let b = dep("b", &root.join("b"), &["src/spec.rs"], vec![]);
+        let me = [SpecFile { path: root.join("me/src/spec.rs"), module: Some("spec".into()) }];
+        let got = named_deps(vec![a.clone(), b], &me);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "a");
+        assert_eq!(got[0].deps, vec![c]);
+        // no specification files name nothing
+        assert!(named_deps(vec![a], &[]).is_empty());
+    }
+}
+
+/// Every Djinn crate among the direct dependencies, cached (see `deps`).
+fn djinn_crates(crate_dir: &Path, manifest: &toml::Value, cache: Option<&Path>) -> Result<Vec<Dep>, String> {
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1001,7 +1120,6 @@ pub fn deps(crate_dir: &Path, cache: Option<&Path>) -> Result<Vec<Dep>, String> 
         }
     }
     // a crate without dependencies has none: no need to ask cargo
-    let manifest: toml::Value = toml::from_str(&fs::read_to_string(crate_dir.join("Cargo.toml")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let has_deps = ["dependencies", "build-dependencies"].iter().any(|k| manifest.get(k).and_then(|d| d.as_table()).is_some_and(|t| t.keys().any(|k| k != "djinn")));
     let found = if has_deps { deps_from_cargo(crate_dir)? } else { Vec::new() };
     if let Some(f) = &cache_file {

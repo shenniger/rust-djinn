@@ -80,7 +80,9 @@ ukanren = "0.1"                       # or path = "../ukanren"
 per manifest (cached under `.djinnscratch/` by the manifest's hash; the
 macro reads the cache and only falls back to running `cargo metadata`
 when it is missing). From the resolved graph they take every *direct*
-dependency whose manifest has `[package.metadata.djinn]`:
+dependency whose manifest has `[package.metadata.djinn]` and which the
+crate's specification files name as the head of a path (`use ukanren::…`,
+`ukanren::appendo(..)`, in a `djinn!` block or around one):
 
 ```rust
 struct Dep {
@@ -92,6 +94,13 @@ struct Dep {
     deps: Vec<Dep>,      // its own Djinn dependencies, recursively
 }
 ```
+
+A Djinn crate the specification does not name is an ordinary Rust
+dependency: the driver, the tests or other glue code may call it, but its
+declarations do not join the crate's specification, so the two may use
+the same names, and its code is not translated with the crate's (Charon
+sees it as any other dependency). Naming is decided from the files on
+every run; only the list of Djinn crates among the dependencies is cached.
 
 Transitive dependencies are resolved recursively because A's
 specification may itself name crate C's declarations; B's specification
@@ -334,7 +343,7 @@ $ cargo djinn status
 
 | part | where | state |
 |---|---|---|
-| Discovery: `Dep`, `deps()` via `cargo metadata`, the `.djinnscratch/deps.json` cache keyed by `Cargo.toml` + `Cargo.lock`, `DepSources` | `syntax/src/project.rs`; `Config::deps` in `cargo-djinn/src/config.rs`; `gate::Project::deps` in `macros/src/gate.rs` | done; the macro runs `cargo metadata --offline` itself when the cache is missing (tested inside `cargo check`) |
+| Discovery: `Dep`, `deps()` via `cargo metadata`, the `.djinnscratch/deps.json` cache keyed by `Cargo.toml` + `Cargo.lock`, only the dependencies the specification names (`named_deps`), `DepSources` | `syntax/src/project.rs`; `Config::deps` in `cargo-djinn/src/config.rs`; `gate::Project::deps` in `macros/src/gate.rs` | done; the macro runs `cargo metadata --offline` itself when the cache is missing (tested inside `cargo check`) |
 | Names: `use dep::{a, b as c};`, `use dep::*;` as block items; `dep::name(..)` calls; errors for unknown crates and names and for clashes | `syntax/src/parse.rs` (`parse_block_items_with_features`, `use_imports`), `syntax/src/lib.rs::parse_crate_with_features` | done, unit-tested |
 | The crate program: dependencies parsed recursively with their own imports, declarations qualified (`Decl::krate`, `Decl::module`), their calls qualified (`rename_calls`), types/consts/ambients merged unqualified, reached closure kept | `syntax/src/lib.rs`, `syntax/src/ast.rs` | done, unit-tested |
 | Lowering: `Lowered::name` is the Lean form (`ukanren.appendo`), `Lowered::dep`; the five call-site formats go through `lean_decl` | `syntax/src/lower.rs` | done; `example-user`'s `Spec.lean` checked by eye |

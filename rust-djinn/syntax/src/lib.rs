@@ -223,7 +223,7 @@ pub fn parse_crate_opts(srcs: &[String], features: &Features, deps: &[DepSources
     for (local, q) in imports {
         let dep = q.split("::").next().unwrap_or_default().to_string();
         if !root.deps.contains(&dep) {
-            return Err(Error::new(proc_macro2::Span::call_site(), format!("`use {q}`: `{dep}` is not a Djinn dependency of this crate (a dependency in Cargo.toml whose manifest has `[package.metadata.djinn]`)")));
+            return Err(Error::new(proc_macro2::Span::call_site(), format!("`use {q}`: `{dep}` is not a Djinn dependency of this crate (a dependency in Cargo.toml whose manifest has `[package.metadata.djinn]`, named in a specification file)")));
         }
         if q.ends_with("::*") {
             for d in root.decls.iter().filter(|d| d.krate.as_deref() == Some(dep.as_str())) {

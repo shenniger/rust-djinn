@@ -597,8 +597,13 @@ fn run_in(cfg: &Config, driver: &Path, package: &str, feature_args: &[String], f
         .env("DJINN_EXPAND_OUT", out)
         .env("DJINN_GATE", "off")
         // the features the macros evaluate `#[cfg]` under, also when the
-        // crate's build script does not forward them
-        .env("DJINN_ACTIVE_FEATURES", features)
+        // crate's build script does not forward them; the driver hands them
+        // to the selected package alone (as `DJINN_ACTIVE_FEATURES`): set for
+        // the whole build, they would reach every dependency whose build
+        // script does not forward its own, and a Djinn dependency would
+        // resolve its feature profile from this crate's features
+        .env("DJINN_EXPAND_FEATURES", features)
+        .env_remove("DJINN_ACTIVE_FEATURES")
         .env_remove("RUSTUP_TOOLCHAIN")
         .env_remove("DJINN_VERIFYING")
         .current_dir(&cfg.crate_dir);
