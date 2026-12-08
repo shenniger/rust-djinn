@@ -3,7 +3,7 @@
 //! Why function-like rather than attribute macros: rustc parses the item an
 //! attribute macro is attached to *before* the macro runs, so the body would
 //! have to be valid Rust. A function-like macro receives raw tokens, which
-//! keeps the constraint language free (`r in list;`, `some x: T { … }`, …).
+//! keeps the constraint language free (`r in list;`, `exists x: T { … }`, …).
 //!
 //! What the items expand to:
 //! - `fn`: a delegation stub `pub fn f(..) { crate::solution::f(..) }` — or,
@@ -236,7 +236,7 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
             S::Constraint(e) => we(e),
             S::ForIn { seq, body, .. } | S::ExistsIn { seq, body, .. } => we(seq).or_else(|| body.iter().find_map(ws)),
             S::ForRange { lo, hi, body, .. } | S::ExistsRange { lo, hi, body, .. } => we(lo).or_else(|| we(hi)).or_else(|| body.iter().find_map(ws)),
-            S::Some { body, .. } => body.iter().find_map(ws),
+            S::Exists { body, .. } | S::ForAll { body, .. } => body.iter().find_map(ws),
             S::Any { wherec, .. } => we(wherec),
             S::Cases(v) => v.iter().find_map(ws),
             S::If { cond, then, els } => we(cond).or_else(|| then.iter().find_map(ws)).or_else(|| els.iter().flatten().find_map(ws)),
@@ -250,6 +250,19 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
         }
     }
     None
+}
+
+/// The deprecated forms a declaration is written with (`some` for `exists`),
+/// as Rust deprecation warnings at their positions: each is the use, right
+/// there, of a constant marked deprecated with the message.
+fn deprecations(d: &Decl) -> proc_macro2::TokenStream {
+    let mut out = proc_macro2::TokenStream::new();
+    for w in &d.warnings {
+        let msg = &w.msg;
+        let used = quote_spanned! { w.span => __DJINN_DEPRECATED };
+        out.extend(quote! { const _: () = { #[deprecated(note = #msg)] const __DJINN_DEPRECATED: () = (); #used }; });
+    }
+    out
 }
 
 /// Is this expansion `djinn-expand`'s (`cargo djinn expand`)? Then each
@@ -280,6 +293,7 @@ fn expand_all_with(decls: &[Decl], hoisted: &[proc_macro2::TokenStream], project
     // every `fn` delegates, as it always did
     let implemented: Option<Vec<String>> = project.map(|p| djinn_syntax::project::solution_fns_in(&p.solution));
     for d in decls {
+        out.extend(deprecations(d));
         if under_driver() {
             out.extend(trace(d));
         }
@@ -535,6 +549,15 @@ mod tests {
         let implemented = gate::project().map(|p| djinn_syntax::project::solution_fns_in(&p.solution));
         let stub_text = stub(&decls[0], &implemented).to_string();
         assert!(normal.contains(&stub_text) && charon.contains(&stub_text));
+    }
+
+    #[test]
+    fn a_deprecated_some_is_a_rust_deprecation_warning() {
+        let decls = djinn_syntax::parse_block(quote! { pub rel g(n: u8) { some k: u8 { k == n; } } }).unwrap();
+        let out = deprecations(&decls[0]).to_string();
+        assert!(out.contains("deprecated") && out.contains("exists x: T"), "{out}");
+        let decls = djinn_syntax::parse_block(quote! { pub rel g(n: u8) { exists k: u8 { k == n; } } }).unwrap();
+        assert!(deprecations(&decls[0]).is_empty());
     }
 
     #[test]

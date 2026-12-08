@@ -547,7 +547,7 @@ in a scratch file before building a proof on them.
   fact (`j < nodes[j].end`) in the body before the recursive call so the
   termination proof sees it (`example/shapes`).
 - **Threading state.** For a recursive relation whose body is a chain of
-  `some` steps, prove an elimination and an introduction lemma once
+  `exists` steps, prove an elimination and an introduction lemma once
   (`rw [f_spec]`, then peel the `A ∧ (A → B)` layers), a uniqueness lemma
   and a lemma about what the outputs satisfy, all by induction on the
   measure; then each loop proof keeps the invariant "the rest of the

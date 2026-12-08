@@ -100,7 +100,7 @@ macros, which are expanded in their turn.
   `djinn::expr!` (expression position), plus any Rust items. Anything else
   is an error at the call.
 - **Hygiene.** As in Rust, a name a `macro_rules!` writes is not the
-  caller's name. A binder the macro introduces (`some k`, `any k`,
+  caller's name. A binder the macro introduces (`exists k`, `any k`,
   `for k in`, a closure's `|k|`) is renamed apart (`k_1`, …) when the
   declaration also holds a `k` of the caller's, so a macro's private
   binder cannot capture the caller's variable. A parameter or result whose
@@ -283,7 +283,7 @@ reported and restored by the next verify and never reaches the verifier.
 `cargo djinn verify --backend verus` works on a macro-produced specification:
 the mirror holds the generated items (derives included, in the module that
 produced them), the filled declarations become relations like any other
-(splices, `cfg`-selected statements, hygiene-renamed binders: a renamed `some`
+(splices, `cfg`-selected statements, hygiene-renamed binders: a renamed `exists`
 binder is an existential with its trigger, so a solution provides the witness,
 as `example/macros`' `echo` does). `example/macros` verifies with both
 backends. Djinn dependencies (MODULES.md) are not supported by the Verus

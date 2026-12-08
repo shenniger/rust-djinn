@@ -237,7 +237,8 @@ machine integers are compared through `as int`, `int` is `int`, an
   `for x in s {{ … }}` is `forall|x: T| s.contains(x) ==> …`; `exists i in
   lo..hi {{ … }}` and `exists x in s {{ … }}` are the same with `exists` and
   `&&` (`for x in s: p;` and `exists x in s: p;`, also inside an expression,
-  are the one-constraint forms); `some x: T {{ … }}` is `exists|x: T| …`;
+  are the one-constraint forms); `exists x: T {{ … }}` (formerly `some`) is
+  `exists|x: T| …` and `for x: T {{ … }}` is `forall|x: T| …`;
   `cases {{ a; b; }}` is `a || b`; `c => s` is `c ==> s`;
   `x == if c {{ a }} else {{ b }}` is Verus's `if`.
 - `s[i]` is `s[i]` (an `int` index; a `usize` index is `i as int`),

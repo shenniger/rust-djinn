@@ -75,8 +75,9 @@ djinn/verus/report.toml         the verifier's report
 mathematical views of its Rust values: `f_pre(inputs)` and `f_spec(inputs,
 outputs)`. A `&[T]`, `Vec<T>` or `[T; N]` is a `Seq<T>`, machine integers are
 compared through `as int`, `int` is `int`, an `Option<Vec<u8>>` is an
-`Option<Seq<u8>>`, a user `struct`/`enum` is itself. `for` is `forall`, `some`
-and `exists` are `exists`, `cases` is `||`, calls are `g_spec(args, v)` (lifted to an
+`Option<Seq<u8>>`, a user `struct`/`enum` is itself. `for` is `forall` (over
+a sequence, a range or a type), `exists` is `exists` (as is `some`, its old
+spelling), `cases` is `||`, calls are `g_spec(args, v)` (lifted to an
 existential when used as values), recursive relations carry `decreases` and
 are written `pre && (pre ==> body)` as in the Lean backend. A weakly specified
 `fn` has `f_body(inputs, choices, outputs)` with each choice a

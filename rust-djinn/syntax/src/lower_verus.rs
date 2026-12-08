@@ -1223,10 +1223,30 @@ impl<'a> L<'a> {
                     self.quant("exists", &[(v.clone(), "int".into())], &format!("{lo} <= {v} && {v} < {hi} && {b}"))
                 })
             }
-            StmtKind::Some { binders, body } => {
+            StmtKind::ForAll { binders, body } => {
                 self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
                 for (n, t) in binders {
-                    supported_type(t, &format!("`some {n}`"), span)?;
+                    supported_type(t, &format!("`for {n}`"), span)?;
+                }
+                let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
+                let bs: Vec<(String, String)> = binders.iter().map(|(n, t)| (verus_ident(n), view_type(t, self.names))).collect();
+                self.flush_guards();
+                for (n, t) in &binds {
+                    let (v, et) = (verus_ident(n), stype_verus(t, self.names));
+                    self.cx.push(Cx::Forall(v.clone(), et.clone()));
+                    self.binders.push((v, et));
+                }
+                let b = self.with_vars(&binds, |l| l.stmts(body))?;
+                for _ in &binds {
+                    self.binders.pop();
+                    self.cx.pop();
+                }
+                Ok(self.quant("forall", &bs, &b))
+            }
+            StmtKind::Exists { binders, body } => {
+                self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
+                for (n, t) in binders {
+                    supported_type(t, &format!("`exists {n}`"), span)?;
                 }
                 let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
                 let bs: Vec<(String, String)> = binders.iter().map(|(n, t)| (verus_ident(n), view_type(t, self.names))).collect();
@@ -2974,6 +2994,13 @@ mod tests {
         assert!(s.contains("completion_spec(g, a.unwrap())"), "{s}");
         assert!(s.contains("a == Option::None"), "{s}");
         assert!(l[1].wf.iter().any(|w| w.contains("completion_pre(g)")), "{:?}", l[1].wf);
+    }
+
+    #[test]
+    fn typed_quantifiers() {
+        let l = lowered("djinn! { pub fn f(a: u8) -> r: bool { r => for x: u8 { x <= a; } !r => exists x: u8 { x > a; } } }");
+        assert!(l[0].spec[0].contains("forall|x: u8|"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].contains("exists|x: u8|"), "{}", l[0].spec[1]);
     }
 
     #[test]

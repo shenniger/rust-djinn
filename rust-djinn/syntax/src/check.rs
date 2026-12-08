@@ -75,7 +75,7 @@ fn check_stmt(s: &Stmt, scope: &Scope, muts: &HashSet<String>, output: Option<&s
             check_block(body, &scope.with(&[var.clone()]), muts, output)?;
             same()
         }
-        StmtKind::Some { binders, body } => {
+        StmtKind::Exists { binders, body } | StmtKind::ForAll { binders, body } => {
             let mut sc = scope.with(&[]);
             for (b, _) in binders {
                 bind_ok(&sc, b, span)?;

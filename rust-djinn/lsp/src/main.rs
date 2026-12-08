@@ -493,17 +493,31 @@ fn schedule_lint(ctx: &Ctx, uri: &str, delay_ms: u64) {
 fn lint(ctx: &Ctx, cfg: &Config, uri: &str, text: &str) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     // syntax and scoping first
-    if let Err(e) = djinn_syntax::parse_file_with_features(text, &cfg.features) {
-        let s = e.span.start();
+    let decls = match djinn_syntax::parse_file_with_features(text, &cfg.features) {
+        Ok(decls) => decls,
+        Err(e) => {
+            let s = e.span.start();
+            diags.push(Diagnostic {
+                range: Range { start: pos(s.line, s.column), end: pos(s.line, s.column + 1) },
+                severity: Some(DiagnosticSeverity::ERROR),
+                source: Some("djinn".into()),
+                message: e.msg,
+                ..Default::default()
+            });
+            ctx.state.lock().unwrap().smoke.remove(uri);
+            return diags;
+        }
+    };
+    // deprecated forms (`some` for `exists`): warnings at the keyword
+    for w in decls.iter().flat_map(|d| d.warnings.iter()) {
+        let s = w.span.start();
         diags.push(Diagnostic {
-            range: Range { start: pos(s.line, s.column), end: pos(s.line, s.column + 1) },
-            severity: Some(DiagnosticSeverity::ERROR),
+            range: Range { start: pos(s.line, s.column), end: pos(s.line, s.column + 4) },
+            severity: Some(DiagnosticSeverity::WARNING),
             source: Some("djinn".into()),
-            message: e.msg,
+            message: w.msg.clone(),
             ..Default::default()
         });
-        ctx.state.lock().unwrap().smoke.remove(uri);
-        return diags;
     }
     let bounds = smoke::Bounds { timeout_ms: 5_000, ..Default::default() };
     // the whole specification, for what this file uses from the others;

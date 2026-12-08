@@ -142,6 +142,10 @@ pub struct Decl {
     /// (mathematical integers, compared lexicographically).
     pub decreases: Vec<Expr>,
     pub body: Vec<Stmt>,
+    /// Deprecated forms the declaration is written with (`some x: T { … }`
+    /// for `exists x: T { … }`): where, and what to write instead. The macro
+    /// reports them as Rust deprecation warnings, the editor as diagnostics.
+    pub warnings: Vec<Warning>,
     /// Source positions of the `requires` attributes (parallel to `requires`).
     pub requires_spans: Vec<Span>,
     /// The `requires` attributes' tokens as text (parallel to `requires`), for
@@ -247,7 +251,12 @@ impl Decl {
                         walk(body, under, out);
                         under.pop();
                     }
-                    StmtKind::Some { body, .. } => walk(body, under, out),
+                    StmtKind::Exists { body, .. } => walk(body, under, out),
+                    StmtKind::ForAll { binders, body } => {
+                        under.extend(binders.iter().map(|(n, _)| n.clone()));
+                        walk(body, under, out);
+                        under.truncate(under.len() - binders.len());
+                    }
                     StmtKind::Cases(v) => walk(v, under, out),
                     StmtKind::If { then, els, .. } => {
                         walk(then, under, out);
@@ -363,7 +372,7 @@ impl Decl {
                         expr(hi, out);
                         stmts(body, out);
                     }
-                    StmtKind::Some { binders, body } => {
+                    StmtKind::Exists { binders, body } | StmtKind::ForAll { binders, body } => {
                         out.extend(binders.iter().map(|(n, _)| n.clone()));
                         stmts(body, out);
                     }
@@ -433,7 +442,11 @@ pub enum StmtKind {
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
     ExistsIn { var: String, seq: Expr, body: Vec<Stmt> },
     ExistsRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
-    Some { binders: Vec<(String, RType)>, body: Vec<Stmt> },
+    /// `for x: T, y: U { … }`: the body holds for every value of the types.
+    ForAll { binders: Vec<(String, RType)>, body: Vec<Stmt> },
+    /// `exists x: T, y: U { … }`: there are values of the types for which
+    /// the body holds. (`some x: T { … }` is the deprecated spelling.)
+    Exists { binders: Vec<(String, RType)>, body: Vec<Stmt> },
     /// `any x: T where c;` — a value the implementer chooses, within `c`,
     /// in scope for the rest of its block. A choice is an extra argument of
     /// the relation: a function of the declaration's inputs and of the
@@ -482,7 +495,7 @@ impl Stmt {
             StmtKind::Constraint(e) => e.any(p),
             StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => seq.any(p) || all(body),
             StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => lo.any(p) || hi.any(p) || all(body),
-            StmtKind::Some { body, .. } => all(body),
+            StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => all(body),
             StmtKind::Any { wherec, .. } => wherec.any(p),
             StmtKind::Cases(v) => all(v),
             StmtKind::If { cond, then, els } => cond.any(p) || all(then) || els.iter().any(|e| all(e)),
@@ -496,7 +509,7 @@ impl Stmt {
             StmtKind::Constraint(e) => e.calls(f),
             StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => seq.calls(f) || body.iter().any(|s| s.calls(f)),
             StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => lo.calls(f) || hi.calls(f) || body.iter().any(|s| s.calls(f)),
-            StmtKind::Some { body, .. } => body.iter().any(|s| s.calls(f)),
+            StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter().any(|s| s.calls(f)),
             StmtKind::Any { wherec, .. } => wherec.calls(f),
             StmtKind::Cases(v) => v.iter().any(|s| s.calls(f)),
             StmtKind::If { cond, then, els } => cond.calls(f) || then.iter().any(|s| s.calls(f)) || els.iter().flatten().any(|s| s.calls(f)),
@@ -517,7 +530,7 @@ impl Stmt {
                 hi.rename_calls(f);
                 body.iter_mut().for_each(|s| s.rename_calls(f));
             }
-            StmtKind::Some { body, .. } => body.iter_mut().for_each(|s| s.rename_calls(f)),
+            StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter_mut().for_each(|s| s.rename_calls(f)),
             StmtKind::Any { wherec, .. } => wherec.rename_calls(f),
             StmtKind::Cases(v) => v.iter_mut().for_each(|s| s.rename_calls(f)),
             StmtKind::If { cond, then, els } => {
@@ -548,7 +561,7 @@ impl Stmt {
                 hi.callees(out);
                 body.iter().for_each(|s| s.callees(out));
             }
-            StmtKind::Some { body, .. } => body.iter().for_each(|s| s.callees(out)),
+            StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter().for_each(|s| s.callees(out)),
             StmtKind::Any { wherec, .. } => wherec.callees(out),
             StmtKind::Cases(v) => v.iter().for_each(|s| s.callees(out)),
             StmtKind::If { cond, then, els } => {
@@ -1116,6 +1129,14 @@ pub struct Program {
     /// specification: what the macros produce is read from the crate's
     /// expansion (`djinn-expand`).
     pub macro_calls: bool,
+}
+
+/// A deprecated form a declaration is written with: where, and what to
+/// write instead.
+#[derive(Clone, Debug)]
+pub struct Warning {
+    pub span: Span,
+    pub msg: String,
 }
 
 #[derive(Debug, Clone)]

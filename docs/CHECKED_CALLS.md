@@ -54,7 +54,7 @@ it (see the opt-out below when that matters).
 
 ### Preconditions that are not executable (policy: fail-closed)
 
-When one `requires` of `f` cannot be lowered (it uses `some`/`any`/`cases`/
+When one `requires` of `f` cannot be lowered (it uses `exists`/`for x: T`/`any`/`cases`/
 `match`, a recursive relation, `x in range(f)`/`domain(f)`, maps, a binder
 over a non-integer domain, a constant beyond `i128`, ..), `djinn!` emits
 neither `f_pre` nor `f_checked`, only a hidden constant

@@ -285,8 +285,10 @@ fn hygiene_rename(f: &mut Filled) -> Result<(), (Pos, String)> {
     let mut i = body;
     while i < u.len() {
         let w = u[i].as_str();
-        if matches!(w, "some" | "any" | "for") {
-            // `some a: T, b: U {`: every binder before the brace
+        if matches!(w, "some" | "exists" | "any" | "for") && i + 1 < u.len() && is_ident(&u[i + 1]) {
+            // `exists a: T, b: U {` / `for a: T, b: U {`: every binder before
+            // the brace; `for a in …` / `exists a in …`: the one before `in`
+            let typed = w != "any";
             let mut j = i + 1;
             let mut expect = true;
             let mut d = 0i32;
@@ -294,9 +296,12 @@ fn hygiene_rename(f: &mut Filled) -> Result<(), (Pos, String)> {
                 match u[j].as_str() {
                     "(" | "[" => d += 1,
                     ")" | "]" => d -= 1,
+                    // commas inside `<…>` belong to a type
+                    "<" if typed => d += 1,
+                    ">" if typed => d -= 1,
                     "{" | ";" if d == 0 => break,
-                    "in" if d == 0 && w == "for" => break,
-                    "," if d == 0 && w == "some" => {
+                    "in" if d == 0 && (w == "for" || w == "exists") => break,
+                    "," if d == 0 && typed => {
                         expect = true;
                         j += 1;
                         continue;
@@ -1141,6 +1146,20 @@ mod tests {
         hyg[toks.len() - 3] = 0;
         let mut g = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; toks.len()], hygiene: hyg, calls: false, renamed: false, written: String::new(), pieces: vec![] };
         assert!(hygiene_rename(&mut g).unwrap_err().1.contains("macro hygiene"));
+    }
+
+    #[test]
+    fn hygiene_renames_typed_quantifier_binders() {
+        // `for k: T, m: U {` and `exists m: T {` bind like `some` did; a comma inside `<…>` is a type's
+        let c = Pos(0, 1, 1);
+        let text = "fn f ( k : u32 , m : u8 ) -> r : u32 { __djinn_splice { for k : u32 , m : Map < u8 , u8 > { k == r ; } exists m : u8 { m == r ; } } r >= k ; }";
+        let toks: Vec<&str> = text.split(' ').collect();
+        let open = toks.iter().position(|t| *t == "__djinn_splice").unwrap();
+        let close = toks.len() - 5;
+        let hyg: Vec<u32> = (0..toks.len()).map(|i| if i > open && i < close && matches!(toks[i], "k" | "m") { 7 } else { 0 }).collect();
+        let mut f = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; toks.len()], hygiene: hyg, calls: true, renamed: false, written: String::new(), pieces: vec![] };
+        hygiene_rename(&mut f).unwrap();
+        assert_eq!(f.text(), "fn f ( k : u32 , m : u8 ) -> r : u32 { __djinn_splice { for k_1 : u32 , m_1 : Map < u8 , u8 > { k_1 == r ; } exists m_1 : u8 { m_1 == r ; } } r >= k ; }");
     }
 
     #[test]

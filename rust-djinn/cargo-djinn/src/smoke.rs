@@ -776,6 +776,44 @@ impl<'a> Lo<'a> {
         }
     }
 
+    /// The binders of a typed quantifier (`for x: T` / `exists x: T`): the
+    /// quantified SMT variables, the bindings of the names, and the range
+    /// conditions of the machine types.
+    #[allow(clippy::type_complexity)]
+    fn typed_binders(&mut self, binders: &[(String, RType)], kw: &str) -> R<(Vec<String>, Vec<(String, Val)>, Vec<String>)> {
+        let mut qvars = Vec::new();
+        let mut binds = Vec::new();
+        let mut ranges = Vec::new();
+        for (n, t) in binders {
+            match t {
+                RType::Int { .. } | RType::Bool | RType::MathInt | RType::Char => {
+                    let nm = format!("{n}_e{}", self.fresh);
+                    self.fresh += 1;
+                    if *t == RType::Bool {
+                        qvars.push(format!("({nm} Bool)"));
+                        binds.push((n.clone(), Val::Bool(nm)));
+                    } else {
+                        qvars.push(format!("({nm} Int)"));
+                        if let Some(r) = scalar_range(t) {
+                            ranges.push(format!("(and (<= {} {nm}) (<= {nm} {}))", big(r.0), big(r.1)));
+                        }
+                        binds.push((n.clone(), Val::Int(IntT::Term(nm))));
+                    }
+                }
+                RType::Named(en) if self.types.enums.contains_key(en) => {
+                    self.use_datatype(en);
+                    let nm = format!("{n}_e{}", self.fresh);
+                    self.fresh += 1;
+                    qvars.push(format!("({nm} {en})"));
+                    ranges.extend(data_ranges(&nm, en, self.types, false, self.bounds.int_bound));
+                    binds.push((n.clone(), Val::Data(nm, en.clone())));
+                }
+                _ => return Err(format!("`{kw}` binders of sequence or other types are not supported by smoke-test")),
+            }
+        }
+        Ok((qvars, binds, ranges))
+    }
+
     fn stmt(&mut self, s: &Stmt) -> R<String> {
         match &s.kind {
             StmtKind::Constraint(e) => self.constraint(e),
@@ -800,37 +838,19 @@ impl<'a> Lo<'a> {
                 let all = matches!(&s.kind, StmtKind::ForRange { .. });
                 self.range_quant(var, lo, hi, all, &|l| l.stmts(body))
             }
-            StmtKind::Some { binders, body } => {
-                let mut qvars = Vec::new();
-                let mut binds = Vec::new();
-                let mut ranges = Vec::new();
-                for (n, t) in binders {
-                    match t {
-                        RType::Int { .. } | RType::Bool | RType::MathInt | RType::Char => {
-                            let nm = format!("{n}_e{}", self.fresh);
-                            self.fresh += 1;
-                            if *t == RType::Bool {
-                                qvars.push(format!("({nm} Bool)"));
-                                binds.push((n.clone(), Val::Bool(nm)));
-                            } else {
-                                qvars.push(format!("({nm} Int)"));
-                                if let Some(r) = scalar_range(t) {
-                                    ranges.push(format!("(and (<= {} {nm}) (<= {nm} {}))", big(r.0), big(r.1)));
-                                }
-                                binds.push((n.clone(), Val::Int(IntT::Term(nm))));
-                            }
-                        }
-                        RType::Named(en) if self.types.enums.contains_key(en) => {
-                            self.use_datatype(en);
-                            let nm = format!("{n}_e{}", self.fresh);
-                            self.fresh += 1;
-                            qvars.push(format!("({nm} {en})"));
-                            ranges.extend(data_ranges(&nm, en, self.types, false, self.bounds.int_bound));
-                            binds.push((n.clone(), Val::Data(nm, en.clone())));
-                        }
-                        _ => return Err("`some` binders of sequence or other types are not supported by smoke-test".into()),
-                    }
-                }
+            StmtKind::ForAll { binders, body } => {
+                let (qvars, binds, ranges) = self.typed_binders(binders, "for")?;
+                let nq = qvars.len();
+                self.quant.extend(qvars.iter().cloned());
+                let inside = and(ranges);
+                self.cx.push(inside.clone());
+                let b = self.with(binds, |l| l.stmts(body));
+                self.cx.pop();
+                self.quant.truncate(self.quant.len() - nq);
+                Ok(format!("(forall ({}) {})", qvars.join(" "), imp(&inside, &b?)))
+            }
+            StmtKind::Exists { binders, body } => {
+                let (qvars, binds, ranges) = self.typed_binders(binders, "exists")?;
                 let nq = qvars.len();
                 self.quant.extend(qvars.iter().cloned());
                 let saved_wf = self.wf.len();
@@ -2349,7 +2369,7 @@ fn len_literals(d: &Decl) -> Vec<usize> {
     fn walk_s(st: &Stmt, out: &mut Vec<usize>) {
         match &st.kind {
             StmtKind::Constraint(e) => walk_e(e, out),
-            StmtKind::ForIn { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::ExistsIn { body, .. } | StmtKind::ExistsRange { body, .. } | StmtKind::Some { body, .. } => body.iter().for_each(|x| walk_s(x, out)),
+            StmtKind::ForIn { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::ExistsIn { body, .. } | StmtKind::ExistsRange { body, .. } | StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter().for_each(|x| walk_s(x, out)),
             StmtKind::Any { wherec, .. } => walk_e(wherec, out),
             StmtKind::Cases(v) => v.iter().for_each(|x| walk_s(x, out)),
             StmtKind::If { cond, then, els } => {
@@ -3010,6 +3030,17 @@ mod tests {
         assert!(is_ok(status(&r, "f", "ensures 0")), "{:?}", status(&r, "f", "ensures 0"));
         assert!(is_ok(status(&r, "g", "ensures 0")), "{:?}", status(&r, "g", "ensures 0"));
         assert!(r.all_ok);
+    }
+
+    #[test]
+    fn typed_quantifiers() {
+        // every / some value of a type, as SMT quantifiers over the type's range
+        let r = run("#[ensures(r == (a == 255))]\npub fn f(a: u8) -> r: bool { r => for x: u8 { x <= a; } !r => exists x: u8 { x > a; } }");
+        assert!(is_ok(status(&r, "f", "ensures 0")), "{:?}", status(&r, "f", "ensures 0"));
+        assert!(r.all_ok, "{:?}", r.decls[0].checks);
+        // a false universal makes the relation unsatisfiable
+        let r = run("pub fn g(a: u8) -> r: bool { r == true; for x: u8 { x <= a; } }");
+        assert!(!r.all_ok, "{:?}", r.decls[0].checks);
     }
 
     #[test]

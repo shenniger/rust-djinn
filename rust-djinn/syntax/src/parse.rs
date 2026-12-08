@@ -410,7 +410,8 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     }
 
     let body_tts: Vec<TokenTree> = header.body_tokens.into_iter().collect();
-    let body = parse_stmts_with_features(&body_tts, span, features)?;
+    let mut warnings = Vec::new();
+    let body = parse_stmts_with_features(&body_tts, span, features, &mut warnings)?;
     if body.is_empty() {
         return Err(Error::new(span, "the body must contain at least one constraint"));
     }
@@ -428,6 +429,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         weakly_specified,
         decreases,
         body,
+        warnings,
         requires_spans,
         requires_text,
         file: 0,
@@ -441,7 +443,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         calls,
     };
     if decl.kind == Kind::Rel && !decl.choices().is_empty() {
-        return Err(Error::new(name_span, "`any` is for fns: a rel is ambiguous by nature, say `some`"));
+        return Err(Error::new(name_span, "`any` is for fns: a rel is ambiguous by nature, say `exists`"));
     }
     if !decl.choices().is_empty() && !decl.weakly_specified {
         return Err(Error::new(name_span, format!("`{}` leaves a choice to the implementer (`any`): mark it `#[weakly_specified]`, so that a human reviews it", decl.name)));
@@ -566,7 +568,7 @@ fn is_dotdot(tts: &[TokenTree], i: usize) -> bool {
         && is_punct(&tts[i + 1], '.')
 }
 
-fn parse_stmts_with_features(tts: &[TokenTree], span: Span, features: &Features) -> Result<Vec<Stmt>> {
+fn parse_stmts_with_features(tts: &[TokenTree], span: Span, features: &Features, warns: &mut Vec<Warning>) -> Result<Vec<Stmt>> {
     let mut out = Vec::new();
     let mut pos = 0;
     while pos < tts.len() {
@@ -582,14 +584,14 @@ fn parse_stmts_with_features(tts: &[TokenTree], span: Span, features: &Features)
         }
         // a statement macro's expansion (`SPLICE`): its statements, here
         if let Some(inner) = splice_at(tts, pos) {
-            let stmts = group_stmts(inner, features)?;
+            let stmts = group_stmts(inner, features, warns)?;
             pos += 2;
             if enabled {
                 out.extend(stmts);
             }
             continue;
         }
-        let stmt = parse_one(tts, &mut pos, span, features)?;
+        let stmt = parse_one(tts, &mut pos, span, features, warns)?;
         if enabled {
             out.push(stmt);
         }
@@ -605,19 +607,19 @@ fn splice_at(tts: &[TokenTree], pos: usize) -> Option<&Group> {
     }
 }
 
-fn group_stmts(g: &Group, features: &Features) -> Result<Vec<Stmt>> {
-    parse_stmts_with_features(&g.stream().into_iter().collect::<Vec<_>>(), g.span(), features)
+fn group_stmts(g: &Group, features: &Features, warns: &mut Vec<Warning>) -> Result<Vec<Stmt>> {
+    parse_stmts_with_features(&g.stream().into_iter().collect::<Vec<_>>(), g.span(), features, warns)
 }
 
-fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features) -> Result<Stmt> {
+fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features, warns: &mut Vec<Warning>) -> Result<Stmt> {
     let first = &tts[*pos];
     let fspan = first.span();
     let mk = |k: StmtKind| Ok(Stmt::new(fspan, k));
     // for x in SEQ { … } | for x in SEQ: pred; | exists x in SEQ { … } | exists x in SEQ: pred;
     // (`exists` quantifies only as `exists <ident> in`: elsewhere it may name a relation)
-    if is_ident(first, "for") || (is_ident(first, "exists") && quant_at(tts, *pos)) {
+    if (is_ident(first, "for") && !typed_binder_at(tts, *pos + 1)) || (is_ident(first, "exists") && quant_at(tts, *pos)) {
         let is_all = is_ident(first, "for");
-        let (var, lo_hi_or_seq, body, end) = parse_quant_stmt(tts, *pos + 1, fspan, features, is_all)?;
+        let (var, lo_hi_or_seq, body, end) = parse_quant_stmt(tts, *pos + 1, fspan, features, is_all, warns)?;
         *pos = end;
         return mk(match (is_all, lo_hi_or_seq) {
             (true, Ok((lo, hi))) => StmtKind::ForRange { var, lo, hi, body },
@@ -646,30 +648,18 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
         *pos = end + 1;
         return mk(StmtKind::Any { name, ty: convert_type(&ty)?.0, wherec });
     }
-    // some x: T, y: U { … }
-    if is_ident(first, "some") {
+    // for x: T, y: U { … } | exists x: T, y: U { … } | some x: T, y: U { … } (deprecated: `exists`)
+    if is_ident(first, "some") || ((is_ident(first, "for") || is_ident(first, "exists")) && typed_binder_at(tts, *pos + 1)) {
+        let kw = first.to_string();
+        if kw == "some" {
+            warns.push(Warning { span: fspan, msg: "`some x: T { … }` is now written `exists x: T { … }`; `some` is deprecated".into() });
+        }
         let start = *pos + 1;
-        let (end, group) = find_brace(tts, start, fspan)?;
-        let head = &tts[start..end];
-        let mut binders = Vec::new();
-        for part in split_at(head, |t| is_punct(t, ',')) {
-            if part.is_empty() {
-                continue;
-            }
-            let colon = part.iter().position(|t| is_punct(t, ':'));
-            let (nm, tyt) = match colon {
-                Some(c) if c == 1 => (part[0].to_string(), &part[c + 1..]),
-                _ => return Err(Error::new(fspan, "expected `some <ident>: <type>, … { … }`")),
-            };
-            let ty: syn::Type = syn::parse2(tyt.iter().cloned().collect()).map_err(|e| Error::new(e.span(), format!("{e}")))?;
-            binders.push((nm, convert_type(&ty)?.0));
-        }
-        if binders.is_empty() {
-            return Err(Error::new(fspan, "`some` needs at least one binder"));
-        }
-        let body = group_stmts(group, features)?;
+        let (end, group) = find_block(tts, start, fspan, &kw)?;
+        let binders = parse_typed_binders(&tts[start..end], fspan, &kw)?;
+        let body = group_stmts(group, features, warns)?;
         *pos = end + 1;
-        return mk(StmtKind::Some { binders, body });
+        return mk(if kw == "for" { StmtKind::ForAll { binders, body } } else { StmtKind::Exists { binders, body } });
     }
     // cases { s1; s2; … }
     if is_ident(first, "cases") {
@@ -677,7 +667,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
             Some(g) => g,
             None => return Err(Error::new(fspan, "expected `cases { … }`")),
         };
-        let alts = group_stmts(group, features)?;
+        let alts = group_stmts(group, features, warns)?;
         if alts.is_empty() {
             return Err(Error::new(fspan, "`cases` needs at least one alternative"));
         }
@@ -689,20 +679,20 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
         let start = *pos + 1;
         let (end, group) = find_brace(tts, start, fspan)?;
         let cond = parse_expr_tts(&tts[start..end], fspan)?;
-        let then = group_stmts(group, features)?;
+        let then = group_stmts(group, features, warns)?;
         *pos = end + 1;
         let mut els = None;
         if matches!(tts.get(*pos), Some(t) if is_ident(t, "else")) {
             *pos += 1;
             if matches!(tts.get(*pos), Some(t) if is_ident(t, "if")) {
-                let nested = parse_one(tts, pos, span, features)?;
+                let nested = parse_one(tts, pos, span, features, warns)?;
                 els = Some(vec![nested]);
             } else {
                 let g = match tts.get(*pos).and_then(is_brace) {
                     Some(g) => g,
                     None => return Err(Error::new(fspan, "expected `else { … }`")),
                 };
-                els = Some(group_stmts(g, features)?);
+                els = Some(group_stmts(g, features, warns)?);
                 *pos += 1;
             }
         }
@@ -713,7 +703,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
         let start = *pos + 1;
         let (end, group) = find_brace(tts, start, fspan)?;
         let scrutinee = parse_expr_tts(&tts[start..end], fspan)?;
-        let arms = parse_arms(&group.stream().into_iter().collect::<Vec<_>>(), group.span(), features)?;
+        let arms = parse_arms(&group.stream().into_iter().collect::<Vec<_>>(), group.span(), features, warns)?;
         if arms.is_empty() {
             return Err(Error::new(fspan, "`match` needs at least one arm"));
         }
@@ -740,11 +730,11 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
             }
             // a statement macro's expansion after `=>`: all of it implied
             if let Some(inner) = splice_at(tts, *pos) {
-                let then = group_stmts(inner, features)?;
+                let then = group_stmts(inner, features, warns)?;
                 *pos += 2;
                 return mk(StmtKind::If { cond: c, then, els: None });
             }
-            let s = parse_one(tts, pos, span, features)?;
+            let s = parse_one(tts, pos, span, features, warns)?;
             return mk(StmtKind::Implies(c, Box::new(s)));
         }
         i += 1;
@@ -757,6 +747,62 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
 fn is_single_colon(tts: &[TokenTree], i: usize) -> bool {
     matches!(&tts[i], TokenTree::Punct(p) if p.as_char() == ':' && p.spacing() == Spacing::Alone)
         && !(i > 0 && matches!(&tts[i - 1], TokenTree::Punct(p) if p.as_char() == ':'))
+}
+
+/// `<ident>:` (one colon) at position i: the binder of a typed quantifier.
+fn typed_binder_at(tts: &[TokenTree], i: usize) -> bool {
+    matches!(tts.get(i), Some(TokenTree::Ident(_))) && i + 1 < tts.len() && is_single_colon(tts, i + 1)
+}
+
+/// The `{ … }` block of a typed quantifier after its binders at `start`:
+/// its position and the group. A `;` before it is the one-constraint colon
+/// form, which a typed quantifier does not have.
+fn find_block<'a>(tts: &'a [TokenTree], start: usize, fspan: Span, kw: &str) -> Result<(usize, &'a Group)> {
+    for (i, t) in tts.iter().enumerate().skip(start) {
+        if let Some(g) = is_brace(t) {
+            return Ok((i, g));
+        }
+        if is_punct(t, ';') {
+            return Err(Error::new(t.span(), format!("expected `{{ … }}` after the binders of `{kw}` (`{kw} x: T` quantifies over a type and takes a block, not `: <pred>;`)")));
+        }
+    }
+    Err(Error::new(fspan, format!("expected `{kw} <ident>: <type>, … {{ … }}`")))
+}
+
+/// `x: T, y: U` — the binders of a typed quantifier (commas inside `<…>`
+/// belong to a type).
+fn parse_typed_binders(head: &[TokenTree], fspan: Span, kw: &str) -> Result<Vec<(String, RType)>> {
+    let mut parts: Vec<&[TokenTree]> = Vec::new();
+    let (mut last, mut depth) = (0, 0i32);
+    for (i, t) in head.iter().enumerate() {
+        match t {
+            TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+            TokenTree::Punct(p) if p.as_char() == ',' && depth == 0 => {
+                parts.push(&head[last..i]);
+                last = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&head[last..]);
+    let shape = || Error::new(fspan, format!("expected `{kw} <ident>: <type>, … {{ … }}`"));
+    let mut binders = Vec::new();
+    for part in parts {
+        if part.is_empty() {
+            continue;
+        }
+        let (nm, tyt) = match part.iter().position(|t| is_punct(t, ':')) {
+            Some(1) if part.len() > 2 => (part[0].to_string(), &part[2..]),
+            _ => return Err(shape()),
+        };
+        let ty: syn::Type = syn::parse2(tyt.iter().cloned().collect()).map_err(|e| Error::new(e.span(), format!("{e}")))?;
+        binders.push((nm, convert_type(&ty)?.0));
+    }
+    if binders.is_empty() {
+        return Err(Error::new(fspan, format!("`{kw}` needs at least one binder")));
+    }
+    Ok(binders)
 }
 
 /// `for <ident> in` or `exists <ident> in` at position i?
@@ -801,6 +847,7 @@ fn parse_quant_stmt(
     fspan: Span,
     features: &Features,
     is_all: bool,
+    warns: &mut Vec<Warning>,
 ) -> Result<(String, std::result::Result<(Expr, Expr), Expr>, Vec<Stmt>, usize)> {
     let kw = if is_all { "for" } else { "exists" };
     let var = match tts.get(at) {
@@ -826,7 +873,7 @@ fn parse_quant_stmt(
         Err(parse_expr_tts(head, fspan)?)
     };
     if let Some(group) = is_brace(&tts[delim]) {
-        let body = group_stmts(group, features)?;
+        let body = group_stmts(group, features, warns)?;
         return Ok((var, domain, body, delim + 1));
     }
     // Single-constraint colon form: `kw x in HEAD: PRED;`
@@ -840,7 +887,7 @@ fn parse_quant_stmt(
 }
 
 /// `[#[cfg(..)]] PAT => { stmts } [,]` or `PAT => constraint [,|;]`, repeated.
-fn parse_arms(tts: &[TokenTree], span: Span, features: &Features) -> Result<Vec<Arm>> {
+fn parse_arms(tts: &[TokenTree], span: Span, features: &Features, warns: &mut Vec<Warning>) -> Result<Vec<Arm>> {
     let mut arms = Vec::new();
     let mut i = 0;
     while i < tts.len() {
@@ -869,7 +916,7 @@ fn parse_arms(tts: &[TokenTree], span: Span, features: &Features) -> Result<Vec<
             if matches!(tts.get(i), Some(t) if is_punct(t, ',')) {
                 i += 1;
             }
-            group_stmts(g, features)?
+            group_stmts(g, features, warns)?
         } else {
             // a single constraint up to `,` or `;` (or the end)
             let s = i;
@@ -977,6 +1024,7 @@ fn parse_expr_tts(tts: &[TokenTree], span: Span) -> Result<Expr> {
 }
 
 pub fn parse_expr_tokens(tokens: TokenStream) -> Result<Expr> {
+    typed_quantifier_in_expr(&tokens.clone().into_iter().collect::<Vec<_>>())?;
     let tokens = rewrite_quantifiers(tokens);
     let span = tokens.clone().into_iter().next().map(|t| t.span()).unwrap_or_else(Span::call_site);
     // `A => B` inside an expression (e.g. an `ensures`): implication, as ¬A ∨ B
@@ -990,6 +1038,22 @@ pub fn parse_expr_tokens(tokens: TokenStream) -> Result<Expr> {
     let rewritten = rewrite_in(tokens);
     let e: syn::Expr = syn::parse2(rewritten).map_err(|e| Error::new(e.span(), format!("{e}")))?;
     convert_expr(&e)
+}
+
+/// `for x: T` / `exists x: T` inside an expression: a typed quantifier is a
+/// statement (it has no one-constraint form), so say so instead of letting
+/// syn report a stray `:`.
+fn typed_quantifier_in_expr(tts: &[TokenTree]) -> Result<()> {
+    for (i, t) in tts.iter().enumerate() {
+        if let TokenTree::Group(g) = t {
+            typed_quantifier_in_expr(&g.stream().into_iter().collect::<Vec<_>>())?;
+        }
+        if (is_ident(t, "for") || is_ident(t, "exists") || is_ident(t, "some")) && typed_binder_at(tts, i + 1) {
+            let kw = if is_ident(t, "for") { "for" } else { "exists" };
+            return Err(Error::new(t.span(), format!("`{kw} {}: T {{ … }}` (every/some value of a type) is a statement, not an expression; in an expression quantify over a domain: `for x in s: p`, `exists i in lo..hi: p`", tts[i + 1])));
+        }
+    }
+    Ok(())
 }
 
 /// Rewrite expression-level quantifier sugar (Pythonic colon syntax):
@@ -1564,7 +1628,7 @@ fn convert_expr(e: &syn::Expr) -> Result<Expr> {
         }
         S::Assign(_) => err("`=` is assignment in Rust and has no meaning in a specification; equality between values is `==`"),
         S::Let(_) | S::Return(_) | S::Break(_) | S::Continue(_) | S::Loop(_) | S::While(_) | S::ForLoop(_) | S::Match(_) => {
-            err("this is a statement of Rust's execution model; a constraint is a proposition about values. Use the specification forms: `for x in s { … }` (every element), `exists x in s { … }` (some element), `some x: T { … }` (there is), `cases { … }` (one of), `if c { … } else { … }`, `c => …`")
+            err("this is a statement of Rust's execution model; a constraint is a proposition about values. Use the specification forms: `for x in s { … }` (every element), `exists x in s { … }` (some element), `for x: T { … }` / `exists x: T { … }` (every/some value of a type), `cases { … }` (one of), `if c { … } else { … }`, `c => …`")
         }
         S::Range(_) => err("a range is only meaningful as `for i in a..b { … }` / `exists i in a..b { … }` (or `..=`) or in a slice `s[a..b]`"),
         S::Try(_) | S::Await(_) | S::Async(_) | S::Unsafe(_) => err("`?`, `await`, `async` and `unsafe` have no meaning in a specification"),
@@ -1608,7 +1672,7 @@ fn method_hint(name: &str) -> String {
             format!("`.{name}()` speaks about machine overflow, but specification integers are unbounded: write the plain arithmetic (`x + 1`); `/` and `%` are already Euclidean")
         }
         "map" | "fold" | "collect" | "zip" | "enumerate" | "rev" | "skip" | "take" | "chain" | "flat_map" | "position" | "find" | "max" | "min" | "max_by_key" | "min_by_key" | "cloned" | "copied" => {
-            format!("`.iter().{name}(..)` is not in the vocabulary (iterator pipelines are not relations): say it with `for x in s {{ … }}`, `exists x in s {{ … }}`, `some i: int {{ … }}`, `s.iter().filter(|y| p).count()`, or `for x in s: p` / `exists x in s: p` inside an expression. The vocabulary: {VOCABULARY}")
+            format!("`.iter().{name}(..)` is not in the vocabulary (iterator pipelines are not relations): say it with `for x in s {{ … }}`, `exists x in s {{ … }}`, `exists i: int {{ … }}`, `s.iter().filter(|y| p).count()`, or `for x in s: p` / `exists x in s: p` inside an expression. The vocabulary: {VOCABULARY}")
         }
         "chars" | "bytes" | "to_string" | "to_owned" | "as_str" | "trim" | "split" | "starts_with" | "ends_with" | "to_uppercase" | "to_lowercase" | "parse" => {
             format!("`.{name}()`: strings are byte sequences here (Aeneas models `str` as bytes), with `s.len()`, `s[i]`, `s.as_bytes()` and `'c' as u32`; there is no model of `.{name}()`")

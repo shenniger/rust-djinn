@@ -796,7 +796,25 @@ impl<'a> L<'a> {
                 self.cx.pop();
                 Ok(if is_all { format!("(∀ {v} : ℤ, {lo} ≤ {v} → {v} < {hi} → {b})") } else { format!("(∃ {v} : ℤ, {lo} ≤ {v} ∧ {v} < {hi} ∧ {b})") })
             }
-            StmtKind::Some { binders, body } => {
+            StmtKind::ForAll { binders, body } => {
+                self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
+                let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
+                let bs: Vec<String> = binders.iter().map(|(n, t)| format!("({} : {})", lean_ident(n), view_type(t, self.names))).collect();
+                // as under `for x in s`: what is inside is owed for every value
+                self.flush_guards();
+                for (n, t) in &binds {
+                    let (v, et) = (lean_ident(n), stype_lean(t, self.names));
+                    self.cx.push(Cx::Forall(v.clone(), et.clone()));
+                    self.binders.push((v, et));
+                }
+                let b = self.with_vars(&binds, |l| l.stmts(body))?;
+                for _ in &binds {
+                    self.binders.pop();
+                    self.cx.pop();
+                }
+                Ok(format!("(∀ {}, {})", bs.join(" "), b))
+            }
+            StmtKind::Exists { binders, body } => {
                 self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
                 let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
                 let bs: Vec<String> = binders.iter().map(|(n, t)| format!("({} : {})", lean_ident(n), view_type(t, self.names))).collect();
@@ -2750,6 +2768,31 @@ mod bit_tests {
         assert!(l[0].spec[1].contains("∀ i : ℤ, 0 ≤ i → i < (a.length : ℤ) →"), "{}", l[0].spec[1]);
         assert!(l[0].spec[2].contains("∃ x, x ∈ a ∧"), "{}", l[0].spec[2]);
         assert!(l[0].spec[3].contains("∃ i : ℤ, 0 ≤ i ∧ i < (a.length : ℤ) ∧"), "{}", l[0].spec[3]);
+    }
+
+    #[test]
+    fn typed_quantifiers() {
+        // `for x: T` / `exists x: T`: every / some value of a type
+        let l = lowered("djinn! { pub fn f(a: u8) -> r: bool { r => for x: u8 { x <= a; } !r => exists x: u8, y: Option<Vec<u8>> { x > a; y == None; } } }");
+        assert!(l[0].spec[0].contains("→ (∀ (x : U8), (x.val : ℤ) ≤ (a.val : ℤ))"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].contains("→ (∃ (x : U8) (y : Option (List U8)), "), "{}", l[0].spec[1]);
+        // `some` is the deprecated spelling of `exists`: the same statement, with a warning
+        let p = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { r == true; some x: u8 { x > a; } } }").unwrap();
+        assert!(matches!(p.decls[0].body[1].kind, crate::StmtKind::Exists { .. }));
+        assert_eq!(p.decls[0].warnings.len(), 1);
+        assert!(p.decls[0].warnings[0].msg.contains("`exists x: T { … }`"), "{}", p.decls[0].warnings[0].msg);
+        let p = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { r == true; exists x: u8 { x > a; } } }").unwrap();
+        assert!(p.decls[0].warnings.is_empty());
+        // a typed quantifier takes a block: no colon form, and no reaching into the next statement
+        let e = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { for x: u8: x <= a; r == true; } }").unwrap_err();
+        assert!(e.msg.contains("takes a block"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { exists x: u8; if a > 0 { r == true; } } }").unwrap_err();
+        assert!(e.msg.contains("takes a block"), "{}", e.msg);
+        // and is a statement, not an expression
+        let e = crate::parse_program("djinn! { #[ensures(for x: u8: x <= a)] pub fn g(a: u8) -> r: bool { r == true; } }").unwrap_err();
+        assert!(e.msg.contains("is a statement, not an expression"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { r == (exists x: u8: x > a); } }").unwrap_err();
+        assert!(e.msg.contains("is a statement, not an expression"), "{}", e.msg);
     }
 
     #[test]

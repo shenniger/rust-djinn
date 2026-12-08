@@ -333,7 +333,8 @@ The bodies constrain the output. The forms you will use first:
 | `for x in list: pred;`  `exists x in list { … }`  `exists i in 0..n: pred;` | the colon form is the block form with one constraint; `exists`: the body holds for some element or index |
 | `#[requires(for x in list: pred)]`  `r == exists i in 0..n: pred;` | a quantifier as an expression (in an attribute or inside a constraint): its body runs to the end of the expression, parenthesize to end it earlier |
 | `x in list`  `x not in list` | membership |
-| `some k: int { … }` | there is a `k` for which the statements hold (an unnamed intermediate) |
+| `exists k: int { … }` | there is a `k` for which the statements hold (an unnamed intermediate); `some k: int { … }` is the old spelling, accepted with a deprecation warning |
+| `for x: u8 { … }` | the statements hold for every value `x` of the type |
 | `match e { Pat(a) => { … } _ => { false; } }` | case analysis on an enum or `Option` |
 | `v.iter().filter(\|y\| y < 0).count()` | the Rust idioms the verifier knows models for |
 | `a & b`  `a \| b`  `a ^ b` | bitwise and, or, xor of non-negative integers |

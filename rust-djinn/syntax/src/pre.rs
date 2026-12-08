@@ -21,7 +21,7 @@
 //! specification (after their own `_pre`), and relations whose body is
 //! `v == e` (possibly under `if`) or a list of executable constraints
 //! (`for` over ranges and sequences, `if`, `=>`). Not lowered (the function
-//! then gets no `_pre`): `some`/`any`/`cases`/`match` bodies, recursive
+//! then gets no `_pre`): `exists`/`for x: T`/`any`/`cases`/`match` bodies, recursive
 //! relations, `x in range(f)`/`domain(f)`, maps, wrapping/rotate operations,
 //! constants that exceed `i128`, calls into other specification files and
 //! calls that would move a value.
@@ -890,9 +890,9 @@ impl<'a> Lw<'a> {
     }
 
     /// A statement list: `Some(rn)` for a value relation's body (its value),
-    /// `None` for a conjunction. `some x { x == e; .. }` binds `x` to `e`
-    /// (a binder every statement defines before it is used); other `some`s
-    /// are not executable.
+    /// `None` for a conjunction. `exists x { x == e; .. }` binds `x` to `e`
+    /// (a binder every statement defines before it is used); other
+    /// `exists`es are not executable.
     fn body(&mut self, ss: &[Stmt], rn: Option<&str>) -> R<V> {
         let label = syn::Lifetime::new(&format!("'__djinn_b{}", { self.fresh += 1; self.fresh }), Span::call_site());
         let mut out: Vec<TokenStream> = Vec::new();
@@ -917,14 +917,14 @@ impl<'a> Lw<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// `pending`: the `some` binders no equation has given yet, each with the index of the scope
-    /// its `some` opened (an equation inside a nested `some` defines it there: its `let` is
+    /// `pending`: the `exists` binders no equation has given yet, each with the index of the scope
+    /// its `exists` opened (an equation inside a nested `exists` defines it there: its `let` is
     /// emitted in order into the one `out`, and the name must stay visible after the inner body).
     fn body_into(&mut self, ss: &[Stmt], rn: Option<&str>, label: &syn::Lifetime, out: &mut Vec<TokenStream>, value: &mut Option<V>, pending: &mut Vec<(String, RType, usize)>) -> R<()> {
         let mentions = |s: &Stmt, n: &str| s.any_expr(&|e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v == n));
         let expr_mentions = |e: &Expr, n: &str| e.calls_var(n);
         for s in ss {
-            if let StmtKind::Some { binders, body } = &s.kind {
+            if let StmtKind::Exists { binders, body } = &s.kind {
                 let base = pending.len();
                 self.scopes.push(HashMap::new());
                 let scope = self.scopes.len() - 1;
@@ -933,11 +933,11 @@ impl<'a> Lw<'a> {
                 self.scopes.pop();
                 r?;
                 if pending.len() > base {
-                    return Err(format!("`some {}` (an existential not given by an equation)", pending[base..].iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+                    return Err(format!("`exists {}` (an existential not given by an equation)", pending[base..].iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
                 }
                 continue;
             }
-            // `x == e` defines a pending `some` binder
+            // `x == e` defines a pending `exists` binder
             if let StmtKind::Constraint(Expr { kind: ExprKind::Bin(BinOp::Eq, l, r), .. }) = &s.kind {
                 let def = |a: &Expr, b: &Expr| -> Option<usize> {
                     let ExprKind::Var(v) = &a.kind else { return None };
@@ -959,14 +959,14 @@ impl<'a> Lw<'a> {
                             out.push(quote! { let #x: bool = #t; });
                             V::Bool(quote! { #x })
                         }
-                        t => return Err(format!("`some {n}: {}` (only integer and `bool` binders are computed)", crate::types::rust_type(&t))),
+                        t => return Err(format!("`exists {n}: {}` (only integer and `bool` binders are computed)", crate::types::rust_type(&t))),
                     };
                     self.scopes[scope].insert(n, v);
                     continue;
                 }
             }
             if let Some((n, _, _)) = pending.iter().find(|(n, _, _)| mentions(s, n)) {
-                return Err(format!("`some {n}` is used before an equation gives it"));
+                return Err(format!("`exists {n}` is used before an equation gives it"));
             }
             match rn {
                 Some(rn) if mentions(s, rn) => {
@@ -1136,10 +1136,11 @@ impl<'a> Lw<'a> {
                     quote! { { let mut __ok = false; for #e in (#st).iter() { if #b { __ok = true; break; } } __ok } }
                 }
             }
-            StmtKind::Some { .. } => match self.body(std::slice::from_ref(s), None)? {
+            StmtKind::Exists { .. } => match self.body(std::slice::from_ref(s), None)? {
                 V::Bool(t) => t,
                 _ => unreachable!(),
             },
+            StmtKind::ForAll { binders, .. } => return Err(format!("`for {}: …` (every value of a type)", binders.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
             StmtKind::Any { .. } => return Err("`any` (an implementer's choice)".into()),
             StmtKind::Cases(_) => return Err("`cases`".into()),
         })
@@ -1394,12 +1395,15 @@ mod tests {
     fn unlowerable() {
         // an existential in a relation's body
         let src = "djinn! {
-                pub rel has_zero(s: &[u8]) { some i: int { 0 <= i < s.len(); s[i] == 0; } }
+                pub rel has_zero(s: &[u8]) { exists i: int { 0 <= i < s.len(); s[i] == 0; } }
                 #[requires(has_zero(s))]
                 pub fn f(s: &[u8]) -> r: u8 { r == 0; }
             }";
         let e = pre(src, "f").unwrap_err();
-        assert!(e.contains("some"), "{e}");
+        assert!(e.contains("exists"), "{e}");
+        // every value of a type: not executable
+        let e = pre("djinn! { pub rel small(s: &[u8]) { for x: u8 { x <= 255; } } #[requires(small(s))] pub fn f(s: &[u8]) -> r: u8 { r == 0; } }", "f").unwrap_err();
+        assert!(e.contains("`for x: …`"), "{e}");
         // a recursive relation
         let src = "djinn! {
                 #[requires(0 <= n <= a.len())]
@@ -1497,8 +1501,8 @@ mod tests {
         assert!(s.contains("Ok (id (x))") && !s.contains("'found"), "{s}");
         assert!(comp(src, "put").unwrap().contains("Result < () ,"));
         // not executable: neither companion
-        let e = comp("djinn! { pub rel z(s: &[u8]) { some i: int { 0 <= i < s.len(); s[i] == 0; } } #[requires(z(s))] pub fn f(s: &[u8]) -> r: u8 { r == 0; } }", "f").unwrap_err();
-        assert!(e.contains("some"), "{e}");
+        let e = comp("djinn! { pub rel z(s: &[u8]) { exists i: int { 0 <= i < s.len(); s[i] == 0; } } #[requires(z(s))] pub fn f(s: &[u8]) -> r: u8 { r == 0; } }", "f").unwrap_err();
+        assert!(e.contains("exists"), "{e}");
         // a taken name
         let e = comp("djinn! { #[requires(x > 0)] pub fn g(x: u8) -> r: u8 { r == x; } pub fn g_checked(x: u8) -> r: u8 { r == x; } }", "g").unwrap_err();
         assert!(e.contains("g_checked"), "{e}");
