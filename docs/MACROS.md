@@ -306,9 +306,15 @@ reads it (also through a symlink to the binary) and runs that toolchain's
 cargo under `rustup run <channel>`. Name the binary with `expand = "…"` in
 `[package.metadata.djinn]`, `DJINN_EXPAND=/path/to/djinn-expand`, or put it
 on `PATH` (a symlink into `~/.cargo/bin` will do). Where another `cargo`
-stands in front of rustup's on `PATH` (Homebrew's), build the driver with
-`rustup run nightly-2026-09-17 cargo build --release` so that the pinned
-toolchain compiles it. `cargo djinn expand` takes the snapshot and lists what
+stands in front of rustup's on `PATH` (Homebrew's), `rustup run` is not
+enough: that `cargo` still calls the `rustc` in front, which has no
+`rustc_private` crates (`can't find crate for rustc_ast`). Put the pinned
+toolchain's own binaries first:
+
+```sh
+TC=~/.rustup/toolchains/nightly-2026-09-17-$(rustc -vV | sed -n 's/^host: //p')
+PATH=$TC/bin:$PATH cargo build --release
+``` `cargo djinn expand` takes the snapshot and lists what
 macros add; `translate`, `verify`, `status`, `smoke-test` and the rest take it
 once per run.
 
