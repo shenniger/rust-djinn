@@ -239,7 +239,10 @@ impl Decl {
             for s in ss {
                 match &s.kind {
                     StmtKind::Any { name, ty, .. } => out.push(Choice { name: name.clone(), ty: ty.clone(), under: under.clone() }),
-                    StmtKind::ForIn { var, body, .. } | StmtKind::ForRange { var, body, .. } => {
+                    StmtKind::ForIn { var, body, .. }
+                    | StmtKind::ForRange { var, body, .. }
+                    | StmtKind::ExistsIn { var, body, .. }
+                    | StmtKind::ExistsRange { var, body, .. } => {
                         under.push(var.clone());
                         walk(body, under, out);
                         under.pop();
@@ -299,6 +302,8 @@ impl Decl {
                         Method::Count { var, .. }
                         | Method::All { var, .. }
                         | Method::Any { var, .. }
+                        | Method::RangeAll { var, .. }
+                        | Method::RangeAny { var, .. }
                         | Method::Windows2All { var, .. }
                         | Method::FilterSum { var, .. }
                         | Method::MapSum { var, .. } => {
@@ -324,6 +329,8 @@ impl Decl {
                     Method::Count { pred, .. }
                     | Method::All { pred, .. }
                     | Method::Any { pred, .. }
+                    | Method::RangeAll { pred, .. }
+                    | Method::RangeAny { pred, .. }
                     | Method::Windows2All { pred, .. }
                     | Method::FilterSum { pred, .. } => {
                         expr(pred, out);
@@ -345,12 +352,12 @@ impl Decl {
             for s in ss {
                 match &s.kind {
                     StmtKind::Constraint(e) => expr(e, out),
-                    StmtKind::ForIn { var, seq, body } => {
+                    StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
                         out.insert(var.clone());
                         expr(seq, out);
                         stmts(body, out);
                     }
-                    StmtKind::ForRange { var, lo, hi, body } => {
+                    StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
                         out.insert(var.clone());
                         expr(lo, out);
                         expr(hi, out);
@@ -424,6 +431,8 @@ pub enum StmtKind {
     Constraint(Expr),
     ForIn { var: String, seq: Expr, body: Vec<Stmt> },
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
+    ExistsIn { var: String, seq: Expr, body: Vec<Stmt> },
+    ExistsRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
     Some { binders: Vec<(String, RType)>, body: Vec<Stmt> },
     /// `any x: T where c;` — a value the implementer chooses, within `c`,
     /// in scope for the rest of its block. A choice is an extra argument of
@@ -471,8 +480,8 @@ impl Stmt {
         let all = |ss: &[Stmt]| ss.iter().any(|s| s.any_expr(p));
         match &self.kind {
             StmtKind::Constraint(e) => e.any(p),
-            StmtKind::ForIn { seq, body, .. } => seq.any(p) || all(body),
-            StmtKind::ForRange { lo, hi, body, .. } => lo.any(p) || hi.any(p) || all(body),
+            StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => seq.any(p) || all(body),
+            StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => lo.any(p) || hi.any(p) || all(body),
             StmtKind::Some { body, .. } => all(body),
             StmtKind::Any { wherec, .. } => wherec.any(p),
             StmtKind::Cases(v) => all(v),
@@ -485,8 +494,8 @@ impl Stmt {
     pub fn calls(&self, f: &str) -> bool {
         match &self.kind {
             StmtKind::Constraint(e) => e.calls(f),
-            StmtKind::ForIn { seq, body, .. } => seq.calls(f) || body.iter().any(|s| s.calls(f)),
-            StmtKind::ForRange { lo, hi, body, .. } => lo.calls(f) || hi.calls(f) || body.iter().any(|s| s.calls(f)),
+            StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => seq.calls(f) || body.iter().any(|s| s.calls(f)),
+            StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => lo.calls(f) || hi.calls(f) || body.iter().any(|s| s.calls(f)),
             StmtKind::Some { body, .. } => body.iter().any(|s| s.calls(f)),
             StmtKind::Any { wherec, .. } => wherec.calls(f),
             StmtKind::Cases(v) => v.iter().any(|s| s.calls(f)),
@@ -499,11 +508,11 @@ impl Stmt {
     pub fn rename_calls(&mut self, f: &dyn Fn(&str) -> Option<String>) {
         match &mut self.kind {
             StmtKind::Constraint(e) => e.rename_calls(f),
-            StmtKind::ForIn { seq, body, .. } => {
+            StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => {
                 seq.rename_calls(f);
                 body.iter_mut().for_each(|s| s.rename_calls(f));
             }
-            StmtKind::ForRange { lo, hi, body, .. } => {
+            StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => {
                 lo.rename_calls(f);
                 hi.rename_calls(f);
                 body.iter_mut().for_each(|s| s.rename_calls(f));
@@ -530,11 +539,11 @@ impl Stmt {
     pub fn callees(&self, out: &mut Vec<String>) {
         match &self.kind {
             StmtKind::Constraint(e) => e.callees(out),
-            StmtKind::ForIn { seq, body, .. } => {
+            StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => {
                 seq.callees(out);
                 body.iter().for_each(|s| s.callees(out));
             }
-            StmtKind::ForRange { lo, hi, body, .. } => {
+            StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => {
                 lo.callees(out);
                 hi.callees(out);
                 body.iter().for_each(|s| s.callees(out));
@@ -760,6 +769,8 @@ impl Expr {
                     Method::Count { seq, var, pred } => Method::Count { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::All { seq, var, pred } => Method::All { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::Any { seq, var, pred } => Method::Any { seq: g(seq), var: var.clone(), pred: pred.clone() },
+                    Method::RangeAll { lo, hi, var, pred } => Method::RangeAll { lo: g(lo), hi: g(hi), var: var.clone(), pred: pred.clone() },
+                    Method::RangeAny { lo, hi, var, pred } => Method::RangeAny { lo: g(lo), hi: g(hi), var: var.clone(), pred: pred.clone() },
                     Method::FilterSum { seq, var, pred } => Method::FilterSum { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::MapSum { seq, var, body } => Method::MapSum { seq: g(seq), var: var.clone(), body: body.clone() },
                     Method::RangeSum { lo, hi, filter, var, body } => {
@@ -865,6 +876,10 @@ pub enum Method {
     Count { seq: Expr, var: String, pred: Expr },
     All { seq: Expr, var: String, pred: Expr },
     Any { seq: Expr, var: String, pred: Expr },
+    /// `forall var in lo..hi, pred`
+    RangeAll { lo: Expr, hi: Expr, var: String, pred: Expr },
+    /// `exists var in lo..hi, pred`
+    RangeAny { lo: Expr, hi: Expr, var: String, pred: Expr },
     Sum(Expr),
     /// `s.iter().filter(|var| pred).sum()`
     FilterSum { seq: Expr, var: String, pred: Expr },
@@ -968,6 +983,7 @@ impl Method {
             Method::BitCount(_, x) => vec![x],
             Method::SizeBound { .. } | Method::SizeBits => vec![],
             Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } | Method::FilterSum { seq, pred, .. } => vec![seq, pred],
+            Method::RangeAll { lo, hi, pred, .. } | Method::RangeAny { lo, hi, pred, .. } => vec![lo, hi, pred],
             Method::MapSum { seq, body, .. } => vec![seq, body],
             Method::RangeSum { lo, hi, filter, body, .. } => {
                 let mut v = vec![lo, hi];
@@ -986,6 +1002,7 @@ impl Method {
             Method::BitCount(_, x) => vec![x],
             Method::SizeBound { .. } | Method::SizeBits => vec![],
             Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } | Method::FilterSum { seq, pred, .. } => vec![seq, pred],
+            Method::RangeAll { lo, hi, pred, .. } | Method::RangeAny { lo, hi, pred, .. } => vec![lo, hi, pred],
             Method::MapSum { seq, body, .. } => vec![seq, body],
             Method::RangeSum { lo, hi, filter, body, .. } => {
                 let mut v = vec![lo, hi];
@@ -999,7 +1016,7 @@ impl Method {
     }
     /// Is the result a proposition (rather than a value)?
     pub fn is_prop(&self) -> bool {
-        matches!(self, Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..))
+        matches!(self, Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::RangeAll { .. } | Method::RangeAny { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..))
     }
 }
 
