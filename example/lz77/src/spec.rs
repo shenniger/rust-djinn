@@ -72,7 +72,7 @@ djinn! {
         if ts.is_empty() {
             s.is_empty();
         } else {
-            exists p: Vec<u8> {
+            some p: Vec<u8> {
                 decode(ts[..ts.len() - 1]) == p;
                 match ts[ts.len() - 1] {
                     Token::Lit(ch) => {
@@ -114,7 +114,7 @@ djinn! {
             }
             cases {
                 k == 1 + mincost(n - 1, s);
-                exists l: int, d: int {
+                some l: int, d: int {
                     ismatch(s, s.len() - n, d, l);
                     k == 1 + mincost(n - l, s);
                 }

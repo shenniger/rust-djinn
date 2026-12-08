@@ -240,7 +240,7 @@ pub fn check_piece(kind: &str, canonical: &str) -> proc_macro2::TokenStream {
     }
     let shown = if canonical.len() > 120 { format!("{} …", &canonical[..canonical.char_indices().take_while(|(i, _)| *i < 120).last().map(|(i, c)| i + c.len_utf8()).unwrap_or(0)]) } else { canonical.to_string() };
     let msg = match read_report(&p) {
-        Some(r) if r.pieces.iter().any(|x| djinn_syntax::project::respelled(x) == djinn_syntax::project::respelled(canonical)) => return out,
+        Some(r) if r.pieces.iter().any(|x| x == canonical) => return out,
         Some(_) => format!("djinn: this macro's expansion (`djinn::{kind}! {{ {shown} }}`) is not the one the declaration using it was verified with ({}); run `cargo djinn implement`", p.report_rel),
         None => format!("djinn: this macro's expansion (`djinn::{kind}! {{ {shown} }}`): the crate has not been verified (no {}); run `cargo djinn implement`", p.report_rel),
     };

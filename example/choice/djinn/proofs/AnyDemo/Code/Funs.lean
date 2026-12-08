@@ -12,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -25,7 +26,7 @@ noncomputable section
 namespace AnyDemo
 
 /-- [choice::solution::checked_div]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1:0-7:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.checked_div
   (a : Std.U32) (b : Std.U32) :
@@ -41,7 +42,7 @@ def solution.checked_div
        ok (core.result.Result.Ok i)
 
 /-- [choice::solution::safe_div]:
-    Source: 'src/../djinn/solution/mod.rs', lines 9:0-14:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.safe_div (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
   let r ← solution.checked_div a b
@@ -50,7 +51,7 @@ def solution.safe_div (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
   | core.result.Result.Err _ => ok 0#u32
 
 /-- [choice::solution::shrink]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 19:4-22:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.shrink_loop.body
@@ -67,7 +68,7 @@ def solution.shrink_loop.body
   else ok (done out)
 
 /-- [choice::solution::shrink]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 19:4-22:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.shrink_loop
@@ -79,26 +80,26 @@ def solution.shrink_loop
     (out, i)
 
 /-- [choice::solution::shrink]:
-    Source: 'src/../djinn/solution/mod.rs', lines 16:0-24:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[reducible]
 def solution.shrink (v : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   solution.shrink_loop v (alloc.vec.Vec.new Std.U8) 0#usize
 
 /-- [choice::solution::pick]:
-    Source: 'src/../djinn/solution/mod.rs', lines 26:0-28:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.pick (lo : Std.I32) (_hi : Std.I32) : Result Std.I32 := do
   ok lo
 
 /-- [choice::solution::pick_twice]:
-    Source: 'src/../djinn/solution/mod.rs', lines 30:0-32:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.pick_twice (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.pick lo hi
 
 /-- [choice::spec::checked_div]:
-    Source: 'src/spec.rs', lines 5:0-39:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.checked_div
   (a : Std.U32) (b : Std.U32) :
@@ -107,25 +108,25 @@ def spec.checked_div
   solution.checked_div a b
 
 /-- [choice::spec::safe_div]:
-    Source: 'src/spec.rs', lines 5:0-39:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.safe_div (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
   solution.safe_div a b
 
 /-- [choice::spec::shrink]:
-    Source: 'src/spec.rs', lines 5:0-39:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.shrink (v : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   solution.shrink v
 
 /-- [choice::spec::pick]:
-    Source: 'src/spec.rs', lines 41:0-61:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.pick (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.pick lo hi
 
 /-- [choice::spec::pick_twice]:
-    Source: 'src/spec.rs', lines 41:0-61:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.pick_twice (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.pick_twice lo hi

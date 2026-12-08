@@ -194,7 +194,7 @@ djinn! {
     // standing for a copy. They extend `prev` to `out`; the block ends at bit j.
     #[decreases(8 * s.len() - i)]
     pub rel symbols(s: &[u8], i: int, lit: &[u8], dist: &[u8], prev: &[u8], out: &[u8]) -> j: int {
-        exists sym: int, a: int {
+        some sym: int, a: int {
             symbol(s, i, lit) == sym;
             a == i + lit[sym];                                            // after the codeword
             i < a <= 8 * s.len();
@@ -204,7 +204,7 @@ djinn! {
             } else if sym < 256 {
                 symbols(s, a, lit, dist, append(prev, sym), out) == j;
             } else {
-                exists len: int, b: int, dc: int, d: int, c: int {
+                some len: int, b: int, dc: int, d: int, c: int {
                     len == lbase(sym - 257) + field(s, a, lextra(sym - 257));
                     b == a + lextra(sym - 257);                           // after the length's extra bits
                     symbol(s, b, dist) == dc;
@@ -220,7 +220,7 @@ djinn! {
     // A stored block (§3.2.4): from the next byte boundary, LEN and its one's complement NLEN as
     // 16-bit little-endian numbers, then LEN bytes as they are.
     pub rel stored(s: &[u8], i: int, prev: &[u8], out: &[u8]) -> j: int {
-        exists a: int, len: int {
+        some a: int, len: int {
             a == (i + 7) / 8;
             len == u16le(s, a);
             u16le(s, a + 2) == 65535 - len;
@@ -241,7 +241,7 @@ djinn! {
         if p == all.len() {
             j == i;
         } else {
-            exists sym: int, a: int, n: int {
+            some sym: int, a: int, n: int {
                 symbol(s, i, cl) == sym;
                 a == i + cl[sym];                                         // after the codeword
                 if sym < 16 {
@@ -275,7 +275,7 @@ djinn! {
     // CL_ORDER (the others are 0); then, in that code, the HLIT + 257 literal/length lengths
     // followed by the HDIST + 1 distance lengths, run-length coded.
     pub rel tables(s: &[u8], i: int, lit: &[u8], dist: &[u8]) -> j: int {
-        exists hclen: int, cl: Vec<u8>, all: Vec<u8> {
+        some hclen: int, cl: Vec<u8>, all: Vec<u8> {
             lit.len() == 257 + field(s, i, 5);
             dist.len() == 1 + field(s, i + 5, 5);
             hclen == 4 + field(s, i + 10, 4);
@@ -302,7 +302,7 @@ djinn! {
             symbols(s, i + 2, fixedlit(), fixeddist(), prev, out) == j;
         } else {
             field(s, i, 2) == 2;
-            exists lit: Vec<u8>, dist: Vec<u8>, k: int {
+            some lit: Vec<u8>, dist: Vec<u8>, k: int {
                 tables(s, i + 2, lit, dist) == k;
                 symbols(s, k, lit, dist, prev, out) == j;
             }
@@ -315,7 +315,7 @@ djinn! {
     #[decreases(8 * s.len() - i)]
     pub rel blocks(s: &[u8], i: int, prev: &[u8], out: &[u8]) -> j: int {
         if bit(s, i) == 0 {
-            exists mid: Vec<u8>, k: int {
+            some mid: Vec<u8>, k: int {
                 block(s, i + 1, prev, mid) == k;
                 i < k <= 8 * s.len();
                 blocks(s, k, mid, out) == j;
@@ -383,7 +383,7 @@ djinn! {
         10 <= s.len();
         s[0] == 31 && s[1] == 139 && s[2] == 8;
         s[3] < 32;                                                        // the three reserved flag bits are zero
-        exists a: int, b: int, c: int {
+        some a: int, b: int, c: int {
             if flag(s[3], 2) { a == 12 + u16le(s, 10); } else { a == 10; } // FEXTRA: a 16-bit length, then that many bytes
             if flag(s[3], 3) { b == zero(s, a) + 1; } else { b == a; }    // FNAME: a zero-terminated string
             if flag(s[3], 4) { c == zero(s, b) + 1; } else { c == b; }    // FCOMMENT: another
@@ -396,7 +396,7 @@ djinn! {
     // boundary the CRC-32 and the length (mod 2^32) of the content, little-endian. Nothing may
     // follow.
     pub rel member(s: &[u8]) -> out: Vec<u8> {
-        exists h: int, j: int, t: int {
+        some h: int, j: int, t: int {
             header(s) == h;
             blocks(s, 8 * h, b"", out) == j;
             t == (j + 7) / 8;

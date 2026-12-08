@@ -6,20 +6,21 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-21 23:43:34 UTC"
-unix_time = 1792626214
-duration_secs = 30
+time = "2026-12-08 21:50:46 UTC"
+unix_time = 1796766646
+duration_secs = 49
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:1f18bd06b09bdd1a:6
+fnv1a64v2:6e0e798e623de9e2:6
 2bf0b4f9cd4f6697 djinn/proofs/AnyDemo.lean
 c161b7b2e130addc djinn/proofs/AnyDemo/Proofs.lean
-90d227a2093d74b3 djinn/proofs/lake-manifest.json
+341e15b5df3f0177 djinn/proofs/lake-manifest.json
 85b69244e04b6db8 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 9757e9aced781426 djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "checked_div"
@@ -27,7 +28,7 @@ kind = "func"
 implemented = true
 ok = true
 uses = []
-tokens = "# [ weakly_specified ] pub fn checked_div ( a : u32 , b : u32 ) - > out : Result < u32 , String > { if b = = 0 { any msg : String where msg . len () > = 10 ; out = = Err ( msg ) ; } else { some q : u32 { q = = a / b ; out = = Ok ( q ) ; } } }"
+tokens = "# [ weakly_specified ] pub fn checked_div ( a : u32 , b : u32 ) - > out : Result < u32 , String > { if b = = 0 { any msg : String where msg . len () > = 10 ; out = = Err ( msg ) ; } else { exists q : u32 { q = = a / b ; out = = Ok ( q ) ; } } }"
 weakly_specified = true
 
 [decl.obligations]
@@ -42,7 +43,7 @@ kind = "func"
 implemented = true
 ok = true
 uses = ["checked_div"]
-tokens = "# [ weakly_specified ] # [ ensures ( b ! = 0 = > out = = a / b ) ] pub fn safe_div ( a : u32 , b : u32 ) - > out : u32 { if b = = 0 { some m : String { checked_div ( a , b ) = = Err ( m ) ; } out = = 0 ; } else { checked_div ( a , b ) = = Ok ( out ) ; } }"
+tokens = "# [ weakly_specified ] # [ ensures ( b ! = 0 = > out = = a / b ) ] pub fn safe_div ( a : u32 , b : u32 ) - > out : u32 { if b = = 0 { exists m : String { checked_div ( a , b ) = = Err ( m ) ; } out = = 0 ; } else { checked_div ( a , b ) = = Ok ( out ) ; } }"
 weakly_specified = true
 
 [decl.obligations]
@@ -87,7 +88,7 @@ kind = "func"
 implemented = true
 ok = true
 uses = ["pick"]
-tokens = "# [ weakly_specified ] # [ requires ( lo < = hi ) ] # [ ensures ( out > = lo ) ] pub fn pick_twice ( lo : i32 , hi : i32 ) - > out : i32 { some p : i32 , q : i32 { pick ( lo , hi ) = = p ; pick ( lo , hi ) = = q ; out = = p + q - p ; } }"
+tokens = "# [ weakly_specified ] # [ requires ( lo < = hi ) ] # [ ensures ( out > = lo ) ] pub fn pick_twice ( lo : i32 , hi : i32 ) - > out : i32 { exists p : i32 , q : i32 { pick ( lo , hi ) = = p ; pick ( lo , hi ) = = q ; out = = p + q - p ; } }"
 weakly_specified = true
 
 [decl.obligations]
