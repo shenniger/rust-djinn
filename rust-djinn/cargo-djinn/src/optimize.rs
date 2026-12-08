@@ -1077,7 +1077,14 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     // 1. the gate
     eprintln!("== optimize: confirming the implementation and proofs");
     let r = verify::verify(cfg, None, &mut Log::new(false));
+    // Ctrl-C before the agent ran (it reaches the verifier and the bench runner too): interrupted, nothing to revert
+    let cut_short = |stop: &AtomicBool| -> Option<u8> {
+        stop.load(Ordering::SeqCst).then(|| held::finish(held::Report::new("round", held::EXIT_INTERRUPTED, "interrupted before the agent ran", None), opts.json))
+    };
     if !r.pass {
+        if let Some(code) = cut_short(&stop) {
+            return Ok(code);
+        }
         return Err(format!("nothing to optimize: verify FAILs at {} — run `cargo djinn implement` first", r.stage));
     }
     if prev.is_some() && checkpoint_dir(cfg).join("solution").exists() && !same_as_checkpoint(cfg) {
@@ -1095,7 +1102,10 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     }
     // 2. baseline (resuming: the current state, re-measured; the history
     // keeps the original baseline)
-    let measured = bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say)?;
+    let measured = match bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say) {
+        Err(e) => return cut_short(&stop).ok_or(e),
+        Ok(m) => m,
+    };
     let mut log = match prev {
         Some(mut p) => {
             p.current_ns = measured.median_ns;
@@ -1374,7 +1384,20 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                     restore = revert(cfg, "the benchmark ran past its time limit");
                     break 'judge false;
                 }
-                r => r?,
+                // a measurement cut by Ctrl-C (which reaches the runners too), or one that failed: the crate goes
+                // back to the checkpoint either way, so the next round never starts from an unjudged candidate
+                Err(e) => {
+                    let interrupted = stop.load(Ordering::SeqCst);
+                    attempt.verdict = if interrupted { "interrupted (during the measurement)".to_string() } else { format!("the measurement failed: {e}") };
+                    eprintln!("cycle {cycle}: {} — reverting", attempt.verdict);
+                    restore = revert(cfg, if interrupted { "interrupted" } else { "the measurement failed" });
+                    if interrupted {
+                        log.interrupted = true;
+                        code = held::EXIT_INTERRUPTED;
+                    }
+                    break 'judge false;
+                }
+                Ok(m) => m,
             };
             // (verdict, borderline: more batches could change it, statistics)
             let decide = |m: &Measurement| -> (Result<f64, String>, bool, crate::stats::Stats) {
@@ -1406,8 +1429,17 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 // past the time limit, the first measurement's verdict stands
                 match measure_round(2) {
                     Err(e) if e.starts_with(bench::TIMED_OUT) => eprintln!("cycle {cycle}: the re-measurement {e}; keeping the first"),
-                    r => {
-                        m = r?;
+                    Err(e) if stop.load(Ordering::SeqCst) => {
+                        attempt.verdict = "interrupted (during the re-measurement)".to_string();
+                        eprintln!("cycle {cycle}: {} ({e}) — reverting", attempt.verdict);
+                        restore = revert(cfg, "interrupted");
+                        log.interrupted = true;
+                        code = held::EXIT_INTERRUPTED;
+                        break 'judge false;
+                    }
+                    Err(e) => eprintln!("cycle {cycle}: the re-measurement failed ({e}); keeping the first"),
+                    Ok(r) => {
+                        m = r;
                         (verdict, _, st) = decide(&m);
                     }
                 }
