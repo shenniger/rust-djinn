@@ -14,6 +14,11 @@ const FAST: &str = "pub fn work(n: usize) -> usize { let mut s = 0usize; for i i
 
 /// A crate whose workload has two points, sizes and an output hash; its solution is `FAST`, `slow/` holds `SLOW`.
 fn crate_dir(name: &str) -> PathBuf {
+    crate_with(name, "pub fn workload(id: usize) -> usize { crate::solution::work(id); 100 * id }\npub fn output_hash(id: usize) -> u64 { 0xabcd0000 + id as u64 }\n", "", "")
+}
+
+/// The same crate with its own bench module, and lines appended to the two solutions.
+fn crate_with(name: &str, bench: &str, fast_extra: &str, slow_extra: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("djinn-cli-bench-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(d.join("src")).unwrap();
@@ -21,9 +26,9 @@ fn crate_dir(name: &str) -> PathBuf {
     fs::create_dir_all(d.join("slow")).unwrap();
     fs::write(d.join("Cargo.toml"), "[package]\nname = \"benchy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[package.metadata.djinn]\nnamespace = \"Benchy\"\nbench = \"bench::workload\"\nbench_points = [1, 2]\n\n[workspace]\n").unwrap();
     fs::write(d.join("src").join("lib.rs"), "#[path = \"../djinn/solution/mod.rs\"]\npub mod solution;\npub mod bench;\n").unwrap();
-    fs::write(d.join("src").join("bench.rs"), "pub fn workload(id: usize) -> usize { crate::solution::work(id); 100 * id }\npub fn output_hash(id: usize) -> u64 { 0xabcd0000 + id as u64 }\n").unwrap();
-    fs::write(d.join("djinn").join("solution").join("mod.rs"), FAST).unwrap();
-    fs::write(d.join("slow").join("mod.rs"), SLOW).unwrap();
+    fs::write(d.join("src").join("bench.rs"), bench).unwrap();
+    fs::write(d.join("djinn").join("solution").join("mod.rs"), format!("{FAST}{fast_extra}")).unwrap();
+    fs::write(d.join("slow").join("mod.rs"), format!("{SLOW}{slow_extra}")).unwrap();
     d
 }
 
@@ -101,5 +106,76 @@ fn paired_without_a_checkpoint_is_an_error_in_json() {
     assert_eq!(c, 1);
     assert_eq!(v["ok"], false);
     assert!(v["error"].as_str().unwrap().contains("checkpoint"));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The solution's quality: FAST is lossier than SLOW.
+const Q_FAST: &str = "pub const Q: f64 = 31.5;\n";
+const Q_SLOW: &str = "pub const Q: f64 = 33.25;\n";
+
+#[test]
+fn quality_from_a_quality_fn() {
+    let bench = "pub fn workload(id: usize) -> usize { crate::solution::work(id); 100 * id }\npub fn quality(id: usize) -> f64 { crate::solution::Q + id as f64 }\n";
+    let d = crate_with("qfn", bench, Q_FAST, Q_SLOW);
+    let (c, v, err) = run(&d, &["bench", "--json", "--min-time", "0.1", "--batches", "2"], &[]);
+    assert_eq!(c, 0, "{err}");
+    let m = &v["measurement"];
+    assert_eq!((m["quality"]["metric"].as_str(), m["quality"]["source"].as_str()), (Some("quality"), Some("quality_fn")), "{m}");
+    assert_eq!(m["points"][1]["quality"], 33.5);
+    // paired: each side's own, and in the statistics
+    let slow = d.join("slow");
+    let (c, v, err) = run(&d, &["bench", "--paired", "--against", slow.to_str().unwrap(), "--rounds", "1", "--min-time", "0.1", "--batches", "1", "--json"], &[]);
+    assert_eq!(c, 0, "{err}");
+    let p = &v["measurement"]["points"][0];
+    assert_eq!((p["quality"].as_f64(), p["yard_quality"].as_f64()), (Some(32.5), Some(34.25)), "{p}");
+    let sp = &v["stats"]["points"][0];
+    assert_eq!((sp["new_quality"].as_f64(), sp["old_quality"].as_f64()), (Some(32.5), Some(34.25)), "{sp}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn quality_from_metric_lines() {
+    // the workload prints its own `djinn-metric` lines under DJINN_BENCH_METRICS; point 2's size disagrees: dropped
+    let bench = "pub fn workload(id: usize) -> usize {\n    crate::solution::work(id);\n    if std::env::var_os(\"DJINN_BENCH_METRICS\").is_some() {\n        println!(\"djinn-metric {id} psnr {:.4} size {}\", crate::solution::Q, if id == 2 { 1 } else { 100 * id });\n    }\n    100 * id\n}\n";
+    let d = crate_with("qlines", bench, Q_FAST, Q_SLOW);
+    let (c, v, err) = run(&d, &["bench", "--json", "--min-time", "0.1", "--batches", "2"], &[]);
+    assert_eq!(c, 0, "{err}");
+    let m = &v["measurement"];
+    assert_eq!((m["quality"]["metric"].as_str(), m["quality"]["source"].as_str()), (Some("psnr"), Some("metric_lines")), "{m}");
+    assert_eq!(m["points"][0]["quality"], 31.5);
+    assert!(m["points"][1].get("quality").is_none(), "{m}");
+    assert!(err.contains("quality dropped"), "{err}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn unpinned_points_are_reported_apart() {
+    let d = crate_dir("unpinned");
+    let slow = d.join("slow");
+    let args = ["bench", "--paired", "--against", slow.to_str().unwrap(), "--rounds", "2", "--min-time", "0.05", "--batches", "1", "--json", "--unpinned", "2", "--unpinned-rounds", "2", "--unpinned-warmup", "1"];
+    let (c, v, err) = run(&d, &args, &[]);
+    assert_eq!(c, 0, "{err}");
+    let m = &v["measurement"];
+    assert_eq!(m["unpinned"], serde_json::json!({"points": [2], "rounds": 2, "warmup": 1}));
+    assert!(m["points"][0].get("unpinned").is_none());
+    let u = &m["points"][1]["unpinned"]["local"];
+    assert_eq!((u["yard_ns"].as_array().map(|a| a.len()), u["cand_ns"].as_array().map(|a| a.len())), (Some(2), Some(2)), "{u}");
+    // the pinned rounds and statistics do not include them
+    assert_eq!(m["points"][1]["ratios"].as_array().unwrap().len(), 2);
+    assert_eq!(v["stats"]["points"][1]["rounds"], 2);
+    // through a wrapper: the job file carries the request; `paired-job` runs it on the other side
+    let w = d.join("wrap.sh");
+    fs::write(&w, format!("#!/bin/sh\ncp \"$2\" {job}\nexec {bin} paired-job \"$2\"\n", job = d.join("job.json").display(), bin = bin())).unwrap();
+    Command::new("chmod").arg("+x").arg(&w).status().unwrap();
+    let mut a: Vec<&str> = args.to_vec();
+    a.extend(["--bench-wrapper", w.to_str().unwrap()]);
+    let (c, v, err) = run(&d, &a, &[]);
+    assert_eq!(c, 0, "{err}");
+    let job: serde_json::Value = serde_json::from_str(&fs::read_to_string(d.join("job.json")).unwrap()).unwrap();
+    assert_eq!(job["unpinned"]["points"], serde_json::json!([2]));
+    assert_eq!(v["measurement"]["points"][1]["unpinned"]["local"]["cand_ns"].as_array().map(|a| a.len()), Some(2));
+    // unpaired: refused
+    let out = Command::new(bin()).arg("djinn").args(["bench", "--unpinned", "2"]).arg("--manifest-path").arg(d.join("Cargo.toml")).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
     let _ = fs::remove_dir_all(&d);
 }

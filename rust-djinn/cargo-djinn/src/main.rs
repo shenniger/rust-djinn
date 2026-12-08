@@ -59,12 +59,20 @@ fn usage() -> ExitCode {
   guide
   bench [--min-time S] [--batches K] [--jobs J] time the workload named by [package.metadata.djinn] bench
                                                (with bench_points: every point, J at a time; default 4)
-  bench --json                                 the measurement as JSON (every batch, sizes, output hashes)
+  bench --json                                 the measurement as JSON (every batch, sizes, output hashes, quality)
+                                               quality: a workload with points whose module defines
+                                               `pub fn quality(id: usize) -> f64`, or prints `djinn-metric POINT NAME
+                                               VALUE [size BYTES]` lines under DJINN_BENCH_METRICS (docs/OPTIMIZE.md)
   bench --paired [--against checkpoint|DIR] [--rounds N] [--json]
                                                the solution against a yardstick runner (the optimize checkpoint's
                                                solution, or DIR: a solution directory or a crate/jail holding one),
                                                interleaved on pinned CPUs (N rounds of ABBA, default 3), with the
                                                paired statistics
+  --unpinned POINTS [--unpinned-rounds N] [--unpinned-warmup W]
+                                               (bench --paired, optimize --paired) also run these points (a,b,...)
+                                               without CPU pinning after the pinned rounds: W rounds dropped (default
+                                               1), then N rounds of ABBA (default 5), reported per point as `unpinned`,
+                                               apart from the pinned rounds and statistics
   paired-job JOB.json                          run a paired job here, print its result (what a bench wrapper runs remotely)
   bench --bench-wrapper \"CMD ARGS\"             the bench backend: run the runner as CMD ARGS <runner> <min_time> <batches>
                                                <jobs> (also DJINN_BENCH_WRAPPER; optimize too); its last stdout line is the report;
@@ -102,7 +110,8 @@ fn usage() -> ExitCode {
 const BENCH_SCHEMA: &str = "cargo-djinn.bench/1";
 
 /// `cargo djinn bench [--paired [--against checkpoint|DIR] [--rounds N]] [--json]`.
-fn bench_command(cfg: &cargo_djinn::config::Config, min_time: f64, batches: usize, jobs: usize, paired: Option<(Option<&str>, usize)>, weights: Option<&std::path::Path>, json: bool) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn bench_command(cfg: &cargo_djinn::config::Config, min_time: f64, batches: usize, jobs: usize, paired: Option<(Option<&str>, usize)>, unpinned: Option<bench::UnpinnedJob>, weights: Option<&std::path::Path>, json: bool) -> Result<(), String> {
     let mut say = |s: &str| eprintln!("{s}");
     let Some((against, rounds)) = paired else {
         let m = bench::measure(cfg, min_time, batches, jobs, &mut say)?;
@@ -137,7 +146,7 @@ fn bench_command(cfg: &cargo_djinn::config::Config, min_time: f64, batches: usiz
             }
         }
     };
-    let m = bench::measure_paired(cfg, &yard, &bench::PairedOpts { min_time, batches, rounds, jobs }, &mut say)?;
+    let m = bench::measure_paired(cfg, &yard, &bench::PairedOpts { min_time, batches, rounds, jobs, unpinned }, &mut say)?;
     let st = cargo_djinn::stats::compare_paired(&m, optimize::load_weights_from(cfg, weights)?.as_ref());
     if json {
         println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "schema": BENCH_SCHEMA, "ok": true, "paired": true, "against": yard, "line": m.line(), "measurement": m, "stats": st })).unwrap_or_default());
@@ -211,6 +220,9 @@ fn main() -> ExitCode {
     let mut resume = false;
     let mut prompt_template: Option<PathBuf> = None;
     let mut no_history = false;
+    let mut unpinned_points: Option<Vec<u64>> = None;
+    let mut unpinned_rounds = 5usize;
+    let mut unpinned_warmup = 1usize;
     let mut job_id: Option<String> = None;
     let mut sb = smoke::Bounds::default();
     let mut cycles: Option<usize> = None;
@@ -341,6 +353,19 @@ fn main() -> ExitCode {
             "--resume" => resume = true,
             "--prompt-template" => prompt_template = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
             "--no-history" => no_history = true,
+            "--unpinned" => {
+                let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                let pts: Result<Vec<u64>, _> = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::parse::<u64>).collect();
+                match pts {
+                    Ok(p) if !p.is_empty() => unpinned_points = Some(p),
+                    _ => {
+                        eprintln!("--unpinned expects point ids, e.g. --unpinned 3,7");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--unpinned-rounds" => unpinned_rounds = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(5).max(1), Err(c) => return c },
+            "--unpinned-warmup" => unpinned_warmup = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(1), Err(c) => return c },
             "--rounds" => rounds = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(3).max(1), Err(c) => return c },
             "--round" => round = true,
             "--defer" => defer = true,
@@ -427,6 +452,11 @@ fn main() -> ExitCode {
         eprintln!("--round, --defer, --resume, --prompt-template and --no-history belong to `cargo djinn optimize`");
         return ExitCode::from(2);
     }
+    if unpinned_points.is_some() && (!paired || !matches!(cmd.as_deref(), Some("bench" | "optimize")) || sub.is_some()) {
+        eprintln!("--unpinned belongs to `cargo djinn bench --paired` and `cargo djinn optimize --paired`");
+        return ExitCode::from(2);
+    }
+    let unpinned = unpinned_points.map(|points| bench::UnpinnedJob { points, rounds: unpinned_rounds, warmup: unpinned_warmup });
     let mut cfg = match load_config_with_features(&manifest, backend, no_default_features, &features_cli) {
         Ok(c) => c,
         Err(e) => {
@@ -538,7 +568,7 @@ fn main() -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(e) => Err(e),
         },
-        Some("bench") => match bench_command(&cfg, min_time, batches, jobs, paired.then_some((against.as_deref(), rounds)), weights.as_deref(), json) {
+        Some("bench") => match bench_command(&cfg, min_time, batches, jobs, paired.then_some((against.as_deref(), rounds)), unpinned.clone(), weights.as_deref(), json) {
             Ok(()) => Ok(true),
             Err(e) if json => {
                 eprintln!("{e}");
@@ -551,7 +581,7 @@ fn main() -> ExitCode {
         Some("optimize") if sub.as_deref() == Some("accept") => return ExitCode::from(held::accept(&cfg, json)),
         Some("optimize") if sub.as_deref() == Some("reject") => return ExitCode::from(held::reject(&cfg, json)),
         Some("optimize") => {
-            let oo = optimize::OptOpts { cycles, min_time, batches, jobs, threshold, side, round, defer, json, judge, weights, class_slack, prompt_extra, paired, rounds, max_minutes, resume, prompt_template, no_history, ..optimize::OptOpts::new(opts) };
+            let oo = optimize::OptOpts { cycles, min_time, batches, jobs, threshold, side, round, defer, json, judge, weights, class_slack, prompt_extra, paired, rounds, max_minutes, resume, prompt_template, no_history, unpinned, ..optimize::OptOpts::new(opts) };
             match optimize::optimize(&cfg, oo, &bin) {
                 Ok(code) => return ExitCode::from(code),
                 Err(e) if json => {

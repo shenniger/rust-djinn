@@ -162,6 +162,11 @@ pub struct PointStat {
     /// paired through a wrapper that reports machine types: per type
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<TypeStat>,
+    /// the outputs' quality per side, when the workload reports it (`bench::QualityInfo`); not judged here
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_quality: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_quality: Option<f64>,
 }
 
 /// One class compared (weighted only).
@@ -290,7 +295,7 @@ struct PointIn {
 }
 
 fn blank_stat(id: u64) -> PointStat {
-    PointStat { id, class: String::new(), weight: 0.0, old_ns: 0.0, new_ns: 0.0, old_size: None, new_size: None, old_hash: None, new_hash: None, gain: 0.0, lo: 0.0, hi: 0.0, old_spread: 0.0, new_spread: 0.0, old_batches: 0, new_batches: 0, old_q: None, new_q: None, rounds: 0, ratio_q: None, types: Vec::new() }
+    PointStat { id, class: String::new(), weight: 0.0, old_ns: 0.0, new_ns: 0.0, old_size: None, new_size: None, old_hash: None, new_hash: None, gain: 0.0, lo: 0.0, hi: 0.0, old_spread: 0.0, new_spread: 0.0, old_batches: 0, new_batches: 0, old_q: None, new_q: None, rounds: 0, ratio_q: None, types: Vec::new(), old_quality: None, new_quality: None }
 }
 
 pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTreeMap<u64, Row>>, resamples: usize, seed: u64) -> Stats {
@@ -310,6 +315,7 @@ pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTree
             let (ob, nb) = (batches(o), batches(n));
             let mut st = blank_stat(o.id);
             (st.old_size, st.new_size, st.old_hash, st.new_hash) = (o.size, n.size, o.hash, n.hash);
+            (st.old_quality, st.new_quality) = (o.quality, n.quality);
             (st.old_spread, st.new_spread, st.old_batches, st.new_batches) = (crate::bench::spread(&ob), crate::bench::spread(&nb), ob.len(), nb.len());
             (st.old_q, st.new_q) = (quantiles(&ob), quantiles(&nb));
             PointIn { id: o.id, samples: Samples::Unpaired { old: ob, new: nb }, stat: st, types: Vec::new() }
@@ -329,6 +335,7 @@ pub fn compare_paired_with(m: &Measurement, weights: Option<&BTreeMap<u64, Row>>
             let cells: Vec<Vec<f64>> = if types.is_empty() { vec![logs(&p.ratios)] } else { types.iter().map(|t| t.1.clone()).collect() };
             let mut st = blank_stat(p.id);
             (st.old_size, st.new_size, st.old_hash, st.new_hash) = (p.yard_size, p.size, p.yard_hash, p.hash);
+            (st.old_quality, st.new_quality) = (p.yard_quality, p.quality);
             (st.old_spread, st.new_spread, st.old_batches, st.new_batches) = (crate::bench::spread(&p.yard_ns), crate::bench::spread(&p.ns_per_iter), p.yard_ns.len(), p.ns_per_iter.len());
             (st.old_q, st.new_q, st.ratio_q, st.rounds) = (quantiles(&p.yard_ns), quantiles(&p.ns_per_iter), quantiles(&p.ratios), p.ratios.len());
             PointIn { id: p.id, samples: Samples::Paired { base: p.yard_median(), cells }, stat: st, types }

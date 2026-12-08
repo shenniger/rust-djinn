@@ -93,6 +93,8 @@ pub struct OptOpts {
     pub prompt_template: Option<PathBuf>,
     /// `--no-history`: no earlier attempts, post-mortems or previous hand-over in the prompt
     pub no_history: bool,
+    /// `--unpinned POINTS` (paired): these points also run unpinned, reported apart (`bench::UnpinnedJob`)
+    pub unpinned: Option<bench::UnpinnedJob>,
 }
 
 /// The acceptance rule.
@@ -125,7 +127,7 @@ impl Judge {
 impl OptOpts {
     /// One round's worth of defaults around `agent`.
     pub fn new(agent: Opts) -> OptOpts {
-        OptOpts { cycles: None, min_time: 5.0, batches: 5, jobs: 4, threshold: 0.03, agent, side: Side::default(), round: false, defer: false, json: false, judge: Judge::Default, weights: None, class_slack: crate::stats::CLASS_SLACK, prompt_extra: None, paired: false, rounds: 3, max_minutes: None, resume: false, prompt_template: None, no_history: false }
+        OptOpts { cycles: None, min_time: 5.0, batches: 5, jobs: 4, threshold: 0.03, agent, side: Side::default(), round: false, defer: false, json: false, judge: Judge::Default, weights: None, class_slack: crate::stats::CLASS_SLACK, prompt_extra: None, paired: false, rounds: 3, max_minutes: None, resume: false, prompt_template: None, no_history: false, unpinned: None }
     }
 }
 
@@ -1360,7 +1362,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             let yard_solution = checkpoint_dir(cfg).join("solution");
             let mut measure_round = |scale: usize| -> Result<Measurement, String> {
                 if opts.paired {
-                    bench::measure_paired(cfg, &yard_solution, &bench::PairedOpts { min_time: opts.min_time, batches: opts.batches, rounds: opts.rounds * scale, jobs: opts.jobs }, &mut say)
+                    bench::measure_paired(cfg, &yard_solution, &bench::PairedOpts { min_time: opts.min_time, batches: opts.batches, rounds: opts.rounds * scale, jobs: opts.jobs, unpinned: opts.unpinned.clone() }, &mut say)
                 } else {
                     bench::measure(cfg, opts.min_time * scale as f64, opts.batches * scale, opts.jobs, &mut say)
                 }

@@ -11,6 +11,17 @@
 //! usize) -> u64` (with `bench_points`) has each point's output hash reported
 //! next to its size.
 //!
+//! **Quality** (lossy workloads, `quality_source`): a workload with points
+//! whose module defines `pub fn quality(id: usize) -> f64`, or prints
+//! `djinn-metric POINT NAME VALUE [size BYTES]` lines when DJINN_BENCH_METRICS
+//! is set, has each point's quality (PSNR, say) reported next to its size.
+//! Each runner is run once more on this machine for it, one untimed call per
+//! point (`read_quality`); the output does not depend on the machine.
+//!
+//! **Unpinned** (`UnpinnedJob`, paired only): some points can also be run
+//! without CPU pinning, after the pinned rounds, and their rounds are
+//! reported per point under `unpinned`, apart from the pinned ones.
+//!
 //! **Paired** (`measure_paired`, `--paired`): the candidate (the crate's
 //! solution) is measured against a *yardstick* (a runner of another solution:
 //! in `optimize`, the checkpoint's). Both runners are built from the same
@@ -105,6 +116,38 @@ pub struct Point {
     /// paired through a bench wrapper that reports machine types: the rounds per type
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub types: BTreeMap<String, TypeRounds>,
+    /// the output's quality (`quality_source`; higher is better), and paired: the yardstick's
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yard_quality: Option<f64>,
+    /// paired, for the points run unpinned (`UnpinnedJob`): the unpinned rounds per machine type (`local` here);
+    /// never part of `ratios` or the statistics
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unpinned: BTreeMap<String, TypeRounds>,
+}
+
+/// How a measurement's `quality` figures were obtained.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct QualityInfo {
+    /// the metric's name as the workload reports it (`psnr`, say; `quality` for `pub fn quality`)
+    pub metric: String,
+    /// `quality_fn` (the workload module's `pub fn quality(id: usize) -> f64`), `metric_lines` (the workload's own
+    /// `djinn-metric` lines under DJINN_BENCH_METRICS), or `wrapper` (the bench wrapper reported every figure)
+    pub source: String,
+    /// where and how, in words
+    pub how: String,
+}
+
+/// Points also run without CPU pinning in a paired measurement (`--unpinned`), after the pinned rounds, one point at
+/// a time: `warmup` rounds dropped, then `rounds` rounds of yardstick, candidate, candidate, yardstick. Part of the
+/// paired job, so a bench wrapper can run them elsewhere (on whole machines, say).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct UnpinnedJob {
+    pub points: Vec<u64>,
+    pub rounds: usize,
+    #[serde(default)]
+    pub warmup: usize,
 }
 
 /// The relative spread of batch timings: the interquartile range over the
@@ -165,6 +208,12 @@ pub struct Measurement {
     /// measured against a yardstick (`measure_paired`): every point has its rounds and ratios
     #[serde(default, skip_serializing_if = "is_false")]
     pub paired: bool,
+    /// how the points' `quality` was obtained (absent: the workload reports none)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityInfo>,
+    /// paired: the points that were also run unpinned, and how (absent: none)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpinned: Option<UnpinnedJob>,
 }
 
 impl Measurement {
@@ -226,7 +275,7 @@ impl Measurement {
                     p.noise() * 100.0
                 ));
             }
-            return s;
+            return self.with_quality(s);
         }
         let mut s = String::from("point        size      time/iter   spread\n");
         for p in &self.points {
@@ -238,7 +287,24 @@ impl Measurement {
                 p.noise() * 100.0
             ));
         }
-        s
+        self.with_quality(s)
+    }
+    /// The table with the quality column(s) appended, when the points report quality.
+    fn with_quality(&self, table: String) -> String {
+        let Some(q) = &self.quality else { return table };
+        let f = |x: Option<f64>| x.map(|v| format!("{v:.4}")).unwrap_or_else(|| "—".into());
+        let mut out = String::new();
+        for (i, l) in table.lines().enumerate() {
+            out.push_str(l);
+            match i.checked_sub(1).and_then(|k| self.points.get(k)) {
+                None if self.paired => out.push_str(&format!(" {:>12} {:>12}", q.metric, format!("yard {}", q.metric))),
+                None => out.push_str(&format!(" {:>12}", q.metric)),
+                Some(p) if self.paired => out.push_str(&format!(" {:>12} {:>12}", f(p.quality), f(p.yard_quality))),
+                Some(p) => out.push_str(&format!(" {:>12}", f(p.quality))),
+            }
+            out.push('\n');
+        }
+        out
     }
     /// A paired measurement as two unpaired ones for the default rule (`optimize::judge`): the yardstick at its
     /// median time with no spread, the candidate as the yardstick's median times each round's ratio (its spread is
@@ -252,10 +318,10 @@ impl Measurement {
                     let y = p.yard_median();
                     let ns: Vec<f64> = if cand { p.ratios.iter().map(|r| y * r).collect() } else { vec![y; p.ratios.len().max(1)] };
                     let med = median(&ns);
-                    Point { id: p.id, min_ns: ns.iter().copied().fold(f64::INFINITY, f64::min), max_ns: ns.iter().copied().fold(0.0, f64::max), median_ns: med, ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if cand { p.size } else { p.yard_size }, hash: if cand { p.hash } else { p.yard_hash }, ..Default::default() }
+                    Point { id: p.id, min_ns: ns.iter().copied().fold(f64::INFINITY, f64::min), max_ns: ns.iter().copied().fold(0.0, f64::max), median_ns: med, ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if cand { p.size } else { p.yard_size }, hash: if cand { p.hash } else { p.yard_hash }, quality: if cand { p.quality } else { p.yard_quality }, ..Default::default() }
                 })
                 .collect();
-            Measurement { median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: points.iter().map(|p| p.min_ns).sum(), max_ns: points.iter().map(|p| p.max_ns).sum(), iters_per_batch: self.iters_per_batch, total_secs: self.total_secs, ns_per_iter: Vec::new(), points, paired: false }
+            Measurement { median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: points.iter().map(|p| p.min_ns).sum(), max_ns: points.iter().map(|p| p.max_ns).sum(), iters_per_batch: self.iters_per_batch, total_secs: self.total_secs, ns_per_iter: Vec::new(), points, paired: false, quality: self.quality.clone(), unpinned: None }
         };
         (side(false), side(true))
     }
@@ -270,7 +336,7 @@ impl Measurement {
             .iter()
             .map(|p| {
                 let ns = if yardstick { p.yard_ns.clone() } else { p.ns_per_iter.clone() };
-                Point { id: p.id, median_ns: median(&ns), min_ns: ns.iter().copied().fold(f64::INFINITY, f64::min), max_ns: ns.iter().copied().fold(0.0, f64::max), ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if yardstick { p.yard_size } else { p.size }, hash: if yardstick { p.yard_hash } else { p.hash }, ..Default::default() }
+                Point { id: p.id, median_ns: median(&ns), min_ns: ns.iter().copied().fold(f64::INFINITY, f64::min), max_ns: ns.iter().copied().fold(0.0, f64::max), ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if yardstick { p.yard_size } else { p.size }, hash: if yardstick { p.yard_hash } else { p.hash }, quality: if yardstick { p.yard_quality } else { p.quality }, ..Default::default() }
             })
             .collect();
         let single = points.len() == 1 && points[0].size.is_none();
@@ -283,6 +349,8 @@ impl Measurement {
             ns_per_iter: if single { points[0].ns_per_iter.clone() } else { Vec::new() },
             points: if single { Vec::new() } else { points },
             paired: false,
+            quality: self.quality.clone(),
+            unpinned: None,
         }
     }
 }
@@ -334,6 +402,88 @@ pub fn output_hash_fn(cfg: &Config) -> Option<String> {
     })
 }
 
+/// Set in the environment of a runner run for its quality figures (`read_quality`): the workload prints
+/// `djinn-metric POINT NAME VALUE [size BYTES]` lines (the generated runner does for `pub fn quality`).
+pub const METRICS_ENV: &str = "DJINN_BENCH_METRICS";
+
+/// The path of the crate's `quality` when the workload's module defines `pub fn quality(id: usize) -> f64` and the
+/// workload has points; else `None`.
+pub fn quality_fn(cfg: &Config) -> Option<String> {
+    let (krate, w) = workload_path(cfg).ok()?;
+    cfg.bench_points.as_ref().filter(|p| !p.is_empty())?;
+    if !workload_source(cfg)?.contains("pub fn quality(") {
+        return None;
+    }
+    Some(match w.rsplit_once("::") {
+        Some((m, _)) => format!("{krate}::{m}::quality"),
+        None => format!("{krate}::quality"),
+    })
+}
+
+/// How the workload reports quality, if it does (it must have points): `quality_fn`, or `metric_lines` when its
+/// module reads DJINN_BENCH_METRICS and prints `djinn-metric` lines itself.
+pub fn quality_source(cfg: &Config) -> Option<&'static str> {
+    if quality_fn(cfg).is_some() {
+        return Some("quality_fn");
+    }
+    cfg.bench_points.as_ref().filter(|p| !p.is_empty())?;
+    workload_source(cfg).filter(|s| s.contains(METRICS_ENV)).map(|_| "metric_lines")
+}
+
+/// `djinn-metric POINT NAME VALUE [size BYTES]` lines: per point (metric name, value, size). Other lines are skipped;
+/// a point's first line wins.
+pub fn parse_metric_lines(text: &str) -> BTreeMap<u64, (String, f64, Option<u64>)> {
+    let mut m = BTreeMap::new();
+    for l in text.lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let (id, name, v, size) = match f[..] {
+            ["djinn-metric", id, name, v] => (id, name, v, None),
+            ["djinn-metric", id, name, v, "size", z] => (id, name, v, z.parse().ok()),
+            _ => continue,
+        };
+        if let (Ok(id), Ok(v)) = (id.parse::<u64>(), v.parse::<f64>()) {
+            if v.is_finite() {
+                m.entry(id).or_insert((name.to_string(), v, size));
+            }
+        }
+    }
+    m
+}
+
+/// A runner's quality figures for `points`: one run here with DJINN_BENCH_METRICS set (one untimed call per point,
+/// `jobs` at a time; its times are not used), its `djinn-metric` lines. Output in `dir/<tag>.out|err`.
+pub fn read_quality(exe: &Path, points: &[u64], jobs: usize, dir: &Path, tag: &str) -> Result<BTreeMap<u64, (String, f64, Option<u64>)>, String> {
+    let list = points.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+    let mut cmd = Command::new(exe);
+    cmd.args(["0", "1", &jobs.max(1).to_string(), &list]).env(METRICS_ENV, "1");
+    Ok(parse_metric_lines(&run_logged(cmd, dir, tag)?))
+}
+
+/// Attach `figures` to the points (`yard`: as the yardstick's). A figure whose size differs from the point's measured
+/// size is dropped with a warning: quality is a function of the output, so the two runs disagree about the output.
+fn attach_quality(points: &mut [Point], figures: &BTreeMap<u64, (String, f64, Option<u64>)>, yard: bool, log: &mut dyn FnMut(&str)) {
+    for p in points.iter_mut() {
+        let Some((_, q, z)) = figures.get(&p.id) else { continue };
+        let size = if yard { p.yard_size } else { p.size };
+        if let (Some(z), Some(s)) = (z, size) {
+            if *z != s {
+                log(&format!("warning: point {}: the quality run's output is {z} bytes, the measured one {s}: quality dropped", p.id));
+                continue;
+            }
+        }
+        if yard {
+            p.yard_quality = Some(*q);
+        } else {
+            p.quality = Some(*q);
+        }
+    }
+}
+
+/// The metric's name from the figures (the first point's), `quality` without any.
+fn metric_name(figures: &[&BTreeMap<u64, (String, f64, Option<u64>)>]) -> String {
+    figures.iter().find_map(|f| f.values().next().map(|x| x.0.clone())).unwrap_or_else(|| "quality".into())
+}
+
 fn runner_dir(cfg: &Config) -> PathBuf {
     cfg.state_dir().join("bench")
 }
@@ -379,6 +529,10 @@ pub fn runner_main(cfg: &Config) -> Result<String, String> {
         Some(h) => format!("Some({h}(id as usize))"),
         None => "None".to_string(),
     };
+    let quality = match quality_fn(cfg) {
+        Some(q) => format!("Some({q}(id as usize) as f64)"),
+        None => "None".to_string(),
+    };
     Ok(format!(
         r#"// generated by `cargo djinn bench`; times {krate}::{w} at the points [{points}],
 // `jobs` points at a time (each on its own thread)
@@ -393,6 +547,24 @@ fn run(id: u64) -> Option<u64> {{
 #[allow(unused_variables)]
 fn output_hash(id: u64) -> Option<u64> {{
     {hash}
+}}
+
+#[allow(unused_variables)]
+fn quality(id: u64) -> Option<f64> {{
+    {quality}
+}}
+
+// under {metrics_env}: one untimed call per point, for the quality figures (the workload's own
+// `djinn-metric` lines, or `quality`'s); the times reported are zero
+fn metrics(id: u64) -> (u64, Vec<f64>, Option<u64>, Option<u64>) {{
+    let size = run(id);
+    if let Some(q) = quality(id) {{
+        match size {{
+            Some(z) => println!("djinn-metric {{id}} quality {{q}} size {{z}}"),
+            None => println!("djinn-metric {{id}} quality {{q}}"),
+        }}
+    }}
+    (1, vec![0.0], size, None)
 }}
 
 fn measure(id: u64, per_batch: f64, batches: usize) -> (u64, Vec<f64>, Option<u64>, Option<u64>) {{
@@ -435,6 +607,7 @@ fn main() {{
         let only: Vec<u64> = only.split(',').filter_map(|s| s.trim().parse().ok()).collect();
         points.retain(|p| only.contains(p));
     }}
+    let metrics_mode = std::env::var_os("{metrics_env}").is_some();
     let start = Instant::now();
     let queue = Arc::new(Mutex::new(points.clone()));
     let results = Arc::new(Mutex::new(Vec::new()));
@@ -444,7 +617,7 @@ fn main() {{
         let results = results.clone();
         handles.push(std::thread::spawn(move || loop {{
             let id = {{ let mut q = queue.lock().unwrap(); if q.is_empty() {{ return; }} q.remove(0) }};
-            let (iters, ns, size, hash) = measure(id, per_batch, batches);
+            let (iters, ns, size, hash) = if metrics_mode {{ metrics(id) }} else {{ measure(id, per_batch, batches) }};
             results.lock().unwrap().push((id, iters, ns, size, hash));
         }}));
     }}
@@ -463,7 +636,8 @@ fn main() {{
         .collect();
     println!("{{{{\"points\":[{{}}],\"total_secs\":{{total}}}}}}", items.join(","));
 }}
-"#
+"#,
+        metrics_env = METRICS_ENV
     ))
 }
 
@@ -583,6 +757,9 @@ fn parse_runner(json: &serde_json::Value) -> Result<(Vec<RunnerPoint>, f64), Str
     Ok((points, json["total_secs"].as_f64().unwrap_or(0.0)))
 }
 
+/// `QualityInfo::how` for the figures this process measured.
+pub const QUALITY_HOW: &str = "each runner run once more on this machine with DJINN_BENCH_METRICS=1: one untimed call per point";
+
 /// Build the runner in release mode and run it: `jobs` points at a time.
 pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &mut dyn FnMut(&str)) -> Result<Measurement, String> {
     // no batches would make a batch infinitely long (the runner calibrates to
@@ -610,7 +787,7 @@ pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &m
     cmd.arg(format!("{min_time}")).arg(format!("{batches}")).arg(format!("{jobs}"));
     let text = run_logged(cmd, &dir, "runner")?;
     let (raw, total) = parse_runner(&last_json(&text)?)?;
-    let points: Vec<Point> = raw
+    let mut points: Vec<Point> = raw
         .into_iter()
         .map(|r| {
             let mut sorted = r.ns.clone();
@@ -618,8 +795,20 @@ pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &m
             Point { id: r.id, median_ns: sorted[sorted.len() / 2], min_ns: sorted[0], max_ns: sorted[sorted.len() - 1], iters_per_batch: r.iters, size: r.size, hash: r.hash, ns_per_iter: r.ns, ..Default::default() }
         })
         .collect();
+    let quality = match quality_source(cfg) {
+        Some(source) => {
+            log("== bench: the quality figures (one untimed call per point, here)");
+            let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
+            let f = read_quality(&exe, &ids, jobs, &dir, "metrics")?;
+            attach_quality(&mut points, &f, false, log);
+            Some(QualityInfo { metric: metric_name(&[&f]), source: source.into(), how: QUALITY_HOW.into() })
+        }
+        None => None,
+    };
     let single = points.len() == 1 && points[0].size.is_none();
     let m = Measurement {
+        quality,
+        unpinned: None,
         median_ns: points.iter().map(|p| p.median_ns).sum(),
         min_ns: points.iter().map(|p| p.min_ns).sum(),
         max_ns: points.iter().map(|p| p.max_ns).sum(),
@@ -656,6 +845,9 @@ pub struct PairedJob {
     /// points measured at once, each on its own pinned physical core
     pub jobs: usize,
     pub points: Vec<u64>,
+    /// optional: points also run unpinned, after the pinned rounds (a wrapper that does not run them reports none)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpinned: Option<UnpinnedJob>,
 }
 
 pub const PAIRED_PROTOCOL: &str = "abba/1";
@@ -682,6 +874,14 @@ pub struct PairedPoint {
     pub yard_hash: Option<u64>,
     #[serde(default)]
     pub iters: u64,
+    /// optional: the outputs' quality, when the wrapper measured it (else it is measured here)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yard_quality: Option<f64>,
+    /// the job's unpinned points: the unpinned rounds per machine type
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unpinned: BTreeMap<String, TypeRounds>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -790,12 +990,53 @@ pub fn run_paired_job(job: &PairedJob, dir: &Path, log: &mut dyn FnMut(&str)) ->
             }
         }));
     }
-    let mut points = Vec::new();
+    let mut points: Vec<PairedPoint> = Vec::new();
     for h in handles {
         points.extend(h.join().map_err(|_| "a measurement thread panicked".to_string())??);
     }
     points.sort_by_key(|p| p.id);
+    if let Some(u) = &job.unpinned {
+        run_unpinned(job, u, &mut points, dir, log)?;
+    }
     Ok(PairedResult { points })
+}
+
+/// The job's unpinned points, after the pinned rounds, one point at a time with no CPU pinning: `warmup` rounds
+/// dropped, then `rounds` rounds of y c c y (each side's time the faster of its two runs), as machine type `local`.
+fn run_unpinned(job: &PairedJob, u: &UnpinnedJob, points: &mut [PairedPoint], dir: &Path, log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let ids: Vec<u64> = u.points.iter().copied().filter(|id| points.iter().any(|p| p.id == *id)).collect();
+    if ids.len() < u.points.len() {
+        log(&format!("warning: unpinned points not in the job are skipped: {:?}", u.points.iter().filter(|id| !ids.contains(id)).collect::<Vec<_>>()));
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    log(&format!("== bench: point(s) {ids:?} unpinned: {} warm-up round(s), then {} round(s) of ABBA", u.warmup, u.rounds.max(1)));
+    for id in ids {
+        let one = |exe: &Path, tag: &str| -> Result<f64, String> {
+            let mut cmd = Command::new(exe);
+            cmd.arg(format!("{}", job.min_time)).arg(format!("{}", job.batches.max(1))).arg("1").arg(id.to_string());
+            let text = run_logged(cmd, dir, tag)?;
+            let (pts, _) = parse_runner(&last_json(&text)?)?;
+            pts.into_iter().find(|p| p.id == id).map(|p| median(&p.ns)).ok_or_else(|| format!("the runner did not measure point {id}"))
+        };
+        let (yt, ct) = (format!("unpinned-{id}-y"), format!("unpinned-{id}-c"));
+        let mut tr = TypeRounds::default();
+        for r in 0..u.warmup + u.rounds.max(1) {
+            let y1 = one(&job.yardstick, &yt)?;
+            let c1 = one(&job.candidate, &ct)?;
+            let c2 = one(&job.candidate, &ct)?;
+            let y2 = one(&job.yardstick, &yt)?;
+            if r >= u.warmup {
+                tr.cand_ns.push(c1.min(c2));
+                tr.yard_ns.push(y1.min(y2));
+            }
+        }
+        if let Some(p) = points.iter_mut().find(|p| p.id == id) {
+            p.unpinned.insert("local".into(), tr);
+        }
+    }
+    Ok(())
 }
 
 /// A paired result as a measurement: per point the candidate's rounds, the yardstick's, the ratios (over every
@@ -836,6 +1077,9 @@ pub fn paired_measurement(r: &PairedResult, total_secs: f64) -> Result<Measureme
             yard_size: pp.yard_size,
             yard_hash: pp.yard_hash,
             types: pp.types.clone(),
+            quality: pp.quality,
+            yard_quality: pp.yard_quality,
+            unpinned: pp.unpinned.clone(),
         });
     }
     if points.is_empty() {
@@ -850,6 +1094,8 @@ pub fn paired_measurement(r: &PairedResult, total_secs: f64) -> Result<Measureme
         total_secs,
         points,
         paired: true,
+        quality: None,
+        unpinned: None,
     })
 }
 
@@ -980,6 +1226,18 @@ pub fn yardstick_exe(cfg: &Config, solution: &Path, log: &mut dyn FnMut(&str)) -
     build_slot_runner(cfg, solution, &exe, log)
 }
 
+/// The yardstick runner's quality figures, cached beside it per point list (the runner is cached by its inputs).
+fn yard_quality(exe: &Path, points: &[u64], jobs: usize, dir: &Path) -> Result<BTreeMap<u64, (String, f64, Option<u64>)>, String> {
+    let key = points.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+    let cache = exe.with_file_name(format!("quality-{}.json", tree_hash_str(&key)));
+    if let Some(f) = fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+        return Ok(f);
+    }
+    let f = read_quality(exe, points, jobs, dir, "metrics-y")?;
+    let _ = fs::write(&cache, serde_json::to_string(&f).unwrap_or_default());
+    Ok(f)
+}
+
 fn tree_hash_str(s: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &x in s.as_bytes() {
@@ -996,6 +1254,8 @@ pub struct PairedOpts {
     pub batches: usize,
     pub rounds: usize,
     pub jobs: usize,
+    /// points also run unpinned (`--unpinned`)
+    pub unpinned: Option<UnpinnedJob>,
 }
 
 /// The crate's solution against the yardstick built from `yard_solution`: built in the build slot, run here
@@ -1010,7 +1270,7 @@ pub fn measure_paired(cfg: &Config, yard_solution: &Path, opts: &PairedOpts, log
         Some(p) if !p.is_empty() => p.clone(),
         _ => vec![0],
     };
-    let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: yard, candidate: cand, min_time: opts.min_time, batches: opts.batches.max(1), rounds: opts.rounds.max(1), jobs: opts.jobs.max(1), points };
+    let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: yard.clone(), candidate: cand.clone(), min_time: opts.min_time, batches: opts.batches.max(1), rounds: opts.rounds.max(1), jobs: opts.jobs.max(1), points, unpinned: opts.unpinned.clone() };
     let result = match wrapper() {
         Some(w) => {
             let jf = dir.join("paired-job.json");
@@ -1023,7 +1283,26 @@ pub fn measure_paired(cfg: &Config, yard_solution: &Path, opts: &PairedOpts, log
         }
         None => run_paired_job(&job, &dir, log)?,
     };
-    let m = paired_measurement(&result, start.elapsed().as_secs_f64())?;
+    let mut m = paired_measurement(&result, start.elapsed().as_secs_f64())?;
+    m.unpinned = opts.unpinned.clone();
+    if let Some(source) = quality_source(cfg) {
+        // the wrapper's figures stand; the missing ones are measured here (the yardstick's once per runner)
+        let missing = |yard: bool| -> Vec<u64> { m.points.iter().filter(|p| if yard { p.yard_quality.is_none() } else { p.quality.is_none() }).map(|p| p.id).collect() };
+        let (my, mc) = (missing(true), missing(false));
+        let from_wrapper = my.is_empty() && mc.is_empty();
+        if !from_wrapper {
+            log("== bench: the quality figures (one untimed call per point, here)");
+        }
+        let fy = if my.is_empty() { BTreeMap::new() } else { yard_quality(&yard, &my, opts.jobs, &dir)? };
+        let fc = if mc.is_empty() { BTreeMap::new() } else { read_quality(&cand, &mc, opts.jobs, &dir, "metrics-c")? };
+        attach_quality(&mut m.points, &fy, true, log);
+        attach_quality(&mut m.points, &fc, false, log);
+        m.quality = Some(QualityInfo {
+            metric: metric_name(&[&fc, &fy]),
+            source: if from_wrapper { "wrapper".into() } else { source.into() },
+            how: if from_wrapper { "reported by the bench wrapper".into() } else { QUALITY_HOW.into() },
+        });
+    }
     log(&format!("== bench: {}", m.line()));
     for l in m.table().lines() {
         log(&format!("   {l}"));
@@ -1074,6 +1353,23 @@ mod tests {
     }
 
     #[test]
+    fn metric_lines_and_wrapper_extras() {
+        let m = parse_metric_lines("noise\ndjinn-metric 3 psnr 38.25 size 1200\ndjinn-metric 4 quality 0.5\ndjinn-metric 3 psnr 1 size 1\ndjinn-metric x psnr 1\n");
+        assert_eq!(m[&3], ("psnr".to_string(), 38.25, Some(1200)));
+        assert_eq!(m[&4], ("quality".to_string(), 0.5, None));
+        assert_eq!(m.len(), 2);
+        // a wrapper may report quality and unpinned rounds; an old job without `unpinned` still reads
+        let j: PairedResult = serde_json::from_str(r#"{"points":[{"id":1,"yard_ns":[10],"cand_ns":[9],"quality":35.5,"yard_quality":36.0,"unpinned":{"c7i":{"yard_ns":[10,11],"cand_ns":[9,10]}}}]}"#).unwrap();
+        let p = &paired_measurement(&j, 0.0).unwrap().points[0];
+        assert_eq!((p.quality, p.yard_quality), (Some(35.5), Some(36.0)));
+        assert_eq!(p.unpinned["c7i"].cand_ns, vec![9.0, 10.0]);
+        assert_eq!(p.ratios.len(), 1);
+        let old: PairedJob = serde_json::from_str(r#"{"protocol":"abba/1","yardstick":"/y","candidate":"/c","min_time":1,"batches":1,"rounds":1,"jobs":1,"points":[1]}"#).unwrap();
+        assert!(old.unpinned.is_none());
+        assert!(!serde_json::to_string(&old).unwrap().contains("unpinned"));
+    }
+
+    #[test]
     fn cpu_lists_parse() {
         assert_eq!(parse_cpu_list("0-2,5, 7-8"), vec![0, 1, 2, 5, 7, 8]);
         assert!(!physical_cores().is_empty());
@@ -1091,7 +1387,7 @@ mod tests {
             Command::new("chmod").arg("+x").arg(&p).status().unwrap();
             p
         };
-        let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: mk("y.sh", 100.0), candidate: mk("c.sh", 50.0), min_time: 0.0, batches: 2, rounds: 3, jobs: 2, points: vec![1, 2] };
+        let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: mk("y.sh", 100.0), candidate: mk("c.sh", 50.0), min_time: 0.0, batches: 2, rounds: 3, jobs: 2, points: vec![1, 2], unpinned: None };
         let r = run_paired_job(&job, &d, &mut |_| {}).unwrap();
         assert_eq!(r.points.len(), 2);
         assert_eq!(r.points[1].cand_ns, vec![50.0; 3]);
