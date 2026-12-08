@@ -91,18 +91,18 @@ pub fn outcome_name(code: u8) -> &'static str {
 // ------------------------------------------------------------- fingerprints
 
 /// FNV-1a, 64 bits: stable across builds and platforms (not a security hash).
-struct Fnv(u64);
+pub(crate) struct Fnv(u64);
 impl Fnv {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Fnv(0xcbf2_9ce4_8422_2325)
     }
-    fn eat(&mut self, b: &[u8]) {
+    pub(crate) fn eat(&mut self, b: &[u8]) {
         for x in b {
             self.0 ^= *x as u64;
             self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    fn hex(&self) -> String {
+    pub(crate) fn hex(&self) -> String {
         format!("{:016x}", self.0)
     }
 }
@@ -539,6 +539,10 @@ pub fn accept(cfg: &Config, json: bool) -> u8 {
     }
     if let Err(e) = optimize::checkpoint(cfg) {
         return finish(Report::new("accept", EXIT_ERROR, format!("the round verifies, but the checkpoint could not be written: {e}"), Some(r)), json);
+    }
+    optimize::record_verified(cfg);
+    if let Some(c) = r.candidate.as_ref().filter(|c| c.paired) {
+        optimize::record_measurement(cfg, &c.side(false));
     }
     let mut r = r;
     let advice = r.advice.as_ref().map(|a| a.verdict.clone()).unwrap_or_default();

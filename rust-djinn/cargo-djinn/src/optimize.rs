@@ -565,6 +565,183 @@ fn same_tree(a: &Path, b: &Path) -> bool {
     }
 }
 
+// ------------------------------------------------- a verified checkpoint
+
+/// `.djinnscratch/optimize/verified.json`: a verify PASSed on the crate exactly as the checkpoint holds it, and
+/// what that PASS depended on. A round that starts on the same solution, proofs, specification, toolchain and
+/// `cargo-djinn` skips the confirming verify (`verified_unchanged`); any difference, or a record that cannot be
+/// read, verifies as before. Under `--paired` it also holds the latest measurement of that checkpoint, which the
+/// round reuses instead of an unpaired baseline (the verdict compares the two sides of the paired measurement).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct VerifiedStamp {
+    /// `held::checkpoint_fingerprint` (the crate's `held::crate_fingerprint` was the same)
+    pub checkpoint: String,
+    /// the report's `run.evidence` (every solution and proof-project file)
+    pub evidence: String,
+    /// the report's time
+    pub report_time: u64,
+    /// `spec_fingerprint`: what Charon and the specification parser read
+    pub spec: String,
+    /// `held::toolchain_fingerprint`
+    pub toolchain: String,
+    /// the running `cargo-djinn`'s size and modification time
+    pub cargo_djinn: String,
+    /// the latest measurement of this checkpoint (a paired round's yardstick side, or the candidate's side of an
+    /// accepted round, or an unpaired baseline)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<Measurement>,
+}
+
+pub fn verified_path(cfg: &Config) -> PathBuf {
+    cfg.state_dir().join("optimize").join("verified.json")
+}
+
+/// The bytes the verifier's translation and the specification parser read: the manifest, `src/` and the solution,
+/// the specification files as written wherever they are, and per Djinn dependency (recursively) its name, version,
+/// features, manifest, `src/`, specification files, `report.toml` and solution. Read from disk, never from an
+/// expansion, so the same files give the same fingerprint in every process.
+pub fn spec_fingerprint(cfg: &Config) -> String {
+    fn eat_file(h: &mut crate::held::Fnv, label: &str, p: &Path) {
+        h.eat(label.as_bytes());
+        h.eat(&[0]);
+        match fs::read(p) {
+            Ok(b) => h.eat(&b),
+            Err(_) => h.eat(b"(absent)"),
+        }
+        h.eat(&[0xff]);
+    }
+    fn eat_tree(h: &mut crate::held::Fnv, root: &Path, d: &Path) {
+        let mut names: Vec<PathBuf> = fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            if p.is_dir() {
+                eat_tree(h, root, &p);
+            } else {
+                eat_file(h, &p.strip_prefix(root).unwrap_or(&p).to_string_lossy(), &p);
+            }
+        }
+    }
+    fn eat_deps(h: &mut crate::held::Fnv, deps: &[djinn_syntax::project::Dep]) {
+        for d in deps {
+            h.eat(format!("dep {} {} {:?} {}", d.name, d.version, d.features, d.ns).as_bytes());
+            eat_file(h, "Cargo.toml", &d.dir.join("Cargo.toml"));
+            eat_tree(h, &d.dir, &d.dir.join("src"));
+            for f in &d.specs {
+                eat_file(h, &f.path.to_string_lossy(), &f.path);
+            }
+            eat_file(h, "report.toml", &d.work_dir.join("report.toml"));
+            eat_tree(h, &d.work_dir, &d.work_dir.join("solution"));
+            eat_deps(h, &d.deps);
+        }
+    }
+    let mut h = crate::held::Fnv::new();
+    for (p, b) in verify::source_snapshot(cfg) {
+        h.eat(cfg.rel(&p).as_bytes());
+        h.eat(&[0]);
+        h.eat(&b);
+        h.eat(&[0xff]);
+    }
+    for f in cfg.spec_sources() {
+        eat_file(&mut h, &cfg.rel(&f.path), &f.path);
+    }
+    match &cfg.deps_error {
+        Some(e) => h.eat(format!("deps error: {e}").as_bytes()),
+        None => eat_deps(&mut h, &cfg.deps),
+    }
+    h.hex()
+}
+
+fn exe_id() -> String {
+    std::env::current_exe()
+        .and_then(|p| fs::metadata(&p).map(|m| (p, m)))
+        .map(|(p, m)| format!("{} {} {:?}", p.display(), m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos())))
+        .unwrap_or_else(|e| format!("unknown: {e}"))
+}
+
+/// The stamp the crate would get now, or why it gets none: the report must be a PASS of the files on disk, and
+/// those must be the checkpoint's.
+fn stamp_now(cfg: &Config) -> Result<VerifiedStamp, String> {
+    let r = verify::Report::load(cfg).ok_or("no verify report")?;
+    if !r.pass {
+        return Err(format!("the last verify FAILed (stage {})", r.stage));
+    }
+    if let Some(m) = status::evidence_check(cfg, &r).message() {
+        return Err(m);
+    }
+    if !checkpoint_dir(cfg).join("solution").exists() {
+        return Err("no checkpoint".into());
+    }
+    let ck = crate::held::checkpoint_fingerprint(cfg);
+    if crate::held::crate_fingerprint(cfg) != ck {
+        return Err("the solution or proofs differ from the checkpoint".into());
+    }
+    Ok(VerifiedStamp {
+        checkpoint: ck,
+        evidence: r.evidence,
+        report_time: r.time,
+        spec: spec_fingerprint(cfg),
+        toolchain: crate::held::toolchain_fingerprint(&crate::held::toolchain_parts(cfg)),
+        cargo_djinn: exe_id(),
+        measurement: None,
+    })
+}
+
+fn load_stamp(cfg: &Config) -> Option<VerifiedStamp> {
+    serde_json::from_str(&fs::read_to_string(verified_path(cfg)).ok()?).ok()
+}
+
+fn save_stamp(cfg: &Config, s: &VerifiedStamp) {
+    let p = verified_path(cfg);
+    let _ = fs::create_dir_all(p.parent().unwrap());
+    let tmp = p.with_extension("json.tmp");
+    if fs::write(&tmp, serde_json::to_string_pretty(s).unwrap_or_default()).is_ok() {
+        let _ = fs::rename(&tmp, &p);
+    }
+}
+
+/// After a verify PASSed and the checkpoint holds the crate: record it (the measurement stays when the checkpoint
+/// did). When the crate does not qualify, the record goes, so the next round verifies.
+pub(crate) fn record_verified(cfg: &Config) {
+    match stamp_now(cfg) {
+        Ok(mut s) => {
+            if let Some(old) = load_stamp(cfg).filter(|o| o.checkpoint == s.checkpoint) {
+                s.measurement = old.measurement;
+            }
+            save_stamp(cfg, &s);
+        }
+        Err(_) => forget_verified(cfg),
+    }
+}
+
+pub(crate) fn forget_verified(cfg: &Config) {
+    let _ = fs::remove_file(verified_path(cfg));
+}
+
+/// Keep `m` as the latest measurement of the checkpoint, when the record is the checkpoint's.
+pub(crate) fn record_measurement(cfg: &Config, m: &Measurement) {
+    if let Some(mut s) = load_stamp(cfg).filter(|s| s.checkpoint == crate::held::checkpoint_fingerprint(cfg)) {
+        s.measurement = Some(m.clone());
+        save_stamp(cfg, &s);
+    }
+}
+
+/// The record, when it still describes the crate on disk in every part; otherwise what differs.
+pub fn verified_unchanged(cfg: &Config) -> Result<VerifiedStamp, String> {
+    let old = load_stamp(cfg).ok_or("no record of a verified checkpoint")?;
+    let now = stamp_now(cfg)?;
+    let differs = [
+        (old.checkpoint != now.checkpoint, "the checkpoint changed"),
+        (old.evidence != now.evidence || old.report_time != now.report_time, "the verify report changed"),
+        (old.spec != now.spec, "the specification or crate sources changed"),
+        (old.toolchain != now.toolchain, "the toolchain, build flags or workload changed"),
+        (old.cargo_djinn != now.cargo_djinn, "cargo-djinn changed"),
+    ];
+    match differs.iter().find(|(d, _)| *d) {
+        Some((_, why)) => Err(why.to_string()),
+        None => Ok(old),
+    }
+}
+
 /// Restore the last known-good state and re-run the verifier so the report
 /// and the generated code match it again.
 /// The idea a round was given goes back to the bank: the round never reached a verdict.
@@ -591,8 +768,10 @@ pub(crate) fn revert(cfg: &Config, why: &str) -> Result<(), String> {
     }
     let r = verify::verify(cfg, None, &mut Log::new(false));
     if !r.pass {
+        forget_verified(cfg);
         return Err(format!("the restored checkpoint no longer verifies (stage {}) — this should not happen", r.stage));
     }
+    record_verified(cfg);
     Ok(())
 }
 
@@ -1074,23 +1253,32 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     }
     let mut say = |s: &str| eprintln!("{s}");
 
-    // 1. the gate
-    eprintln!("== optimize: confirming the implementation and proofs");
-    let r = verify::verify(cfg, None, &mut Log::new(false));
+    // 1. the gate: a crate that is the checkpoint a verify already PASSed (same files, specification, toolchain and
+    // cargo-djinn) is not verified again
+    let confirmed = if prev.is_some() { verified_unchanged(cfg) } else { Err("a new history".to_string()) };
+    match &confirmed {
+        Ok(_) => eprintln!("== optimize: the crate is the checkpoint a verify PASSed (same solution, proofs, specification and toolchain): not verifying again"),
+        Err(why) => eprintln!("== optimize: confirming the implementation and proofs ({why})"),
+    }
     // Ctrl-C before the agent ran (it reaches the verifier and the bench runner too): interrupted, nothing to revert
     let cut_short = |stop: &AtomicBool| -> Option<u8> {
         stop.load(Ordering::SeqCst).then(|| held::finish(held::Report::new("round", held::EXIT_INTERRUPTED, "interrupted before the agent ran", None), opts.json))
     };
-    if !r.pass {
-        if let Some(code) = cut_short(&stop) {
-            return Ok(code);
+    if confirmed.is_err() {
+        forget_verified(cfg);
+        let r = verify::verify(cfg, None, &mut Log::new(false));
+        if !r.pass {
+            if let Some(code) = cut_short(&stop) {
+                return Ok(code);
+            }
+            return Err(format!("nothing to optimize: verify FAILs at {} — run `cargo djinn implement` first", r.stage));
         }
-        return Err(format!("nothing to optimize: verify FAILs at {} — run `cargo djinn implement` first", r.stage));
+        if prev.is_some() && checkpoint_dir(cfg).join("solution").exists() && !same_as_checkpoint(cfg) {
+            eprintln!("note: the solution or proofs differ from the last checkpoint (a cycle cut short, or a manual edit); continuing from the crate as it is — it verifies");
+        }
+        checkpoint(cfg)?;
+        record_verified(cfg);
     }
-    if prev.is_some() && checkpoint_dir(cfg).join("solution").exists() && !same_as_checkpoint(cfg) {
-        eprintln!("note: the solution or proofs differ from the last checkpoint (a cycle cut short, or a manual edit); continuing from the crate as it is — it verifies");
-    }
-    checkpoint(cfg)?;
     if let Some(r) = &resuming {
         if held::checkpoint_fingerprint(cfg) != r.checkpoint {
             let mut rep = held::Report::new("round", held::EXIT_STALE, format!("refused: round {} was cut short on another checkpoint; its jail no longer builds on this one. Run a new round instead", r.cycle), None);
@@ -1102,9 +1290,20 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     }
     // 2. baseline (resuming: the current state, re-measured; the history
     // keeps the original baseline)
-    let measured = match bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say) {
-        Err(e) => return cut_short(&stop).ok_or(e),
-        Ok(m) => m,
+    // (`--paired` on a verified checkpoint: its latest measurement; the verdict compares the paired sides)
+    let reused = confirmed.ok().filter(|_| opts.paired).and_then(|s| s.measurement);
+    let measured = match reused {
+        Some(m) => {
+            eprintln!("== optimize: the checkpoint's latest measurement stands in for the baseline (--paired measures both sides)");
+            m
+        }
+        None => match bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say) {
+            Err(e) => return cut_short(&stop).ok_or(e),
+            Ok(m) => {
+                record_measurement(cfg, &m);
+                m
+            }
+        },
     };
     let mut log = match prev {
         Some(mut p) => {
@@ -1492,6 +1691,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                     log.current_points = point_list(&current);
                     log.accepted += 1;
                     restore = checkpoint(cfg);
+                    record_verified(cfg);
                     code = held::EXIT_ACCEPTED;
                     rec.fingerprints = Some(crate::held::Fingerprints::take(cfg, candidate_fp));
                     true
@@ -1515,6 +1715,12 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             log.attempts.push(attempt);
             log.save(cfg);
             return Err(e);
+        }
+        // the checkpoint's latest measurement, for the next round's prompt (`VerifiedStamp`)
+        match (&rec.candidate, accepted) {
+            (Some(m), _) if m.paired => record_measurement(cfg, &m.side(!accepted)),
+            (_, true) => record_measurement(cfg, &current),
+            _ => {}
         }
         // the post-mortem, the toolbox and the hand-over
         if let Some(pa) = opts.side.postmortem_for(agent_opts.agent) {
@@ -1670,6 +1876,85 @@ mod resume_tests {
         let u = status::summarize_log(&log, None);
         assert_eq!(u.api_error.as_deref(), Some("You've hit your limit · resets 3pm"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A crate whose report is a PASS of its files, checkpointed and recorded.
+    fn verified_mini(name: &str) -> (PathBuf, Config) {
+        let d = std::env::temp_dir().join(format!("djinn-opt-stamp-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("src")).unwrap();
+        fs::write(d.join("Cargo.toml"), "[package]\nname = \"mini\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[package.metadata.djinn]\nnamespace = \"Mini\"\nbench = \"bench::workload\"\n\n[workspace]\n").unwrap();
+        fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() {} }\n").unwrap();
+        let cfg = crate::config::load_config(&d.join("Cargo.toml")).unwrap();
+        fs::create_dir_all(cfg.solution_dir()).unwrap();
+        fs::write(cfg.solution_dir().join("mod.rs"), "// v1\n").unwrap();
+        fs::create_dir_all(cfg.proof_main().parent().unwrap()).unwrap();
+        fs::write(cfg.proof_main(), "-- proofs\n").unwrap();
+        let pass = |cfg: &Config| {
+            verify::Report { time: now(), duration_secs: 1, pass: true, stage: "done".into(), obligations: Default::default(), declarations: Vec::new(), errors: Vec::new(), log_tail: Vec::new(), evidence: verify::evidence(cfg), backend: cfg.backend }.save(cfg)
+        };
+        pass(&cfg);
+        checkpoint(&cfg).unwrap();
+        record_verified(&cfg);
+        (d, cfg)
+    }
+
+    #[test]
+    fn a_verified_checkpoint_skips_the_confirm_until_anything_changes() {
+        let (d, cfg) = verified_mini("skip");
+        assert!(verified_unchanged(&cfg).is_ok(), "{:?}", verified_unchanged(&cfg));
+        // the measurement is kept for this checkpoint only
+        let m = Measurement { median_ns: 42.0, ..Default::default() };
+        record_measurement(&cfg, &m);
+        assert_eq!(verified_unchanged(&cfg).unwrap().measurement.map(|m| m.median_ns), Some(42.0));
+        // a changed solution (the report no longer covers it)
+        fs::write(cfg.solution_dir().join("mod.rs"), "// v2\n").unwrap();
+        assert!(verified_unchanged(&cfg).unwrap_err().contains("stale"));
+        fs::write(cfg.solution_dir().join("mod.rs"), "// v1\n").unwrap();
+        assert!(verified_unchanged(&cfg).is_ok());
+        // a changed specification or crate source
+        fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() { } }\n").unwrap();
+        assert_eq!(verified_unchanged(&cfg).unwrap_err(), "the specification or crate sources changed");
+        fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() {} }\n").unwrap();
+        assert!(verified_unchanged(&cfg).is_ok());
+        // a FAILed report
+        let mut r = verify::Report::load(&cfg).unwrap();
+        r.pass = false;
+        r.stage = "lake build".into();
+        r.save(&cfg);
+        assert!(verified_unchanged(&cfg).unwrap_err().contains("FAILed"));
+        // a later PASS of the same files is another report: verify again
+        r.pass = true;
+        r.stage = "done".into();
+        r.time += 1;
+        r.save(&cfg);
+        assert_eq!(verified_unchanged(&cfg).unwrap_err(), "the verify report changed");
+        // a crate that differs from the checkpoint (verified, but not checkpointed) records nothing
+        record_verified(&cfg);
+        assert!(verified_unchanged(&cfg).is_ok());
+        fs::write(checkpoint_dir(&cfg).join("solution").join("mod.rs"), "// other\n").unwrap();
+        assert!(verified_unchanged(&cfg).is_err());
+        record_verified(&cfg);
+        assert!(!verified_path(&cfg).exists());
+        // an unreadable record
+        checkpoint(&cfg).unwrap();
+        record_verified(&cfg);
+        fs::write(verified_path(&cfg), "{").unwrap();
+        assert!(verified_unchanged(&cfg).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_new_checkpoint_drops_the_measurement() {
+        let (d, cfg) = verified_mini("meas");
+        record_measurement(&cfg, &Measurement { median_ns: 7.0, ..Default::default() });
+        fs::write(cfg.solution_dir().join("mod.rs"), "// v2\n").unwrap();
+        verify::Report { time: now(), duration_secs: 1, pass: true, stage: "done".into(), obligations: Default::default(), declarations: Vec::new(), errors: Vec::new(), log_tail: Vec::new(), evidence: verify::evidence(&cfg), backend: cfg.backend }.save(&cfg);
+        checkpoint(&cfg).unwrap();
+        record_verified(&cfg);
+        let s = verified_unchanged(&cfg).unwrap();
+        assert!(s.measurement.is_none());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

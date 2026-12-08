@@ -204,9 +204,10 @@ fn round_defer_accept_reject() {
     let v = json(&out);
     assert_eq!(v["outcome"], "accepted");
     assert_eq!(v["round"]["fingerprints"]["checkpoint"], v["round"]["fingerprints"]["candidate"]);
-    // another held round, rejected
+    // another held round, rejected; the crate is the checkpoint `accept` verified, so it is not confirmed again
     let (c, _, err) = round(true);
     assert_eq!(c, 11, "{err}");
+    assert!(err.contains("not verifying again"), "{err}");
     let (c, out, _) = run(&dir, &["optimize", "reject", "--json"]);
     assert_eq!((c, json(&out)["outcome"].as_str()), (0, Some("discarded")));
     let (c, _, _) = run(&dir, &["optimize", "pending"]);
@@ -270,6 +271,13 @@ sol=$(ls -d djinn/solution djinn/verus/solution 2>/dev/null | head -1)\necho \"/
     assert_eq!(r["candidate"]["points"][0]["ratios"].as_array().unwrap().len(), 2);
     assert_eq!(r["stats"]["points"][0]["rounds"], 2);
     assert!(r["baseline"]["paired"].is_null() || r["baseline"]["paired"] == false);
+    let (c, _, _) = run(&dir, &["optimize", "reject"]);
+    assert_eq!(c, 0);
+    // the next paired round starts on the verified checkpoint: no confirming verify, and the yardstick side of the
+    // last paired measurement stands in for the unpaired baseline
+    let (c, _, err) = run_env(&dir, &a, &[]);
+    assert_eq!(c, 11, "{err}");
+    assert!(err.contains("not verifying again") && err.contains("stands in for the baseline"), "{err}");
     let (c, _, _) = run(&dir, &["optimize", "reject"]);
     assert_eq!(c, 0);
 

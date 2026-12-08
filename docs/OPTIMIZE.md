@@ -20,6 +20,23 @@ cargo djinn optimize --cycles 5 --limit 20 --agent claude
 crate as it is (it must verify) is re-measured at every start. Ctrl-C stops
 the agent and restores the checkpoint (`.djinnscratch/optimize/checkpoint/`).
 
+Each start first confirms the crate with a full `verify`, unless the crate is
+exactly the checkpoint that a verify already PASSed.
+`.djinnscratch/optimize/verified.json` records such a PASS when the
+checkpoint is written or restored. A later start skips the confirming verify
+only when all of these are unchanged: the checkpoint's files, the report (its
+evidence fingerprint and time), the specification and the sources the
+verifier reads (`Cargo.toml`, `src/`, the solution, the specification files,
+the Djinn dependencies' specifications), the toolchain, build flags and
+workload, and the `cargo-djinn` binary. Any difference, or a missing or
+unreadable record, verifies as before, and the start says why. The first
+start of a history always verifies. Under `--paired`, a start that skips the
+verify also skips the unpaired baseline: the checkpoint's latest measurement
+stands in for it. That is the yardstick side of the last paired round, or the
+candidate's side of the round that became the checkpoint. The verdict
+compares the two sides of the round's paired measurement, so the baseline
+only serves the prompt's timing.
+
 | Option | |
 |---|---|
 | `--min-time S`, `--batches K`, `--jobs J` | how long each point is timed (default 5 s in 5 batches), and how many points at a time |
