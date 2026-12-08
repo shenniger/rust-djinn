@@ -1564,9 +1564,9 @@ fn convert_expr(e: &syn::Expr) -> Result<Expr> {
         }
         S::Assign(_) => err("`=` is assignment in Rust and has no meaning in a specification; equality between values is `==`"),
         S::Let(_) | S::Return(_) | S::Break(_) | S::Continue(_) | S::Loop(_) | S::While(_) | S::ForLoop(_) | S::Match(_) => {
-            err("this is a statement of Rust's execution model; a constraint is a proposition about values. Use the specification forms: `for x in s { … }` (every element), `some x: T { … }` (there is), `cases { … }` (one of), `if c { … } else { … }`, `c => …`")
+            err("this is a statement of Rust's execution model; a constraint is a proposition about values. Use the specification forms: `for x in s { … }` (every element), `exists x in s { … }` (some element), `some x: T { … }` (there is), `cases { … }` (one of), `if c { … } else { … }`, `c => …`")
         }
-        S::Range(_) => err("a range is only meaningful as `for i in a..b { … }` or in a slice `s[a..b]`"),
+        S::Range(_) => err("a range is only meaningful as `for i in a..b { … }` / `exists i in a..b { … }` (or `..=`) or in a slice `s[a..b]`"),
         S::Try(_) | S::Await(_) | S::Async(_) | S::Unsafe(_) => err("`?`, `await`, `async` and `unsafe` have no meaning in a specification"),
         _ => err("unsupported expression form in a constraint; constraints are built from comparisons, arithmetic over mathematical integers, `&&`/`||`/`!`/`=>`, calls to the specification's funcs and rels, `x in s`, `s[i]`, `s[a..b]`, and the std methods of the vocabulary (`s.len()`, `s.contains(&x)`, `s.iter().filter(..).count()`, …)"),
     }
@@ -1608,7 +1608,7 @@ fn method_hint(name: &str) -> String {
             format!("`.{name}()` speaks about machine overflow, but specification integers are unbounded: write the plain arithmetic (`x + 1`); `/` and `%` are already Euclidean")
         }
         "map" | "fold" | "collect" | "zip" | "enumerate" | "rev" | "skip" | "take" | "chain" | "flat_map" | "position" | "find" | "max" | "min" | "max_by_key" | "min_by_key" | "cloned" | "copied" => {
-            format!("`.iter().{name}(..)` is not in the vocabulary (iterator pipelines are not relations): say it with `for x in s {{ … }}`, `some i: int {{ … }}`, `s.iter().filter(|y| p).count()` or `s.iter().all/any(|y| p)`. The vocabulary: {VOCABULARY}")
+            format!("`.iter().{name}(..)` is not in the vocabulary (iterator pipelines are not relations): say it with `for x in s {{ … }}`, `exists x in s {{ … }}`, `some i: int {{ … }}`, `s.iter().filter(|y| p).count()`, or `for x in s: p` / `exists x in s: p` inside an expression. The vocabulary: {VOCABULARY}")
         }
         "chars" | "bytes" | "to_string" | "to_owned" | "as_str" | "trim" | "split" | "starts_with" | "ends_with" | "to_uppercase" | "to_lowercase" | "parse" => {
             format!("`.{name}()`: strings are byte sequences here (Aeneas models `str` as bytes), with `s.len()`, `s[i]`, `s.as_bytes()` and `'c' as u32`; there is no model of `.{name}()`")
