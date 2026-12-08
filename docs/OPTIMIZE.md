@@ -30,9 +30,11 @@ verifier reads (`Cargo.toml`, `src/`, the solution, the specification files,
 the Djinn dependencies' specifications), the toolchain, build flags and
 workload, and the `cargo-djinn` binary. Any difference, or a missing or
 unreadable record, verifies as before, and the start says why. The first
-start of a history always verifies. Under `--paired`, a start that skips the
-verify also skips the unpaired baseline: the checkpoint's latest measurement
-stands in for it. That is the yardstick side of the last paired round, or the
+start of a history always verifies. Under `--paired` the baseline is itself
+paired: the checkpoint against itself, through the same bench backend as the
+rounds (a wrapper may serve paired jobs only), keeping the yardstick's side. A
+start that skips the verify also skips that baseline: the checkpoint's latest
+measurement stands in for it. That is the yardstick side of the last paired round, or the
 candidate's side of the round that became the checkpoint. The verdict
 compares the two sides of the round's paired measurement, so the baseline
 only serves the prompt's timing.

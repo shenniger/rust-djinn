@@ -1297,7 +1297,14 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             eprintln!("== optimize: the checkpoint's latest measurement stands in for the baseline (--paired measures both sides)");
             m
         }
-        None => match bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say) {
+        // `--paired`: the checkpoint against itself, through the same backend as the rounds (a paired-only bench
+        // wrapper serves no unpaired run), and its yardstick side kept
+        None => match if opts.paired {
+            let paired = bench::PairedOpts { min_time: opts.min_time, batches: opts.batches, rounds: opts.rounds, jobs: opts.jobs, unpinned: None };
+            bench::measure_paired(cfg, &checkpoint_dir(cfg).join("solution"), &paired, &mut say).map(|m| m.side(true))
+        } else {
+            bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say)
+        } {
             Err(e) => return cut_short(&stop).ok_or(e),
             Ok(m) => {
                 record_measurement(cfg, &m);
