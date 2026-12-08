@@ -157,15 +157,29 @@ pub fn closure(name: &str, uses_maps: &[&HashMap<String, Vec<String>>]) -> Vec<S
     out
 }
 
+/// A canonical line with every deprecated spelling replaced by the current
+/// one: `some x : T {` is `exists x : T {`. Two declarations that differ
+/// only so are the same declaration, verified or not: respelling what a
+/// report records does not ask for a verify.
+pub fn respelled(canonical: &str) -> String {
+    let toks: Vec<&str> = canonical.split(' ').collect();
+    let mut out: Vec<&str> = Vec::with_capacity(toks.len());
+    for (i, t) in toks.iter().enumerate() {
+        let binder = toks.get(i + 1).is_some_and(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_')) && toks.get(i + 2) == Some(&":");
+        out.push(if *t == "some" && binder { "exists" } else { t });
+    }
+    out.join(" ")
+}
+
 /// Is `name` stale with respect to a report? `Some(decl)` names the first
 /// declaration in its closure whose tokens differ from the report (or that
-/// the report does not know).
+/// the report does not know). Deprecated spellings count as the current one.
 pub fn stale(name: &str, report: &HashMap<String, Entry>, current: &HashMap<String, Entry>) -> Option<String> {
     let ru: HashMap<String, Vec<String>> = report.iter().map(|(k, e)| (k.clone(), e.uses.clone())).collect();
     let cu: HashMap<String, Vec<String>> = current.iter().map(|(k, e)| (k.clone(), e.uses.clone())).collect();
     for d in closure(name, &[&ru, &cu]) {
         match (report.get(&d), current.get(&d)) {
-            (Some(r), Some(c)) if r.tokens == c.tokens && r.kind == c.kind => {}
+            (Some(r), Some(c)) if respelled(&r.tokens) == respelled(&c.tokens) && r.kind == c.kind => {}
             _ => return Some(d),
         }
     }
@@ -376,6 +390,24 @@ pub fn index_texts_with_features(srcs: &[String], features: &crate::Features) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_respelled_declaration_is_not_stale() {
+        use super::{respelled, stale, Entry};
+        use std::collections::HashMap;
+        let old = "pub fn f ( a : u32 ) - > r : u32 { some q : u32 , k : Map < u8 , u8 > { q = = a ; r = = q ; } }";
+        let new = old.replace("some q", "exists q");
+        assert_eq!(respelled(old), new);
+        assert_eq!(respelled(&new), new);
+        // `some` as a name, not a binder, is left alone
+        assert_eq!(respelled("r = = some ( a ) ;"), "r = = some ( a ) ;");
+        let entry = |t: &str| Entry { name: "f".into(), kind: "func".into(), tokens: t.into(), uses: vec![] };
+        let report: HashMap<String, Entry> = [("f".to_string(), entry(old))].into_iter().collect();
+        let current: HashMap<String, Entry> = [("f".to_string(), entry(&new))].into_iter().collect();
+        assert_eq!(stale("f", &report, &current), None);
+        let changed: HashMap<String, Entry> = [("f".to_string(), entry(&new.replace("r = = q", "r = = a")))].into_iter().collect();
+        assert_eq!(stale("f", &report, &changed), Some("f".into()));
+    }
+
     use super::*;
     #[test]
     fn modules() {

@@ -11,7 +11,7 @@ djinn! {
             any msg: String where msg.len() >= 10;
             out == Err(msg);
         } else {
-            some q: u32 { q == a / b; out == Ok(q); }
+            exists q: u32 { q == a / b; out == Ok(q); }
         }
     }
 
@@ -20,7 +20,7 @@ djinn! {
     #[ensures(b != 0 => out == a / b)]
     pub fn safe_div(a: u32, b: u32) -> out: u32 {
         if b == 0 {
-            some m: String { checked_div(a, b) == Err(m); }
+            exists m: String { checked_div(a, b) == Err(m); }
             out == 0;
         } else {
             checked_div(a, b) == Ok(out);
@@ -52,7 +52,7 @@ djinn! {
     #[requires(lo <= hi)]
     #[ensures(out >= lo)]
     pub fn pick_twice(lo: i32, hi: i32) -> out: i32 {
-        some p: i32, q: i32 {
+        exists p: i32, q: i32 {
             pick(lo, hi) == p;
             pick(lo, hi) == q;
             out == p + q - p;
