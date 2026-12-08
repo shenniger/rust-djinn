@@ -2723,6 +2723,7 @@ mod bit_tests {
                 #[ensures(r == (exists i in 0..a.len(), a[i] > 0))]
                 pub fn check(a: &[i64], b: &[i64], h: &[bool]) -> r: bool {
                     r == exists x in a, x > 0;
+                    forall i in 0..a.len(), h[i] => a[i] == b[i];
                 }
             }",
         );

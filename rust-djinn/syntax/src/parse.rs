@@ -718,6 +718,9 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
     }
     // EXPR ;   |   EXPR => STMT
     let start = *pos;
+    let in_quant = (is_ident(&tts[start], "forall") || is_ident(&tts[start], "exists"))
+        && matches!(tts.get(start + 1), Some(TokenTree::Ident(_)))
+        && matches!(tts.get(start + 2), Some(t) if is_ident(t, "in"));
     let mut i = start;
     while i < tts.len() {
         if is_punct(&tts[i], ';') {
@@ -725,7 +728,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
             *pos = i + 1;
             return mk(StmtKind::Constraint(e));
         }
-        if is_fat_arrow(tts, i) {
+        if !in_quant && is_fat_arrow(tts, i) {
             let c = parse_expr_tts(&tts[start..i], fspan)?;
             *pos = i + 2;
             if *pos >= tts.len() {
