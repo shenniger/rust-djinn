@@ -5,7 +5,7 @@
 
 use crate::ast::*;
 use crate::cfg::{self, Features};
-use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
@@ -614,7 +614,8 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
     let fspan = first.span();
     let mk = |k: StmtKind| Ok(Stmt::new(fspan, k));
     // for x in SEQ { … } | for x in SEQ: pred; | exists x in SEQ { … } | exists x in SEQ: pred;
-    if is_ident(first, "for") || is_ident(first, "exists") {
+    // (`exists` quantifies only as `exists <ident> in`: elsewhere it may name a relation)
+    if is_ident(first, "for") || (is_ident(first, "exists") && quant_at(tts, *pos)) {
         let is_all = is_ident(first, "for");
         let (var, lo_hi_or_seq, body, end) = parse_quant_stmt(tts, *pos + 1, fspan, features, is_all)?;
         *pos = end;
@@ -721,6 +722,9 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
     }
     // EXPR ;   |   EXPR => STMT
     let start = *pos;
+    // a `=>` after the `:` of a quantifier (`r == exists x in a: p => q;`) is
+    // in the quantifier's body, as it is in an attribute
+    let body_from = quant_body_start(&tts[start..]).map_or(usize::MAX, |b| start + b);
     let mut i = start;
     while i < tts.len() {
         if is_punct(&tts[i], ';') {
@@ -728,7 +732,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
             *pos = i + 1;
             return mk(StmtKind::Constraint(e));
         }
-        if is_fat_arrow(tts, i) {
+        if i < body_from && is_fat_arrow(tts, i) {
             let c = parse_expr_tts(&tts[start..i], fspan)?;
             *pos = i + 2;
             if *pos >= tts.len() {
@@ -755,6 +759,39 @@ fn is_single_colon(tts: &[TokenTree], i: usize) -> bool {
         && !(i > 0 && matches!(&tts[i - 1], TokenTree::Punct(p) if p.as_char() == ':'))
 }
 
+/// `for <ident> in` or `exists <ident> in` at position i?
+fn quant_at(tts: &[TokenTree], i: usize) -> bool {
+    (is_ident(&tts[i], "for") || is_ident(&tts[i], "exists"))
+        && matches!(tts.get(i + 1), Some(TokenTree::Ident(_)))
+        && matches!(tts.get(i + 2), Some(t) if is_ident(t, "in"))
+}
+
+/// The position after the `:` of the first quantifier in the colon form
+/// (`for x in s: …`, `exists i in lo..hi: …`) at the top level of `tts`.
+fn quant_body_start(tts: &[TokenTree]) -> Option<usize> {
+    let q = (0..tts.len()).find(|&i| quant_at(tts, i))?;
+    (q + 3..tts.len()).find(|&j| is_single_colon(tts, j)).map(|c| c + 1)
+}
+
+/// `LO..HI` or `LO..=HI` at the top level of `head`: the tokens of the lower
+/// bound and of the exclusive upper bound (`(HI) + 1` for `..=`).
+fn split_range(head: &[TokenTree]) -> Option<(Vec<TokenTree>, Vec<TokenTree>)> {
+    let dd = (0..head.len()).find(|&i| is_dotdot(head, i))?;
+    let lo = head[..dd].to_vec();
+    let inclusive = matches!(&head[dd + 1], TokenTree::Punct(p) if p.spacing() == Spacing::Joint) && head.get(dd + 2).is_some_and(|t| is_punct(t, '='));
+    if !inclusive {
+        return Some((lo, head[dd + 2..].to_vec()));
+    }
+    let span = head[dd].span();
+    let mut g = Group::new(Delimiter::Parenthesis, head[dd + 3..].iter().cloned().collect());
+    g.set_span(span);
+    let mut plus = Punct::new('+', Spacing::Alone);
+    plus.set_span(span);
+    let mut one = Literal::u8_unsuffixed(1);
+    one.set_span(span);
+    Some((lo, vec![TokenTree::Group(g), TokenTree::Punct(plus), TokenTree::Literal(one)]))
+}
+
 /// After `for` or `exists`: either `x in HEAD { BODY }` (block form) or
 /// `x in HEAD: PRED;` (single-constraint colon form).
 #[allow(clippy::type_complexity)]
@@ -775,17 +812,16 @@ fn parse_quant_stmt(
     }
     let start = at + 2;
     let mut delim = start;
-    while delim < tts.len() && is_brace(&tts[delim]).is_none() && !is_single_colon(tts, delim) {
+    while delim < tts.len() && is_brace(&tts[delim]).is_none() && !is_single_colon(tts, delim) && !is_punct(&tts[delim], ';') {
         delim += 1;
     }
-    if delim >= tts.len() {
-        return Err(Error::new(fspan, format!("expected `{{ … }}` or `: <pred>;` in `{kw}`")));
+    if delim >= tts.len() || is_punct(&tts[delim], ';') {
+        let at = tts.get(delim).map_or(fspan, |t| t.span());
+        return Err(Error::new(at, format!("expected `{{ … }}` or `: <pred>;` after the domain of `{kw}`")));
     }
     let head = &tts[start..delim];
-    let domain = if let Some(dd) = (0..head.len()).find(|&i| is_dotdot(head, i)) {
-        let lo = parse_expr_tts(&head[..dd], fspan)?;
-        let hi = parse_expr_tts(&head[dd + 2..], fspan)?;
-        Ok((lo, hi))
+    let domain = if let Some((lo, hi)) = split_range(head) {
+        Ok((parse_expr_tts(&lo, fspan)?, parse_expr_tts(&hi, fspan)?))
     } else {
         Err(parse_expr_tts(head, fspan)?)
     };
@@ -965,6 +1001,8 @@ pub fn parse_expr_tokens(tokens: TokenStream) -> Result<Expr> {
 /// Runs before `rewrite_in` so the quantifier's `in` is never mistaken for
 /// membership `x in s`, and wraps the body in parens so `=>` inside the body
 /// binds inside the quantifier rather than splitting the outer expression.
+/// The body runs to the end of the expression, except in the condition of a
+/// value `if` (or the scrutinee of a `match`), where it ends at the block.
 fn rewrite_quantifiers(tokens: TokenStream) -> TokenStream {
     let tts: Vec<TokenTree> = tokens
         .into_iter()
@@ -991,10 +1029,13 @@ fn rewrite_quantifiers(tokens: TokenStream) -> TokenStream {
         if colon == i + 3 || colon + 1 >= tts.len() {
             continue;
         }
+        let in_cond = tts[..i].iter().rposition(|t| is_ident(t, "if") || is_ident(t, "match")).is_some_and(|k| tts[k..i].iter().all(|t| is_brace(t).is_none()));
+        let end = if in_cond { (colon + 1..tts.len()).find(|&j| is_brace(&tts[j]).is_some()).unwrap_or(tts.len()) } else { tts.len() };
         let qspan = tts[i].span();
         let domain = &tts[i + 3..colon];
-        let body: TokenStream = tts[colon + 1..].iter().cloned().collect();
+        let body: TokenStream = tts[colon + 1..end].iter().cloned().collect();
         let body = rewrite_quantifiers(body);
+        let rest = rewrite_quantifiers(tts[end..].iter().cloned().collect());
         let mut out: Vec<TokenTree> = tts[..i].to_vec();
         let parens = |s: TokenStream| -> TokenTree {
             let mut g = Group::new(Delimiter::Parenthesis, s);
@@ -1002,9 +1043,9 @@ fn rewrite_quantifiers(tokens: TokenStream) -> TokenStream {
             TokenTree::Group(g)
         };
         let mut arg_list: Vec<TokenTree> = Vec::new();
-        let fn_name = if let Some(dd) = (0..domain.len()).find(|&k| is_dotdot(domain, k)) {
-            let lo: TokenStream = domain[..dd].iter().cloned().collect();
-            let hi: TokenStream = domain[dd + 2..].iter().cloned().collect();
+        let fn_name = if let Some((lo, hi)) = split_range(domain) {
+            let lo: TokenStream = lo.into_iter().collect();
+            let hi: TokenStream = hi.into_iter().collect();
             arg_list.push(parens(rewrite_quantifiers(lo)));
             arg_list.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
             arg_list.push(parens(rewrite_quantifiers(hi)));
@@ -1022,6 +1063,7 @@ fn rewrite_quantifiers(tokens: TokenStream) -> TokenStream {
         arg_list.push(parens(body));
         out.push(TokenTree::Ident(syn::Ident::new(fn_name, qspan)));
         out.push(parens(arg_list.into_iter().collect()));
+        out.extend(rest);
         return out.into_iter().collect();
     }
     tts.into_iter().collect()

@@ -329,7 +329,9 @@ The bodies constrain the output. The forms you will use first:
 | `r == e;`  `lo <= r <= hi;` | equality, chained comparisons |
 | `cond => stmt;` | the statement holds when the condition does |
 | `if c { … } else { … }` | both branches are statements |
-| `for x in list { … }`  `for i in 0..n { … }` | the body holds for every element or index |
+| `for x in list { … }`  `for i in 0..n { … }` | the body holds for every element or index (`lo..=hi` includes `hi`) |
+| `for x in list: pred;`  `exists x in list { … }`  `exists i in 0..n: pred;` | the colon form is the block form with one constraint; `exists`: the body holds for some element or index |
+| `#[requires(for x in list: pred)]`  `r == exists i in 0..n: pred;` | a quantifier as an expression (in an attribute or inside a constraint): its body runs to the end of the expression, parenthesize to end it earlier |
 | `x in list`  `x not in list` | membership |
 | `some k: int { … }` | there is a `k` for which the statements hold (an unnamed intermediate) |
 | `match e { Pat(a) => { … } _ => { false; } }` | case analysis on an enum or `Option` |

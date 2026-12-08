@@ -2753,6 +2753,32 @@ mod bit_tests {
     }
 
     #[test]
+    fn quantifier_sugar_edge_cases() {
+        // a `=>` after the `:` of a quantifier is in its body, in the body of a fn as in an attribute
+        let l = lowered("djinn! { #[ensures(r == exists x in a: x > 0 => n > 0)] pub fn f(a: &[i64], n: i64) -> r: bool { r == exists x in a: x > 0 => n > 0; } }");
+        assert_eq!(l[0].ensures[0], l[0].spec[0]);
+        assert!(l[0].spec[0].contains("∃ x, x ∈ a ∧ (x.val > 0 → n.val > 0)"), "{}", l[0].spec[0]);
+        // before the quantifier, `=>` still splits the statement
+        let l = lowered("djinn! { pub fn f(a: &[i64], n: i64) -> r: bool { n > 0 => r == exists x in a: x > 0; } }");
+        assert!(l[0].spec[0].starts_with("(n.val > 0 → "), "{}", l[0].spec[0]);
+        // `exists` quantifies only as `exists <ident> in`: a relation may have the name
+        let l = lowered("djinn! { pub rel exists(a: &[i64]) -> r: bool { r == true; } #[requires(exists(a))] pub fn f(a: &[i64]) -> r: bool { exists(a) == r; } }");
+        assert!(l[1].pre[0].contains("exists_spec a true") && l[1].spec[0].contains("exists_spec a r"), "{:?}", l[1].spec);
+        // `lo..=hi` is `lo..hi + 1`
+        let l = lowered("djinn! { #[requires(for i in 0..=n: i >= 0)] pub fn f(n: usize) -> r: bool { exists i in 0..=n: i == n; for i in 0..=n { i <= n; } r == true; } }");
+        assert!(l[0].pre[0].contains("i < ((n.val : ℤ) + 1)"), "{}", l[0].pre[0]);
+        assert!(l[0].spec[0].contains("∃ i : ℤ, 0 ≤ i ∧ i < ((n.val : ℤ) + 1) ∧"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].contains("∀ i : ℤ, 0 ≤ i → i < ((n.val : ℤ) + 1) →"), "{}", l[0].spec[1]);
+        // in the condition of an `if`, the body ends at the block
+        let l = lowered("djinn! { pub fn f(a: &[i64]) -> r: i64 { r == if exists x in a: x > 0 { 1 } else { 0 }; if for x in a: x > 0 { r == 1; } } }");
+        assert!(l[0].spec[0].contains("if (∃ x, x ∈ a ∧ x.val > 0) then 1 else 0"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].starts_with("((∀ x, x ∈ a → x.val > 0) → "), "{}", l[0].spec[1]);
+        // a missing separator is reported at the `;`, not past it
+        let e = crate::parse_program("djinn! { pub fn f(a: &[i64]) -> r: bool { for x in a x > 0; some k: i64 { k == 1; } r == true; } }").unwrap_err();
+        assert!(e.msg.contains("expected `{ … }` or `: <pred>;` after the domain of `for`"), "{}", e.msg);
+    }
+
+    #[test]
     fn filtered_mapped_and_range_sums() {
         let src = "djinn! {\n\
             pub rel f(s: &[i64], mask: &[bool]) -> r: int {\n\

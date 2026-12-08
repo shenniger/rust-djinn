@@ -727,6 +727,55 @@ impl<'a> Lo<'a> {
         v
     }
 
+    /// `∀`/`∃ var ∈ lo..hi, body`: expanded over literal bounds; over the
+    /// small window (the bounds kept inside it) in the small run; else an
+    /// SMT quantifier.
+    fn range_quant(&mut self, var: &str, lo: &Expr, hi: &Expr, all: bool, body: &dyn Fn(&mut Self) -> R<String>) -> R<String> {
+        let lo = self.num(lo)?;
+        let hi = self.num(hi)?;
+        let join = |v: Vec<String>| if all { and(v) } else { or(v) };
+        if let (Some(a), Some(b)) = (lo.lit(), hi.lit()) {
+            let mut v = Vec::new();
+            for k in a..b {
+                self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
+                let r = self.with(vec![(var.to_string(), Val::Int(IntT::Lit(k)))], body);
+                self.binds.pop();
+                v.push(r?);
+            }
+            return Ok(join(v));
+        }
+        // the body under `inside`: implied by it (∀), or together with it (∃)
+        let under = |inside: &str, body_s: &str| if all { imp(inside, body_s) } else { and(vec![inside.to_string(), body_s.to_string()]) };
+        if self.small {
+            let b = self.bounds.int_bound;
+            let mut v = Vec::new();
+            for k in -b..=b {
+                let inside = format!("(and (<= {} {k}) (< {k} {}))", lo.s(), hi.s());
+                self.cx.push(inside.clone());
+                self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
+                let body_s = self.with(vec![(var.to_string(), Val::Int(IntT::Lit(k)))], body);
+                self.binds.pop();
+                self.cx.pop();
+                v.push(under(&inside, &body_s?));
+            }
+            self.side.push(format!("(and (<= (- {b}) {}) (<= {} (+ {b} 1)))", lo.s(), hi.s()));
+            Ok(join(v))
+        } else {
+            let i = format!("{var}_q{}", self.fresh);
+            self.fresh += 1;
+            let inside = format!("(and (<= {} {i}) (< {i} {}))", lo.s(), hi.s());
+            self.cx.push(inside.clone());
+            self.quant.push(format!("({i} Int)"));
+            self.binds.push(Some((i.clone(), "Int".into())));
+            let body_s = self.with(vec![(var.to_string(), Val::Int(IntT::Term(i.clone())))], body);
+            self.binds.pop();
+            self.quant.pop();
+            self.cx.pop();
+            let q = if all { "forall" } else { "exists" };
+            Ok(format!("({q} (({i} Int)) {})", under(&inside, &body_s?)))
+        }
+    }
+
     fn stmt(&mut self, s: &Stmt) -> R<String> {
         match &s.kind {
             StmtKind::Constraint(e) => self.constraint(e),
@@ -747,64 +796,9 @@ impl<'a> Lo<'a> {
                 }
                 Ok(if all { and(v) } else { or(v) })
             }
-            StmtKind::ExistsRange { var, lo, hi, body } => {
-                let lo = self.num(lo)?;
-                let hi = self.num(hi)?;
-                let (Some(a), Some(b)) = (lo.lit(), hi.lit()) else {
-                    return Err("non-literal bounds in `exists` range".into());
-                };
-                let mut v = Vec::new();
-                for k in a..b {
-                    self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
-                    let r = self.with(vec![(var.clone(), Val::Int(IntT::Lit(k)))], |l| l.stmts(body));
-                    self.binds.pop();
-                    v.push(r?);
-                }
-                Ok(or(v))
-            }
-            StmtKind::ForRange { var, lo, hi, body } => {
-                let lo = self.num(lo)?;
-                let hi = self.num(hi)?;
-                if let (Some(a), Some(b)) = (lo.lit(), hi.lit()) {
-                    let mut v = Vec::new();
-                    for k in a..b {
-                        self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
-                        let r = self.with(vec![(var.clone(), Val::Int(IntT::Lit(k)))], |l| l.stmts(body));
-                        self.binds.pop();
-                        v.push(r?);
-                    }
-                    return Ok(and(v));
-                }
-                if self.small {
-                    // expand over the small range, and keep the range inside it
-                    let b = self.bounds.int_bound;
-                    let mut v = Vec::new();
-                    for k in -b..=b {
-                        let inside = format!("(and (<= {} {k}) (< {k} {}))", lo.s(), hi.s());
-                        self.cx.push(inside.clone());
-                        self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
-                        let body_s = self.with(vec![(var.clone(), Val::Int(IntT::Lit(k)))], |l| l.stmts(body));
-                        self.binds.pop();
-                        self.cx.pop();
-                        let body_s = body_s?;
-                        v.push(imp(&inside, &body_s));
-                    }
-                    self.side.push(format!("(and (<= (- {b}) {}) (<= {} (+ {b} 1)))", lo.s(), hi.s()));
-                    Ok(and(v))
-                } else {
-                    let i = format!("{var}_q{}", self.fresh);
-                    self.fresh += 1;
-                    let inside = format!("(and (<= {} {i}) (< {i} {}))", lo.s(), hi.s());
-                    self.cx.push(inside.clone());
-                    self.quant.push(format!("({i} Int)"));
-                    self.binds.push(Some((i.clone(), "Int".into())));
-                    let body_s = self.with(vec![(var.clone(), Val::Int(IntT::Term(i.clone())))], |l| l.stmts(body));
-                    self.binds.pop();
-                    self.quant.pop();
-                    let body_s = body_s?;
-                    self.cx.pop();
-                    Ok(format!("(forall (({i} Int)) {})", imp(&inside, &body_s)))
-                }
+            StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
+                let all = matches!(&s.kind, StmtKind::ForRange { .. });
+                self.range_quant(var, lo, hi, all, &|l| l.stmts(body))
             }
             StmtKind::Some { binders, body } => {
                 let mut qvars = Vec::new();
@@ -1179,13 +1173,7 @@ impl<'a> Lo<'a> {
                 }
                 Method::RangeAll { lo, hi, var, pred } | Method::RangeAny { lo, hi, var, pred } => {
                     let all = matches!(&**m, Method::RangeAll { .. });
-                    let l = self.num(lo)?.lit().ok_or("non-literal lower bound in range quantifier")?;
-                    let h = self.num(hi)?.lit().ok_or("non-literal upper bound in range quantifier")?;
-                    let mut v = Vec::new();
-                    for i in l..h {
-                        v.push(self.with(vec![(var.clone(), Val::Int(IntT::Lit(i)))], |l| l.prop(pred))?);
-                    }
-                    if all { and(v) } else { or(v) }
+                    self.range_quant(var, lo, hi, all, &|l| l.prop(pred))?
                 }
                 Method::Windows2All { seq, var, pred } => {
                     let elems = self.seq(seq)?;
@@ -3022,6 +3010,34 @@ mod tests {
         assert!(is_ok(status(&r, "f", "ensures 0")), "{:?}", status(&r, "f", "ensures 0"));
         assert!(is_ok(status(&r, "g", "ensures 0")), "{:?}", status(&r, "g", "ensures 0"));
         assert!(r.all_ok);
+    }
+
+    #[test]
+    fn exists_over_a_sequence_and_a_range() {
+        let r = run("#[ensures(r => a.len() >= 1)]\n#[ensures((for x in a: x <= 0) => !r)]\npub fn f(a: &[i64]) -> r: bool { r == exists x in a: x > 0; }\n\
+                     #[requires(a.len() == 3)]\n#[ensures(r == (a[0] == 0 || a[1] == 0 || a[2] == 0))]\npub fn g(a: &[i64]) -> r: bool { r => exists i in 0..3 { a[i] == 0; } !r => for i in 0..=2: a[i] != 0; }\n\
+                     #[ensures(r == exists x in a: x > 0 && x < 10)]\npub fn h(a: &[i64]) -> r: bool { r => exists x in a { x > 0; x < 10; } !r => for x in a: x <= 0 || x >= 10; }");
+        for f in ["f", "g", "h"] {
+            assert!(is_ok(status(&r, f, "ensures 0")), "{f}: {:?}", status(&r, f, "ensures 0"));
+        }
+        assert!(is_ok(status(&r, "f", "ensures 1")), "{:?}", status(&r, "f", "ensures 1"));
+        assert!(r.all_ok, "{:?}", r.decls.iter().map(|d| (&d.name, &d.checks)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn range_quantifiers_with_symbolic_bounds() {
+        // `exists i in lo..hi` and the expression forms take the bounds `for`
+        // takes: `a.len()` is a term, not a literal
+        let r = run("#[ensures(r == exists i in 0..a.len(): a[i] == 0)]\npub fn f(a: &[i64]) -> r: bool { r => exists i in 0..a.len() { a[i] == 0; } !r => for i in 0..a.len() { a[i] != 0; } }\n\
+                     #[requires(for i in 0..a.len(): a[i] > 0)]\n#[ensures(r => a.len() >= 1)]\npub fn g(a: &[i64]) -> r: bool { r == exists i in 0..a.len(): a[i] > 0; }\n\
+                     #[ensures(r == exists i in 0..=n: i * 2 == n)]\npub fn h(n: u8) -> r: bool { r == (n % 2 == 0); }");
+        for f in ["f", "g", "h"] {
+            assert!(is_ok(status(&r, f, "ensures 0")), "{f}: {:?}", status(&r, f, "ensures 0"));
+        }
+        assert!(r.all_ok, "{:?}", r.decls.iter().map(|d| (&d.name, &d.checks)).collect::<Vec<_>>());
+        // an index the bound does not cover is still found under `exists`
+        let r = run("#[requires(a.len() == 2)]\npub fn f(a: &[i64]) -> r: bool { r == exists i in 0..3: a[i] == 0; }");
+        assert!(status(&r, "f", "well-formedness").is_problem(), "{:?}", status(&r, "f", "well-formedness"));
     }
 
     #[test]

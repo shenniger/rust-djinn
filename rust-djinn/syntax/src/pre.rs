@@ -1462,6 +1462,7 @@ mod tests {
             #[requires(for x in a: x >= 0)]
             #[requires(for i in 0..a.len(): h[i] => a[i] == b[i])]
             #[requires(exists i in 0..a.len(): a[i] == 0)]
+            #[requires(for i in 0..=a.len(): i <= a.len())]
             pub fn f(a: &[i64], b: &[i64], h: &[bool]) -> r: bool { r == true; }
         }";
         let s = pre(src, "f").unwrap();
