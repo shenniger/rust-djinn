@@ -13,4 +13,6 @@ fn main() {
     println!("cargo:rerun-if-changed=djinn/solution");
     println!("cargo:rerun-if-changed=djinn/proofs/MacroDemo");
     println!("cargo:rerun-if-env-changed=DJINN_BACKEND");
+    println!("cargo:rerun-if-changed=djinn/verus/solution");
+    println!("cargo:rerun-if-changed=djinn/verus/src");
 }

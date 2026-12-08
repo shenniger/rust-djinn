@@ -6,9 +6,9 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-12-06 08:35:24 UTC"
-unix_time = 1796546124
-duration_secs = 12
+time = "2026-12-08 21:59:12 UTC"
+unix_time = 1796767152
+duration_secs = 50
 pass = true
 stage = "done"
 errors = []
@@ -110,9 +110,9 @@ kind = "func"
 implemented = true
 ok = true
 uses = []
-tokens = "pub fn echo ( k : u32 ) - > r : u32 { __djinn_splice { some k_1 : u32 { k_1 = = k ; r = = k_1 ; } } }"
+tokens = "pub fn echo ( k : u32 ) - > r : u32 { __djinn_splice { exists k_1 : u32 { k_1 = = k ; r = = k_1 ; } } }"
 written = "pub fn echo ( k : u32 ) - > r : u32 { equal_via_witness ! ( r , k ) ; }"
-pieces = ["some k : u32 { k = = k ; r = = k ; }"]
+pieces = ["exists k : u32 { k = = k ; r = = k ; }"]
 
 [decl.obligations]
 exists = "proved"
