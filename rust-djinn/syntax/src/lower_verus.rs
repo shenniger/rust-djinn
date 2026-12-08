@@ -1143,22 +1143,30 @@ impl<'a> L<'a> {
         let span = s.span;
         match &s.kind {
             StmtKind::Constraint(e) => self.constraint(e),
-            StmtKind::ForIn { var, seq, body } => {
+            StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
+                let is_all = matches!(&s.kind, StmtKind::ForIn { .. });
+                let mk_kind = |sq: Expr| {
+                    if is_all {
+                        StmtKind::ForIn { var: var.clone(), seq: sq, body: body.clone() }
+                    } else {
+                        StmtKind::ExistsIn { var: var.clone(), seq: sq, body: body.clone() }
+                    }
+                };
                 if let Some((c, a, b)) = self.split_if(seq) {
-                    let mk = |s: Expr| vec![Stmt { span, kind: StmtKind::ForIn { var: var.clone(), seq: s, body: body.clone() } }];
+                    let mk = |s: Expr| vec![Stmt { span, kind: mk_kind(s) }];
                     return self.split_stmt(&c, mk(a), mk(b), span);
                 }
                 let mut lifted = Vec::new();
                 let seq2 = self.lift_calls(seq, &mut lifted)?;
                 if !lifted.is_empty() {
                     let binds = lifted_binds(&lifted);
-                    let s2 = Stmt { span, kind: StmtKind::ForIn { var: var.clone(), seq: seq2, body: body.clone() } };
+                    let s2 = Stmt { span, kind: mk_kind(seq2) };
                     return self.wrap_lifted(lifted, &binds, span, |l| l.stmt(&s2));
                 }
                 let (st, ty) = self.term(seq)?;
                 let elem = match &ty {
                     SType::Of(RType::Seq(e, _)) => SType::Of((**e).clone()),
-                    _ => return Err(Error::new(seq.span, format!("`for {var} in ..` needs a sequence"))),
+                    _ => return Err(Error::new(seq.span, format!("`{var} in ..` needs a sequence"))),
                 };
                 self.flush_guards();
                 let et = stype_verus(&elem, self.names);
@@ -1168,14 +1176,26 @@ impl<'a> L<'a> {
                 let b = self.with_vars(&[(var.clone(), elem)], |l| l.stmts(body))?;
                 self.binders.pop();
                 self.cx.pop();
-                Ok(self.quant("forall", &[(v.clone(), et.clone())], &format!("{st}.contains({v}) ==> {b}")))
+                Ok(if is_all {
+                    self.quant("forall", &[(v.clone(), et.clone())], &format!("{st}.contains({v}) ==> {b}"))
+                } else {
+                    self.quant("exists", &[(v.clone(), et.clone())], &format!("{st}.contains({v}) && {b}"))
+                })
             }
-            StmtKind::ForRange { var, lo, hi, body } => {
+            StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
+                let is_all = matches!(&s.kind, StmtKind::ForRange { .. });
+                let mk_kind = |l2: Expr, h2: Expr| {
+                    if is_all {
+                        StmtKind::ForRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() }
+                    } else {
+                        StmtKind::ExistsRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() }
+                    }
+                };
                 for (k, bound) in [lo, hi].into_iter().enumerate() {
                     if let Some((c, a, b)) = self.split_if(bound) {
                         let mk = |x: Expr| {
                             let (l2, h2) = if k == 0 { (x, hi.clone()) } else { (lo.clone(), x) };
-                            vec![Stmt { span, kind: StmtKind::ForRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() } }]
+                            vec![Stmt { span, kind: mk_kind(l2, h2) }]
                         };
                         return self.split_stmt(&c, mk(a), mk(b), span);
                     }
@@ -1185,7 +1205,7 @@ impl<'a> L<'a> {
                 let hi2 = self.lift_calls(hi, &mut lifted)?;
                 if !lifted.is_empty() {
                     let binds = lifted_binds(&lifted);
-                    let s2 = Stmt { span, kind: StmtKind::ForRange { var: var.clone(), lo: lo2, hi: hi2, body: body.clone() } };
+                    let s2 = Stmt { span, kind: mk_kind(lo2, hi2) };
                     return self.wrap_lifted(lifted, &binds, span, |l| l.stmt(&s2));
                 }
                 let lo = self.num(lo)?;
@@ -1197,7 +1217,11 @@ impl<'a> L<'a> {
                 let b = self.with_vars(&[(var.clone(), SType::Int)], |l| l.stmts(body))?;
                 self.binders.pop();
                 self.cx.pop();
-                Ok(self.quant("forall", &[(v.clone(), "int".into())], &format!("{lo} <= {v} && {v} < {hi} ==> {b}")))
+                Ok(if is_all {
+                    self.quant("forall", &[(v.clone(), "int".into())], &format!("{lo} <= {v} && {v} < {hi} ==> {b}"))
+                } else {
+                    self.quant("exists", &[(v.clone(), "int".into())], &format!("{lo} <= {v} && {v} < {hi} && {b}"))
+                })
             }
             StmtKind::Some { binders, body } => {
                 self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
@@ -2957,11 +2981,13 @@ mod tests {
         let l = lowered(
             "djinn! {
                 #[requires(a.len() == b.len() && a.len() == h.len())]
-                #[requires(forall x in a, x >= 0)]
-                #[requires(forall i in 0..a.len(), h[i] => a[i] == b[i])]
-                #[ensures(r == (exists i in 0..a.len(), a[i] > 0))]
+                #[requires(for x in a: x >= 0)]
+                #[requires(for i in 0..a.len(): h[i] => a[i] == b[i])]
+                #[ensures(r == (exists i in 0..a.len(): a[i] > 0))]
                 pub fn check(a: &[i64], b: &[i64], h: &[bool]) -> r: bool {
-                    r == exists x in a, x > 0;
+                    r == exists x in a: x > 0;
+                    exists x in a { x >= 0; }
+                    exists i in 0..a.len() { a[i] >= 0; }
                 }
             }",
         );
@@ -2969,6 +2995,8 @@ mod tests {
         assert!(l[0].pre[2].contains("forall|i: int|") && l[0].pre[2].contains("0 <= i && i < (a.len() as int) ==>"), "{}", l[0].pre[2]);
         assert!(l[0].ensures[0].contains("exists|i: int|") && l[0].ensures[0].contains("0 <= i && i < (a.len() as int) &&"), "{}", l[0].ensures[0]);
         assert!(l[0].spec[0].contains("exists|x: i64|") && l[0].spec[0].contains("a.contains(x) &&"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].contains("exists|x: i64|") && l[0].spec[1].contains("a.contains(x) &&"), "{}", l[0].spec[1]);
+        assert!(l[0].spec[2].contains("exists|i: int|") && l[0].spec[2].contains("0 <= i && i < (a.len() as int) &&"), "{}", l[0].spec[2]);
     }
 
     #[test]

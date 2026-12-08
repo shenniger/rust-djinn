@@ -62,13 +62,13 @@ fn check_stmt(s: &Stmt, scope: &Scope, muts: &HashSet<String>, output: Option<&s
             check_expr(e, scope, muts, true)?;
             same()
         }
-        StmtKind::ForIn { var, seq, body } => {
+        StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
             check_expr(seq, scope, muts, true)?;
             bind_ok(scope, var, span)?;
             check_block(body, &scope.with(&[var.clone()]), muts, output)?;
             same()
         }
-        StmtKind::ForRange { var, lo, hi, body } => {
+        StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
             check_expr(lo, scope, muts, true)?;
             check_expr(hi, scope, muts, true)?;
             bind_ok(scope, var, span)?;

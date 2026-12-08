@@ -613,13 +613,16 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
     let first = &tts[*pos];
     let fspan = first.span();
     let mk = |k: StmtKind| Ok(Stmt::new(fspan, k));
-    // for x in SEQ { … } | for i in LO..HI { … }
-    if is_ident(first, "for") {
-        let (var, lo_hi_or_seq, body, end) = parse_for_head(tts, *pos + 1, fspan, features)?;
+    // for x in SEQ { … } | for x in SEQ: pred; | exists x in SEQ { … } | exists x in SEQ: pred;
+    if is_ident(first, "for") || is_ident(first, "exists") {
+        let is_all = is_ident(first, "for");
+        let (var, lo_hi_or_seq, body, end) = parse_quant_stmt(tts, *pos + 1, fspan, features, is_all)?;
         *pos = end;
-        return mk(match lo_hi_or_seq {
-            Ok((lo, hi)) => StmtKind::ForRange { var, lo, hi, body },
-            Err(seq) => StmtKind::ForIn { var, seq, body },
+        return mk(match (is_all, lo_hi_or_seq) {
+            (true, Ok((lo, hi))) => StmtKind::ForRange { var, lo, hi, body },
+            (true, Err(seq)) => StmtKind::ForIn { var, seq, body },
+            (false, Ok((lo, hi))) => StmtKind::ExistsRange { var, lo, hi, body },
+            (false, Err(seq)) => StmtKind::ExistsIn { var, seq, body },
         });
     }
     // any x: T where c;
@@ -718,9 +721,6 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
     }
     // EXPR ;   |   EXPR => STMT
     let start = *pos;
-    let in_quant = (is_ident(&tts[start], "forall") || is_ident(&tts[start], "exists"))
-        && matches!(tts.get(start + 1), Some(TokenTree::Ident(_)))
-        && matches!(tts.get(start + 2), Some(t) if is_ident(t, "in"));
     let mut i = start;
     while i < tts.len() {
         if is_punct(&tts[i], ';') {
@@ -728,7 +728,7 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
             *pos = i + 1;
             return mk(StmtKind::Constraint(e));
         }
-        if !in_quant && is_fat_arrow(tts, i) {
+        if is_fat_arrow(tts, i) {
             let c = parse_expr_tts(&tts[start..i], fspan)?;
             *pos = i + 2;
             if *pos >= tts.len() {
@@ -750,28 +750,57 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
     Err(Error::new(tts[tts.len() - 1].span(), "missing `;` after this constraint (constraints are statements and end with `;`, like Rust)"))
 }
 
-/// After `for`: `x in HEAD { BODY }`. Returns the binder, `Ok((lo, hi))` for
-/// a range or `Err(seq)`, the body and the position after the block.
+fn is_single_colon(tts: &[TokenTree], i: usize) -> bool {
+    matches!(&tts[i], TokenTree::Punct(p) if p.as_char() == ':' && p.spacing() == Spacing::Alone)
+        && !(i > 0 && matches!(&tts[i - 1], TokenTree::Punct(p) if p.as_char() == ':'))
+}
+
+/// After `for` or `exists`: either `x in HEAD { BODY }` (block form) or
+/// `x in HEAD: PRED;` (single-constraint colon form).
 #[allow(clippy::type_complexity)]
-fn parse_for_head(tts: &[TokenTree], at: usize, fspan: Span, features: &Features) -> Result<(String, std::result::Result<(Expr, Expr), Expr>, Vec<Stmt>, usize)> {
+fn parse_quant_stmt(
+    tts: &[TokenTree],
+    at: usize,
+    fspan: Span,
+    features: &Features,
+    is_all: bool,
+) -> Result<(String, std::result::Result<(Expr, Expr), Expr>, Vec<Stmt>, usize)> {
+    let kw = if is_all { "for" } else { "exists" };
     let var = match tts.get(at) {
         Some(TokenTree::Ident(i)) => i.to_string(),
-        _ => return Err(Error::new(fspan, "expected `for <ident> in <expr> { … }`")),
+        _ => return Err(Error::new(fspan, format!("expected `{kw} <ident> in <expr> {{ … }}` or `{kw} <ident> in <expr>: <pred>;`"))),
     };
     if !matches!(tts.get(at + 1), Some(t) if is_ident(t, "in")) {
-        return Err(Error::new(fspan, "expected `in` after the `for` binder"));
+        return Err(Error::new(fspan, format!("expected `in` after the `{kw}` binder")));
     }
     let start = at + 2;
-    let (end, group) = find_brace(tts, start, fspan)?;
-    let head = &tts[start..end];
-    let body = group_stmts(group, features)?;
-    if let Some(dd) = (0..head.len()).find(|&i| is_dotdot(head, i)) {
+    let mut delim = start;
+    while delim < tts.len() && is_brace(&tts[delim]).is_none() && !is_single_colon(tts, delim) {
+        delim += 1;
+    }
+    if delim >= tts.len() {
+        return Err(Error::new(fspan, format!("expected `{{ … }}` or `: <pred>;` in `{kw}`")));
+    }
+    let head = &tts[start..delim];
+    let domain = if let Some(dd) = (0..head.len()).find(|&i| is_dotdot(head, i)) {
         let lo = parse_expr_tts(&head[..dd], fspan)?;
         let hi = parse_expr_tts(&head[dd + 2..], fspan)?;
-        return Ok((var, Ok((lo, hi)), body, end + 1));
+        Ok((lo, hi))
+    } else {
+        Err(parse_expr_tts(head, fspan)?)
+    };
+    if let Some(group) = is_brace(&tts[delim]) {
+        let body = group_stmts(group, features)?;
+        return Ok((var, domain, body, delim + 1));
     }
-    let seq = parse_expr_tts(head, fspan)?;
-    Ok((var, Err(seq), body, end + 1))
+    // Single-constraint colon form: `kw x in HEAD: PRED;`
+    let body_start = delim + 1;
+    let semi = (body_start..tts.len())
+        .find(|&j| is_punct(&tts[j], ';'))
+        .ok_or_else(|| Error::new(fspan, format!("expected `;` after `{kw} {var} in …: <pred>`")))?;
+    let pred = parse_expr_tts(&tts[body_start..semi], fspan)?;
+    let pspan = pred.span;
+    Ok((var, domain, vec![Stmt::new(pspan, StmtKind::Constraint(pred))], semi + 1))
 }
 
 /// `[#[cfg(..)]] PAT => { stmts } [,]` or `PAT => constraint [,|;]`, repeated.
@@ -927,11 +956,11 @@ pub fn parse_expr_tokens(tokens: TokenStream) -> Result<Expr> {
     convert_expr(&e)
 }
 
-/// Rewrite expression-level quantifier sugar:
-///   - `forall x in s, pred`       -> `__djinn_forall((s), |x| (pred))`
-///   - `exists x in s, pred`       -> `__djinn_exists((s), |x| (pred))`
-///   - `forall i in lo..hi, pred`  -> `__djinn_range_forall((lo), (hi), |i| (pred))`
-///   - `exists i in lo..hi, pred`  -> `__djinn_range_exists((lo), (hi), |i| (pred))`
+/// Rewrite expression-level quantifier sugar (Pythonic colon syntax):
+///   - `for x in s: pred`       -> `__djinn_forall((s), |x| (pred))`
+///   - `exists x in s: pred`    -> `__djinn_exists((s), |x| (pred))`
+///   - `for i in lo..hi: pred`  -> `__djinn_range_forall((lo), (hi), |i| (pred))`
+///   - `exists i in lo..hi: pred` -> `__djinn_range_exists((lo), (hi), |i| (pred))`
 ///
 /// Runs before `rewrite_in` so the quantifier's `in` is never mistaken for
 /// membership `x in s`, and wraps the body in parens so `=>` inside the body
@@ -949,7 +978,7 @@ fn rewrite_quantifiers(tokens: TokenStream) -> TokenStream {
         })
         .collect();
     for i in 0..tts.len() {
-        let is_all = is_ident(&tts[i], "forall");
+        let is_all = is_ident(&tts[i], "for");
         let is_ex = is_ident(&tts[i], "exists");
         if !(is_all || is_ex) {
             continue;
@@ -958,13 +987,13 @@ fn rewrite_quantifiers(tokens: TokenStream) -> TokenStream {
         if !matches!(tts.get(i + 2), Some(t) if is_ident(t, "in")) {
             continue;
         }
-        let Some(comma) = (i + 3..tts.len()).find(|&j| is_punct(&tts[j], ',')) else { continue };
-        if comma == i + 3 || comma + 1 >= tts.len() {
+        let Some(colon) = (i + 3..tts.len()).find(|&j| is_single_colon(&tts, j)) else { continue };
+        if colon == i + 3 || colon + 1 >= tts.len() {
             continue;
         }
         let qspan = tts[i].span();
-        let domain = &tts[i + 3..comma];
-        let body: TokenStream = tts[comma + 1..].iter().cloned().collect();
+        let domain = &tts[i + 3..colon];
+        let body: TokenStream = tts[colon + 1..].iter().cloned().collect();
         let body = rewrite_quantifiers(body);
         let mut out: Vec<TokenTree> = tts[..i].to_vec();
         let parens = |s: TokenStream| -> TokenTree {

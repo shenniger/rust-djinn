@@ -234,8 +234,8 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
         let ws = |x: &djinn_syntax::Stmt| walk_s(x, names, reasons);
         match &s.kind {
             S::Constraint(e) => we(e),
-            S::ForIn { seq, body, .. } => we(seq).or_else(|| body.iter().find_map(ws)),
-            S::ForRange { lo, hi, body, .. } => we(lo).or_else(|| we(hi)).or_else(|| body.iter().find_map(ws)),
+            S::ForIn { seq, body, .. } | S::ExistsIn { seq, body, .. } => we(seq).or_else(|| body.iter().find_map(ws)),
+            S::ForRange { lo, hi, body, .. } | S::ExistsRange { lo, hi, body, .. } => we(lo).or_else(|| we(hi)).or_else(|| body.iter().find_map(ws)),
             S::Some { body, .. } => body.iter().find_map(ws),
             S::Any { wherec, .. } => we(wherec),
             S::Cases(v) => v.iter().find_map(ws),

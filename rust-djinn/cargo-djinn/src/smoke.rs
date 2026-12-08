@@ -731,11 +731,12 @@ impl<'a> Lo<'a> {
         match &s.kind {
             StmtKind::Constraint(e) => self.constraint(e),
             StmtKind::Any { name, ty, wherec } => self.any_block(name, ty, wherec, &[]),
-            StmtKind::ForIn { var, seq, body } => {
+            StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
+                let all = matches!(&s.kind, StmtKind::ForIn { .. });
                 let sv = self.term(seq)?;
                 let elems = match sv {
                     Val::Seq(e) => e,
-                    _ => return Err(format!("`for {var} in ..` over a non-sequence")),
+                    _ => return Err(format!("`{var} in ..` over a non-sequence")),
                 };
                 let mut v = Vec::new();
                 for el in elems {
@@ -744,7 +745,22 @@ impl<'a> Lo<'a> {
                     self.binds.pop();
                     v.push(r?);
                 }
-                Ok(and(v))
+                Ok(if all { and(v) } else { or(v) })
+            }
+            StmtKind::ExistsRange { var, lo, hi, body } => {
+                let lo = self.num(lo)?;
+                let hi = self.num(hi)?;
+                let (Some(a), Some(b)) = (lo.lit(), hi.lit()) else {
+                    return Err("non-literal bounds in `exists` range".into());
+                };
+                let mut v = Vec::new();
+                for k in a..b {
+                    self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
+                    let r = self.with(vec![(var.clone(), Val::Int(IntT::Lit(k)))], |l| l.stmts(body));
+                    self.binds.pop();
+                    v.push(r?);
+                }
+                Ok(or(v))
             }
             StmtKind::ForRange { var, lo, hi, body } => {
                 let lo = self.num(lo)?;
@@ -2345,7 +2361,7 @@ fn len_literals(d: &Decl) -> Vec<usize> {
     fn walk_s(st: &Stmt, out: &mut Vec<usize>) {
         match &st.kind {
             StmtKind::Constraint(e) => walk_e(e, out),
-            StmtKind::ForIn { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::Some { body, .. } => body.iter().for_each(|x| walk_s(x, out)),
+            StmtKind::ForIn { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::ExistsIn { body, .. } | StmtKind::ExistsRange { body, .. } | StmtKind::Some { body, .. } => body.iter().for_each(|x| walk_s(x, out)),
             StmtKind::Any { wherec, .. } => walk_e(wherec, out),
             StmtKind::Cases(v) => v.iter().for_each(|x| walk_s(x, out)),
             StmtKind::If { cond, then, els } => {

@@ -239,7 +239,10 @@ impl Decl {
             for s in ss {
                 match &s.kind {
                     StmtKind::Any { name, ty, .. } => out.push(Choice { name: name.clone(), ty: ty.clone(), under: under.clone() }),
-                    StmtKind::ForIn { var, body, .. } | StmtKind::ForRange { var, body, .. } => {
+                    StmtKind::ForIn { var, body, .. }
+                    | StmtKind::ForRange { var, body, .. }
+                    | StmtKind::ExistsIn { var, body, .. }
+                    | StmtKind::ExistsRange { var, body, .. } => {
                         under.push(var.clone());
                         walk(body, under, out);
                         under.pop();
@@ -349,12 +352,12 @@ impl Decl {
             for s in ss {
                 match &s.kind {
                     StmtKind::Constraint(e) => expr(e, out),
-                    StmtKind::ForIn { var, seq, body } => {
+                    StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
                         out.insert(var.clone());
                         expr(seq, out);
                         stmts(body, out);
                     }
-                    StmtKind::ForRange { var, lo, hi, body } => {
+                    StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
                         out.insert(var.clone());
                         expr(lo, out);
                         expr(hi, out);
@@ -428,6 +431,8 @@ pub enum StmtKind {
     Constraint(Expr),
     ForIn { var: String, seq: Expr, body: Vec<Stmt> },
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
+    ExistsIn { var: String, seq: Expr, body: Vec<Stmt> },
+    ExistsRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
     Some { binders: Vec<(String, RType)>, body: Vec<Stmt> },
     /// `any x: T where c;` — a value the implementer chooses, within `c`,
     /// in scope for the rest of its block. A choice is an extra argument of
@@ -475,8 +480,8 @@ impl Stmt {
         let all = |ss: &[Stmt]| ss.iter().any(|s| s.any_expr(p));
         match &self.kind {
             StmtKind::Constraint(e) => e.any(p),
-            StmtKind::ForIn { seq, body, .. } => seq.any(p) || all(body),
-            StmtKind::ForRange { lo, hi, body, .. } => lo.any(p) || hi.any(p) || all(body),
+            StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => seq.any(p) || all(body),
+            StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => lo.any(p) || hi.any(p) || all(body),
             StmtKind::Some { body, .. } => all(body),
             StmtKind::Any { wherec, .. } => wherec.any(p),
             StmtKind::Cases(v) => all(v),
@@ -489,8 +494,8 @@ impl Stmt {
     pub fn calls(&self, f: &str) -> bool {
         match &self.kind {
             StmtKind::Constraint(e) => e.calls(f),
-            StmtKind::ForIn { seq, body, .. } => seq.calls(f) || body.iter().any(|s| s.calls(f)),
-            StmtKind::ForRange { lo, hi, body, .. } => lo.calls(f) || hi.calls(f) || body.iter().any(|s| s.calls(f)),
+            StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => seq.calls(f) || body.iter().any(|s| s.calls(f)),
+            StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => lo.calls(f) || hi.calls(f) || body.iter().any(|s| s.calls(f)),
             StmtKind::Some { body, .. } => body.iter().any(|s| s.calls(f)),
             StmtKind::Any { wherec, .. } => wherec.calls(f),
             StmtKind::Cases(v) => v.iter().any(|s| s.calls(f)),
@@ -503,11 +508,11 @@ impl Stmt {
     pub fn rename_calls(&mut self, f: &dyn Fn(&str) -> Option<String>) {
         match &mut self.kind {
             StmtKind::Constraint(e) => e.rename_calls(f),
-            StmtKind::ForIn { seq, body, .. } => {
+            StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => {
                 seq.rename_calls(f);
                 body.iter_mut().for_each(|s| s.rename_calls(f));
             }
-            StmtKind::ForRange { lo, hi, body, .. } => {
+            StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => {
                 lo.rename_calls(f);
                 hi.rename_calls(f);
                 body.iter_mut().for_each(|s| s.rename_calls(f));
@@ -534,11 +539,11 @@ impl Stmt {
     pub fn callees(&self, out: &mut Vec<String>) {
         match &self.kind {
             StmtKind::Constraint(e) => e.callees(out),
-            StmtKind::ForIn { seq, body, .. } => {
+            StmtKind::ForIn { seq, body, .. } | StmtKind::ExistsIn { seq, body, .. } => {
                 seq.callees(out);
                 body.iter().for_each(|s| s.callees(out));
             }
-            StmtKind::ForRange { lo, hi, body, .. } => {
+            StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => {
                 lo.callees(out);
                 hi.callees(out);
                 body.iter().for_each(|s| s.callees(out));
