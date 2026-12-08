@@ -35,6 +35,7 @@ the agent and restores the checkpoint (`.djinnscratch/optimize/checkpoint/`).
 | `--bench-wrapper "CMD ARGS"` | the bench backend (see [Bench backends](#bench-backends)) |
 | `--postmortem-agent`, `--ideator-agent`, ... | the post-mortem writer and the ideator (see `cargo djinn` usage) |
 | `--paired`, `--rounds N` | measure each round against the checkpoint's runner, interleaved on pinned CPUs (see [Paired measurement](#paired-measurement)) |
+| `--unpinned POINTS`, `--unpinned-rounds N`, `--unpinned-warmup W` | with `--paired`: also run these points without CPU pinning, reported apart (see [Unpinned runs](#unpinned-runs)) |
 | `--max-minutes N` | the agent's time limit per round (fractions allowed); a round over it is interrupted and resumable |
 | `--prompt-template FILE`, `--no-history` | replace the built-in round prompt; leave out the history (see [Prompt control](#prompt-control)) |
 | `--round`, `--defer`, `--json` | one round, held for a decision, reported as JSON (see [Driving optimize from a scheduler](#driving-optimize-from-a-scheduler)) |
@@ -132,6 +133,47 @@ protocol is `abba/1`:
 
 Machine drift between rounds cancels in the ratio.
 
+### Unpinned runs
+
+`--unpinned 3,7` (with `--paired`, on `optimize` and `bench`) also runs
+points 3 and 7 without CPU pinning, after the pinned rounds, one point at a
+time:
+
+- `--unpinned-warmup W` rounds first, dropped (default 1);
+- then `--unpinned-rounds N` rounds of yardstick, candidate, candidate,
+  yardstick (default 5), timed as the pinned rounds are.
+
+The rounds are reported per point under `unpinned` (machine type `local`),
+apart from the pinned rounds. They are not part of `ratios`, the statistics
+or the judge's verdict: a scheduler that keeps its own gate on unpinned
+performance (a workload that scales with the machine, say) computes it from
+them. The request travels in the paired job (`unpinned`), so a bench wrapper
+can run those points on other machines. The re-measure of a borderline
+result runs them again.
+
+## Quality (lossy workloads)
+
+A lossy workload trades output quality against size and time. Optimize
+still judges time and size only, but every measurement reports each point's
+quality, so a scheduler can gate on it. A workload with points reports
+quality in one of two ways:
+
+- its module defines `pub fn quality(id: usize) -> f64` (higher is better),
+  which the generated runner calls;
+- or the workload itself reads `DJINN_BENCH_METRICS` and, when it is set,
+  prints a line `djinn-metric POINT NAME VALUE [size BYTES]` per point on
+  standard output (`djinn-metric 12 psnr 38.4012 size 52113`). This suits a
+  workload that computes the metric anyway, in a first-call check.
+
+Each runner (in paired mode, both) is then run once more, on this machine,
+with `DJINN_BENCH_METRICS=1`: one untimed call per point, `--jobs` points
+at a time. Quality is a function of the output, which does not depend on the
+machine. When a line names a size, it must match the size the timed run
+measured, or the figure is dropped with a warning. The yardstick's figures
+are cached beside its runner. A paired bench wrapper may report the figures
+itself (`quality`, `yard_quality` per point); only the missing ones are
+measured here.
+
 ## Agents and credentials
 
 `--agent claude|codex|omp` runs that CLI in the jail with the verifier as an
@@ -180,8 +222,12 @@ With `--paired`, the wrapper runs a whole paired measurement as one job:
 ```json
 { "protocol": "abba/1",
   "yardstick": "/abs/path/yardstick-runner", "candidate": "/abs/path/candidate-runner",
-  "min_time": 5.0, "batches": 5, "rounds": 3, "jobs": 4, "points": [1, 2, 3] }
+  "min_time": 5.0, "batches": 5, "rounds": 3, "jobs": 4, "points": [1, 2, 3],
+  "unpinned": { "points": [3], "rounds": 5, "warmup": 1 } }
 ```
+
+`unpinned` is present only with `--unpinned`. A wrapper that does not
+support it ignores it and reports no unpinned rounds.
 
 Both runners are self-contained release executables that take
 `<min_time> <batches> <jobs> <point>`. Each prints one JSON line:
@@ -197,7 +243,9 @@ The last line of the wrapper's standard output must be the result:
                "c7a": { "yard_ns": [...], "cand_ns": [...] } },
     "size": 1234, "yard_size": 1250,
     "hash": "00ab...16 hex", "yard_hash": "00ab...",
-    "iters": 4096 } ] }
+    "iters": 4096,
+    "quality": 38.4, "yard_quality": 38.6,
+    "unpinned": { "c7i": { "yard_ns": [...], "cand_ns": [...] } } } ] }
 ```
 
 In the result:
@@ -207,6 +255,10 @@ In the result:
   `cand_ns` may be empty.
 - `size`, `hash` and `iters` are optional. A hash is 16 hex digits in a
   string.
+- `quality` and `yard_quality` are optional; the missing ones are measured
+  locally (see [Quality](#quality-lossy-workloads)).
+- `unpinned` holds the job's unpinned points' rounds, per machine type, in
+  the same form as `types`. Leave it out if the job has no `unpinned`.
 
 `cargo djinn paired-job JOB.json` runs a job here and prints exactly this
 result (one type, no `types`). A remote wrapper can therefore copy the two
@@ -429,6 +481,15 @@ so a reader of the first version can ignore them.
     (candidate over yardstick per round, over every machine type),
     `yard_size`, `yard_hash`, and `types` (`{ "<type>": { "yard_ns",
     "cand_ns" } }`) when a wrapper reported machine types.
+- On measured points, when the workload reports quality: `quality`, and
+  paired: `yard_quality`. The measurement then carries
+  `quality: { "metric", "source", "how" }`: the metric's name (`psnr`, or
+  `quality` for `pub fn quality`), the source (`quality_fn`, `metric_lines`,
+  or `wrapper` when the bench wrapper reported every figure), and how it was
+  obtained, in words.
+- Paired with `--unpinned`: per point, `unpinned` (`{ "<type>": { "yard_ns",
+  "cand_ns" } }`, type `local` when run here) for the unpinned points, and on
+  the measurement `unpinned: { "points", "rounds", "warmup" }`, the request.
 - `round.candidate.paired: true` marks a paired round. `round.candidate` is
   then the full paired measurement, and `round.baseline` the yardstick's
   side in the unpaired form.
@@ -437,7 +498,8 @@ so a reader of the first version can ignore them.
   - `old_q` and `new_q`: min, 25%, median, 75%, max of each side's samples;
   - paired only: `rounds`, `ratio_q`, and `types`, which gives per machine
     type `{ "machine_type", "rounds", "gain", "lo", "hi", "yard_q",
-    "cand_q" }`.
+    "cand_q" }`;
+  - `old_quality` and `new_quality`, when the workload reports quality.
 - `round.stats.paired`.
 - `status --json`: `resumable`.
 
@@ -478,7 +540,8 @@ cargo djinn optimize --round --defer --json --agent-cmd ./stub.sh --min-time 0.5
 `reject`, stale `accept`, the JSON and the exit statuses on a crate with no
 verifier. `tests/cli_bench.rs` tests `bench --json`, and
 `bench --paired --against`, both here and through a wrapper that reports
-two machine types. Two ignored tests in `cli_held.rs` run the whole loop with
+two machine types, quality from `pub fn quality` and from `djinn-metric`
+lines, and `--unpinned` here and through a wrapper. Two ignored tests in `cli_held.rs` run the whole loop with
 stub agents on a scratch copy of a verified crate:
 
 - `round_defer_accept_reject` covers `--defer`, `accept` and `reject`;
