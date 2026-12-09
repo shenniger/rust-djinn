@@ -463,7 +463,7 @@ pub fn describe(r: &RoundRecord) -> String {
 pub fn pending(cfg: &Config, json: bool) -> u8 {
     match load_pending(cfg) {
         None => finish(Report::new("pending", EXIT_ACCEPTED, "no round is held", None), json),
-        Some(Err(e)) => finish(Report::new("pending", EXIT_ERROR, format!("a round is held but its record cannot be read: {e}"), None), json),
+        Some(Err(e)) => finish(Report::new("pending", EXIT_ERROR, format!("a round is held but its record cannot be read: {e}; `cargo djinn optimize reject` discards it"), None), json),
         Some(Ok(r)) => {
             if !json {
                 eprint!("{}", describe(&r));
@@ -477,7 +477,7 @@ pub fn pending(cfg: &Config, json: bool) -> u8 {
 pub fn reject(cfg: &Config, json: bool) -> u8 {
     let r = match load_pending(cfg) {
         None => return finish(Report::new("reject", EXIT_NOTHING_HELD, "no round is held", None), json),
-        Some(Err(e)) => return finish(Report::new("reject", EXIT_ERROR, format!("the held round's record cannot be read: {e}; remove {} by hand to discard it", pending_path(cfg).display()), None), json),
+        Some(Err(e)) => return reject_unreadable(cfg, &e, json),
         Some(Ok(r)) => r,
     };
     let mut r = r;
@@ -498,11 +498,31 @@ pub fn reject(cfg: &Config, json: bool) -> u8 {
     finish(Report::new("reject", EXIT_ACCEPTED, msg, Some(r)), json)
 }
 
+/// `optimize reject` of a record that cannot be read: it is moved, as it is, into the archive
+/// (`held/unreadable-<time>-rejected.json`), so a corrupt record never wedges the loop. The crate is at the
+/// checkpoint already (a round is held only after the revert).
+fn reject_unreadable(cfg: &Config, why: &str, json: bool) -> u8 {
+    let d = held_archive(cfg);
+    let dst = d.join(format!("unreadable-{}-rejected.json", now()));
+    let moved = fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display())).and_then(|_| fs::rename(pending_path(cfg), &dst).map_err(|e| format!("{}: {e}", pending_path(cfg).display())));
+    if let Err(e) = moved {
+        return finish(Report::new("reject", EXIT_ERROR, format!("the held round's record cannot be read ({why}) and could not be moved aside: {e}"), None), json);
+    }
+    // the history's held attempt (if any) no longer has a record: say so, as a restart would
+    if let Some(mut log) = OptimizeLog::load(cfg) {
+        for a in log.attempts.iter_mut().filter(|a| a.verdict.starts_with("held (")) {
+            a.verdict = format!("rejected (held round with an unreadable record; was: {})", a.verdict);
+        }
+        log.save(cfg);
+    }
+    finish(Report::new("reject", EXIT_ACCEPTED, format!("the held round's record could not be read ({why}); discarded it (kept as {}); the crate stays at the checkpoint", dst.display()), None), json)
+}
+
 /// `optimize accept`: land the held round, as an accepted round would have landed. Refused when stale.
 pub fn accept(cfg: &Config, json: bool) -> u8 {
     let r = match load_pending(cfg) {
         None => return finish(Report::new("accept", EXIT_NOTHING_HELD, "no round is held", None), json),
-        Some(Err(e)) => return finish(Report::new("accept", EXIT_ERROR, format!("the held round's record cannot be read: {e}"), None), json),
+        Some(Err(e)) => return finish(Report::new("accept", EXIT_ERROR, format!("the held round's record cannot be read: {e}; it cannot be landed: `cargo djinn optimize reject` discards it"), None), json),
         Some(Ok(r)) => r,
     };
     if let Err(e) = crate::agent::ensure_no_running_job(cfg) {
@@ -664,6 +684,27 @@ mod tests {
         assert_eq!(toolchain_fingerprint(&a), toolchain_fingerprint(&b));
         b.insert("lean".to_string(), "3".to_string());
         assert_ne!(toolchain_fingerprint(&a), toolchain_fingerprint(&b));
+    }
+
+    #[test]
+    fn non_finite_statistics_survive_the_file() {
+        use crate::stats::ClassStat;
+        // NaN and ±∞ are written as null; reading them back must not fail
+        let mut pt = crate::stats::blank_stat(1);
+        (pt.weight, pt.new_ns, pt.gain, pt.lo, pt.new_spread, pt.old_q) = (f64::NAN, f64::INFINITY, f64::NAN, f64::NEG_INFINITY, f64::NAN, Some([1.0, 2.0, f64::NAN, 3.0, 4.0]));
+        let st = Stats { method: "weighted".into(), paired: true, gain: f64::NAN, lo: f64::NEG_INFINITY, hi: f64::INFINITY, confidence: 0.95, resamples: 10, points: vec![pt], classes: vec![ClassStat { class: "c".into(), weight: 0.0, gain: f64::NAN, lo: f64::NAN, hi: f64::NAN }] };
+        let m = Measurement { ns_per_iter: vec![f64::NAN, 1.0], median_ns: f64::NAN, min_ns: f64::INFINITY, max_ns: 0.0, iters_per_batch: 1, total_secs: f64::NAN, ..Default::default() };
+        let r = RoundRecord { cycle: 3, held: true, stats: Some(st), baseline: Some(m.clone()), candidate: Some(m), advice: Some(Advice { gain: Some(f64::NAN), ..Default::default() }), ..Default::default() };
+        let text = serde_json::to_string_pretty(&r).unwrap();
+        let back: RoundRecord = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        let st = back.stats.unwrap();
+        assert!(st.gain.is_nan() && st.lo.is_nan() && st.points[0].new_ns.is_nan() && st.classes[0].gain.is_nan());
+        assert!(back.baseline.unwrap().ns_per_iter[0].is_nan());
+        assert_eq!(back.advice.unwrap().gain, None);
+        // the optimize history too
+        let log = OptimizeLog { baseline_ns: f64::NAN, current_ns: f64::INFINITY, current_points: vec![(1, None, f64::NAN)], ..Default::default() };
+        let back: OptimizeLog = serde_json::from_str(&serde_json::to_string(&log).unwrap()).unwrap();
+        assert!(back.baseline_ns.is_nan() && back.current_points[0].2.is_nan());
     }
 
     #[test]

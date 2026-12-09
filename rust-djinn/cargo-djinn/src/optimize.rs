@@ -199,7 +199,7 @@ pub struct Attempt {
     pub verdict: String,
     pub ns: Option<f64>,
     /// multi-point workloads: (point, size, median ns) per point
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::stats::nf::points")]
     pub points: Vec<(u64, Option<u64>, f64)>,
     pub summary: String,
     pub cost_usd: Option<f64>,
@@ -225,11 +225,13 @@ pub struct Attempt {
 pub struct OptimizeLog {
     pub started: u64,
     pub finished: Option<u64>,
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub baseline_ns: f64,
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub current_ns: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::stats::nf::points")]
     pub baseline_points: Vec<(u64, Option<u64>, f64)>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::stats::nf::points")]
     pub current_points: Vec<(u64, Option<u64>, f64)>,
     pub attempts: Vec<Attempt>,
     pub accepted: usize,

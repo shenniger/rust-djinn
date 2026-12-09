@@ -72,7 +72,9 @@ pub fn parse_hash(v: &serde_json::Value) -> Option<u64> {
 /// Paired rounds on one machine type: the yardstick's and the candidate's ns per iteration per round.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct TypeRounds {
+    #[serde(deserialize_with = "crate::stats::nf::vec")]
     pub yard_ns: Vec<f64>,
+    #[serde(deserialize_with = "crate::stats::nf::vec")]
     pub cand_ns: Vec<f64>,
 }
 
@@ -92,9 +94,13 @@ fn is_false(b: &bool) -> bool {
 pub struct Point {
     pub id: u64,
     /// ns per iteration per batch (paired: the candidate's per round)
+    #[serde(deserialize_with = "crate::stats::nf::vec")]
     pub ns_per_iter: Vec<f64>,
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub median_ns: f64,
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub min_ns: f64,
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub max_ns: f64,
     pub iters_per_batch: u64,
     /// what the workload returned: a size to be minimised (`None` for a plain `workload()`)
@@ -103,10 +109,10 @@ pub struct Point {
     #[serde(default, with = "hex_opt", skip_serializing_if = "Option::is_none")]
     pub hash: Option<u64>,
     /// paired: the yardstick's ns per iteration per round
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::stats::nf::vec")]
     pub yard_ns: Vec<f64>,
     /// paired: candidate / yardstick per round (over every machine type, when there are several)
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::stats::nf::vec")]
     pub ratios: Vec<f64>,
     /// paired: the yardstick's size and hash
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,6 +181,16 @@ pub fn median(v: &[f64]) -> f64 {
     s.get(s.len() / 2).copied().unwrap_or(f64::NAN)
 }
 
+/// The smallest and largest finite value, and the median; all zero for none (never ±∞ or NaN, which JSON cannot
+/// carry as numbers).
+pub fn min_med_max(v: &[f64]) -> (f64, f64, f64) {
+    let f: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
+    if f.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    (f.iter().copied().fold(f64::INFINITY, f64::min), median(&f), f.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+}
+
 impl Point {
     /// Paired: the spread of the ratios over the rounds; otherwise of the batches.
     pub fn noise(&self) -> f64 {
@@ -196,12 +212,17 @@ impl Point {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Measurement {
+    #[serde(deserialize_with = "crate::stats::nf::vec")]
     pub ns_per_iter: Vec<f64>,
     /// the sum over the points (the single point's, for a plain workload)
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub median_ns: f64,
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub min_ns: f64,
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub max_ns: f64,
     pub iters_per_batch: u64,
+    #[serde(deserialize_with = "crate::stats::nf::f64")]
     pub total_secs: f64,
     #[serde(default)]
     pub points: Vec<Point>,
@@ -317,8 +338,8 @@ impl Measurement {
                 .map(|p| {
                     let y = p.yard_median();
                     let ns: Vec<f64> = if cand { p.ratios.iter().map(|r| y * r).collect() } else { vec![y; p.ratios.len().max(1)] };
-                    let med = median(&ns);
-                    Point { id: p.id, min_ns: ns.iter().copied().fold(f64::INFINITY, f64::min), max_ns: ns.iter().copied().fold(0.0, f64::max), median_ns: med, ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if cand { p.size } else { p.yard_size }, hash: if cand { p.hash } else { p.yard_hash }, quality: if cand { p.quality } else { p.yard_quality }, ..Default::default() }
+                    let (lo, med, hi) = min_med_max(&ns);
+                    Point { id: p.id, min_ns: lo, max_ns: hi, median_ns: med, ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if cand { p.size } else { p.yard_size }, hash: if cand { p.hash } else { p.yard_hash }, quality: if cand { p.quality } else { p.yard_quality }, ..Default::default() }
                 })
                 .collect();
             Measurement { median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: points.iter().map(|p| p.min_ns).sum(), max_ns: points.iter().map(|p| p.max_ns).sum(), iters_per_batch: self.iters_per_batch, total_secs: self.total_secs, ns_per_iter: Vec::new(), points, paired: false, quality: self.quality.clone(), unpinned: None }
@@ -336,7 +357,8 @@ impl Measurement {
             .iter()
             .map(|p| {
                 let ns = if yardstick { p.yard_ns.clone() } else { p.ns_per_iter.clone() };
-                Point { id: p.id, median_ns: median(&ns), min_ns: ns.iter().copied().fold(f64::INFINITY, f64::min), max_ns: ns.iter().copied().fold(0.0, f64::max), ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if yardstick { p.yard_size } else { p.size }, hash: if yardstick { p.yard_hash } else { p.hash }, quality: if yardstick { p.yard_quality } else { p.quality }, ..Default::default() }
+                let (lo, med, hi) = min_med_max(&ns);
+                Point { id: p.id, median_ns: med, min_ns: lo, max_ns: hi, ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if yardstick { p.yard_size } else { p.size }, hash: if yardstick { p.yard_hash } else { p.hash }, quality: if yardstick { p.yard_quality } else { p.quality }, ..Default::default() }
             })
             .collect();
         let single = points.len() == 1 && points[0].size.is_none();
@@ -857,9 +879,9 @@ pub const PAIRED_PROTOCOL: &str = "abba/1";
 pub struct PairedPoint {
     pub id: u64,
     /// per round (one machine type); may be empty when `types` holds the rounds
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::stats::nf::vec")]
     pub yard_ns: Vec<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::stats::nf::vec")]
     pub cand_ns: Vec<f64>,
     /// per machine type, when the backend measured on several
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1063,11 +1085,12 @@ pub fn paired_measurement(r: &PairedResult, total_secs: f64) -> Result<Measureme
         if ratios.is_empty() {
             return Err(format!("point {} has no paired rounds", pp.id));
         }
+        let (lo, med, hi) = min_med_max(&cand);
         points.push(Point {
             id: pp.id,
-            median_ns: median(&cand),
-            min_ns: cand.iter().copied().fold(f64::INFINITY, f64::min),
-            max_ns: cand.iter().copied().fold(0.0, f64::max),
+            median_ns: med,
+            min_ns: lo,
+            max_ns: hi,
             iters_per_batch: pp.iters,
             size: pp.size,
             hash: pp.hash,

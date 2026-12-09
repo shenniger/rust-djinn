@@ -382,7 +382,10 @@ cargo djinn optimize reject --json   # or discard it
   history records the round as accepted. If the round no longer verifies, it
   stays held and the crate goes back to the checkpoint (exit 1).
 - **`optimize reject`** discards the held round. The crate is already at the
-  checkpoint.
+  checkpoint. A record that cannot be read (corrupt, or truncated) is
+  discarded too: it is moved as it is to
+  `.djinnscratch/optimize/held/unreadable-<time>-rejected.json`, so a bad
+  record never blocks the loop. `pending` and `accept` say so (exit 1).
 - **`optimize pending`** prints the held round.
 
 `accept` and `reject` archive the record under
@@ -481,6 +484,11 @@ In this object:
   measured.
 - `fingerprints` are taken when the round ends. After `accept`, they describe
   the new checkpoint.
+- A number that has no finite value is `null` (JSON has no NaN or infinity).
+  The harness avoids producing them: a point without samples on a side is
+  left out of the statistics, a class whose points all weigh 0 has no entry
+  in `classes`, nothing to compare gives a gain of 0, and an empty side has
+  zero times. A reader should still accept `null` for any float.
 
 **Additions within `cargo-djinn.optimize/1`.** These fields are all optional,
 so a reader of the first version can ignore them.

@@ -137,6 +137,34 @@ fn accept_refuses_a_stale_measurement_and_reject_discards() {
 }
 
 #[test]
+fn an_unreadable_record_never_wedges_the_loop() {
+    let d = mini("corrupt");
+    hold(&d, 6);
+    let p = d.join(".djinnscratch").join("optimize").join("pending.json");
+    // a record as an older cargo-djinn could leave it: NaN written as null where a number is expected
+    let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+    v["stats"] = serde_json::json!({ "method": "weighted", "gain": null, "lo": null, "hi": null, "confidence": 0.95, "resamples": 1, "points": [], "classes": [{ "class": "c", "weight": 0.0, "gain": null, "lo": null, "hi": null }] });
+    fs::write(&p, v.to_string()).unwrap();
+    let (c, out, _) = run(&d, &["optimize", "pending", "--json"]);
+    assert_eq!((c, json(&out)["outcome"].as_str()), (11, Some("held")), "null statistics read back");
+    // a record that is not JSON at all: pending says how to get out, reject discards it
+    fs::write(&p, "{ truncated").unwrap();
+    let (c, out, _) = run(&d, &["optimize", "pending", "--json"]);
+    assert_eq!(c, 1);
+    assert!(json(&out)["message"].as_str().unwrap().contains("optimize reject"));
+    let (c, _, _) = run(&d, &["optimize", "--round", "--agent-cmd", "true"]);
+    assert_eq!(c, 12);
+    let (c, out, _) = run(&d, &["optimize", "reject", "--json"]);
+    assert_eq!((c, json(&out)["outcome"].as_str()), (0, Some("discarded")), "{out}");
+    assert!(!p.exists());
+    let archived: Vec<_> = fs::read_dir(d.join(".djinnscratch/optimize/held")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(archived.iter().any(|n| n.starts_with("unreadable-") && n.ends_with("-rejected.json")), "{archived:?}");
+    let (c, _, _) = run(&d, &["optimize", "pending"]);
+    assert_eq!(c, 0);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
 fn the_command_line_is_checked() {
     let d = mini("cli");
     for args in [&["optimize", "frob"][..], &["verify", "accept"], &["optimize", "--agent", "custom", "--round"], &["optimize", "--agent", "claude", "--agent-cmd", "x", "--round"], &["bench", "--round"], &["optimize", "--judge", "median", "--round"], &["optimize", "--agent-env", "not a name=1", "--round"]] {

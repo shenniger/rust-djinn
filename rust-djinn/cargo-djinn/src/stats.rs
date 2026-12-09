@@ -38,6 +38,29 @@ pub const CLASS_SLACK: f64 = 0.01;
 /// The crate's weights file, in the crate directory.
 pub const WEIGHTS_FILE: &str = "bench-weights.tsv";
 
+/// Floats that may be non-finite in the JSON records. serde_json writes NaN and ±∞ as `null`, and a plain `f64`
+/// field cannot read `null` back, which would make a record (`pending.json`, `optimize.json`) unreadable. These
+/// read `null` as NaN; the producers avoid non-finite values in the first place, so this is the safety net.
+pub mod nf {
+    use serde::{Deserialize, Deserializer};
+    /// An `f64` that may be `null` (read as NaN).
+    pub fn f64<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
+    }
+    /// A list of `f64` whose entries may be `null` (read as NaN).
+    pub fn vec<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+        Ok(Vec::<Option<f64>>::deserialize(d)?.into_iter().map(|x| x.unwrap_or(f64::NAN)).collect())
+    }
+    /// (point, size, median ns) triples whose time may be `null` (the optimize history's `points`).
+    pub fn points<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(u64, Option<u64>, f64)>, D::Error> {
+        Ok(Vec::<(u64, Option<u64>, Option<f64>)>::deserialize(d)?.into_iter().map(|(a, b, c)| (a, b, c.unwrap_or(f64::NAN))).collect())
+    }
+    /// Five quantiles whose entries may be `null`.
+    pub fn quantiles<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[f64; 5]>, D::Error> {
+        Ok(Option::<[Option<f64>; 5]>::deserialize(d)?.map(|q| q.map(|x| x.unwrap_or(f64::NAN))))
+    }
+}
+
 /// One line of the weights file: the point's class and optional own weight.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
@@ -115,10 +138,15 @@ pub struct TypeStat {
     pub machine_type: String,
     pub rounds: usize,
     /// `1 - exp(mean ln(candidate / yardstick))` over the type's rounds, and its bounds
+    #[serde(deserialize_with = "nf::f64")]
     pub gain: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub lo: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub hi: f64,
+    #[serde(default, deserialize_with = "nf::quantiles")]
     pub yard_q: Option<Quantiles>,
+    #[serde(default, deserialize_with = "nf::quantiles")]
     pub cand_q: Option<Quantiles>,
 }
 
@@ -128,9 +156,12 @@ pub struct PointStat {
     pub id: u64,
     pub class: String,
     /// normalised weight in the overall gain (summed: the point's share of the old summed time)
+    #[serde(deserialize_with = "nf::f64")]
     pub weight: f64,
     /// paired: the yardstick's median, and the candidate's estimate (the yardstick's median × the ratio)
+    #[serde(deserialize_with = "nf::f64")]
     pub old_ns: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub new_ns: f64,
     pub old_size: Option<u64>,
     pub new_size: Option<u64>,
@@ -140,24 +171,29 @@ pub struct PointStat {
     #[serde(default, with = "crate::bench::hex_opt", skip_serializing_if = "Option::is_none")]
     pub new_hash: Option<u64>,
     /// `1 - new / old`, and its one-sided bounds
+    #[serde(deserialize_with = "nf::f64")]
     pub gain: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub lo: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub hi: f64,
     /// the samples' interquartile spread over the median, per side (paired: per round)
+    #[serde(deserialize_with = "nf::f64")]
     pub old_spread: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub new_spread: f64,
     /// number of samples per side (unpaired: batches; paired: rounds over every type)
     pub old_batches: usize,
     pub new_batches: usize,
     /// min, 25%, median, 75%, max of each side's samples
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nf::quantiles")]
     pub old_q: Option<Quantiles>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nf::quantiles")]
     pub new_q: Option<Quantiles>,
     /// paired: the spread of the ratios, and the ratios' quantiles
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rounds: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "nf::quantiles")]
     pub ratio_q: Option<Quantiles>,
     /// paired through a wrapper that reports machine types: per type
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -173,9 +209,13 @@ pub struct PointStat {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ClassStat {
     pub class: String,
+    #[serde(deserialize_with = "nf::f64")]
     pub weight: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub gain: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub lo: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub hi: f64,
 }
 
@@ -188,9 +228,13 @@ pub struct Stats {
     #[serde(default)]
     pub paired: bool,
     /// overall gain and its one-sided bounds
+    #[serde(deserialize_with = "nf::f64")]
     pub gain: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub lo: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub hi: f64,
+    #[serde(deserialize_with = "nf::f64")]
     pub confidence: f64,
     pub resamples: usize,
     pub points: Vec<PointStat>,
@@ -294,7 +338,7 @@ struct PointIn {
     types: Vec<(String, Vec<f64>, Vec<f64>, Vec<f64>)>,
 }
 
-fn blank_stat(id: u64) -> PointStat {
+pub(crate) fn blank_stat(id: u64) -> PointStat {
     PointStat { id, class: String::new(), weight: 0.0, old_ns: 0.0, new_ns: 0.0, old_size: None, new_size: None, old_hash: None, new_hash: None, gain: 0.0, lo: 0.0, hi: 0.0, old_spread: 0.0, new_spread: 0.0, old_batches: 0, new_batches: 0, old_q: None, new_q: None, rounds: 0, ratio_q: None, types: Vec::new(), old_quality: None, new_quality: None }
 }
 
@@ -311,8 +355,10 @@ pub fn compare_with(old: &Measurement, new: &Measurement, weights: Option<&BTree
     let ins: Vec<PointIn> = op
         .iter()
         .filter_map(|o| np.iter().find(|n| n.id == o.id).map(|n| (o, n)))
-        .map(|(o, n)| {
-            let (ob, nb) = (batches(o), batches(n));
+        .map(|(o, n)| (o, n, batches(o), batches(n)))
+        // a point without samples on a side has no estimate: left out, as a point on one side only is
+        .filter(|(_, _, ob, nb)| !ob.is_empty() && !nb.is_empty())
+        .map(|(o, n, ob, nb)| {
             let mut st = blank_stat(o.id);
             (st.old_size, st.new_size, st.old_hash, st.new_hash) = (o.size, n.size, o.hash, n.hash);
             (st.old_quality, st.new_quality) = (o.quality, n.quality);
@@ -329,7 +375,7 @@ pub fn compare_paired_with(m: &Measurement, weights: Option<&BTreeMap<u64, Row>>
     let ins: Vec<PointIn> = m
         .points
         .iter()
-        .filter(|p| !p.ratios.is_empty())
+        .filter(|p| !logs(&p.ratios).is_empty() && p.yard_median().is_finite() && p.yard_median() > 0.0)
         .map(|p| {
             let types: Vec<(String, Vec<f64>, Vec<f64>, Vec<f64>)> = p.types.iter().map(|(t, tr)| (t.clone(), logs(&tr.ratios()), tr.yard_ns.clone(), tr.cand_ns.clone())).filter(|t| !t.1.is_empty()).collect();
             let cells: Vec<Vec<f64>> = if types.is_empty() { vec![logs(&p.ratios)] } else { types.iter().map(|t| t.1.clone()).collect() };
@@ -348,6 +394,10 @@ pub fn compare_paired_with(m: &Measurement, weights: Option<&BTreeMap<u64, Row>>
 fn finish(mut ins: Vec<PointIn>, weights: Option<&BTreeMap<u64, Row>>, resamples: usize, seed: u64, paired: bool) -> Stats {
     let ids: Vec<u64> = ins.iter().map(|p| p.id).collect();
     let weighted = weights.is_some();
+    if ins.is_empty() {
+        // nothing to compare: no estimate (`weighted_verdict` rejects), and no NaN in the record
+        return Stats { method: if weighted { "weighted" } else { "summed" }.into(), paired, gain: 0.0, lo: 0.0, hi: 0.0, confidence: CONFIDENCE, resamples, points: Vec::new(), classes: Vec::new() };
+    }
     let mut buf = Vec::new();
     let base: Vec<(f64, f64)> = ins.iter().map(|p| p.samples.eval(None, &mut buf)).collect();
     let resolved = match weights {
@@ -359,7 +409,9 @@ fn finish(mut ins: Vec<PointIn>, weights: Option<&BTreeMap<u64, Row>>, resamples
     };
     let w: Vec<f64> = ids.iter().map(|id| resolved.get(id).map(|x| x.1).unwrap_or(0.0)).collect();
     let class: Vec<String> = ids.iter().map(|id| resolved.get(id).map(|x| x.0.clone()).unwrap_or_default()).collect();
-    let mut classes: Vec<String> = class.clone();
+    // a class whose points all weigh nothing has no estimate (0/0): it is left out of the classes (its points stay,
+    // with weight 0)
+    let mut classes: Vec<String> = class.iter().enumerate().filter(|(i, _)| w[*i] > 0.0).map(|(_, c)| c.clone()).collect();
     classes.sort();
     classes.dedup();
 
@@ -595,6 +647,31 @@ mod tests {
         // within the slack: accepted
         let new = m(vec![pt(1, None, &tight(70.0)), pt(2, None, &tight(70.0)), pt(3, None, &tight(100.5))]);
         assert!(weighted_verdict(&compare(&old, &new, Some(&rows)), 0.03, CLASS_SLACK).is_ok());
+    }
+
+    #[test]
+    fn a_class_of_zero_weight_has_no_estimate_and_no_nan() {
+        // class b's only point weighs 0: the class is left out of the classes, the point stays with weight 0
+        let rows = parse_weights("1\ta\n2\tb\t0\n").unwrap();
+        let old = m(vec![pt(1, None, &[100.0, 101.0, 99.0, 100.0, 100.5]), pt(2, None, &[10.0, 10.1, 9.9, 10.0, 10.0])]);
+        let new = m(vec![pt(1, None, &[80.0, 81.0, 79.0, 80.0, 80.5]), pt(2, None, &[20.0, 20.1, 19.9, 20.0, 20.0])]);
+        let s = compare(&old, &new, Some(&rows));
+        assert_eq!(s.classes.iter().map(|c| c.class.as_str()).collect::<Vec<_>>(), vec!["a"]);
+        assert_eq!(s.points.len(), 2);
+        assert_eq!(s.points[1].weight, 0.0);
+        let text = serde_json::to_string(&s).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(v["gain"].is_number() && v["classes"][0]["gain"].is_number() && v["points"][1]["gain"].is_number(), "{text}");
+        let back: Stats = serde_json::from_str(&text).unwrap();
+        assert!((back.gain - 0.2).abs() < 1e-9);
+        // a point without samples on one side is left out; nothing to compare gives zeros, not NaN
+        let empty = m(vec![Point { id: 1, ..Default::default() }]);
+        let s = compare(&empty, &new, None);
+        assert!(s.points.is_empty() && s.gain == 0.0 && s.lo == 0.0);
+        assert!(weighted_verdict(&s, 0.03, CLASS_SLACK).is_err());
+        // an empty paired side gives zero times, never ±∞
+        let side = crate::bench::Measurement { paired: true, points: vec![Point { id: 1, ratios: vec![1.0], ..Default::default() }], ..Default::default() }.side(true);
+        assert!(side.min_ns.is_finite() && side.median_ns.is_finite());
     }
 
     #[test]
