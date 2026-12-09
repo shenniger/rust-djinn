@@ -255,6 +255,23 @@ fn round_defer_accept_reject() {
     assert_eq!((c, json(&out)["outcome"].as_str()), (0, Some("discarded")));
     let (c, _, _) = run(&dir, &["optimize", "pending"]);
     assert_eq!(c, 0);
+    // Ctrl-C while the round's files are verified: interrupted (exit 14), not a rejection; no cycle counted
+    let cycles = |dir: &Path| -> usize { serde_json::from_str::<serde_json::Value>(&fs::read_to_string(dir.join(".djinnscratch/optimize.json")).unwrap()).unwrap()["attempts"].as_array().unwrap().len() };
+    let n0 = cycles(&dir);
+    let (_, out, _) = run(&dir, &["status", "--json"]);
+    let done0 = json(&out)["optimize"]["cycles_done"].as_u64();
+    let sig = scratch.join("sigint-agent.sh");
+    fs::write(&sig, "#!/bin/bash\ncat > /dev/null\nsol=$(ls -d djinn/solution djinn/verus/solution 2>/dev/null | head -1)\necho \"// sig $(date +%s%N)\" >> $sol/mod.rs\n(sleep 3; kill -INT $DJINN_DRIVER_PID) > /dev/null 2>&1 < /dev/null &\necho done\n").unwrap();
+    Command::new("chmod").arg("+x").arg(&sig).status().unwrap();
+    let (c, out, err) = run(&dir, &["optimize", "--round", "--json", "--min-time", "0.3", "--agent-cmd", sig.to_str().unwrap()]);
+    assert_eq!(c, 14, "{err}");
+    let v = json(&out);
+    assert_eq!((v["outcome"].as_str(), v["round"]["verdict"].as_str()), (Some("interrupted"), Some("interrupted (during the verify)")), "{v}");
+    assert_eq!(cycles(&dir), n0 + 1);
+    let (_, out, _) = run(&dir, &["status", "--json"]);
+    let st = json(&out);
+    assert_eq!(st["checkpoint"], st["solution"], "back at the checkpoint");
+    assert_eq!(st["optimize"]["cycles_done"].as_u64(), done0, "an interrupted round counts no cycle: {st}");
     let _ = fs::remove_dir_all(&scratch);
 }
 

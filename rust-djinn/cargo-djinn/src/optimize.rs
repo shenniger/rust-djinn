@@ -188,6 +188,15 @@ const FULL_POSTMORTEMS: usize = 8;
 /// The verdict of a cycle whose agent stopped on an API error.
 const API_ERROR_VERDICT: &str = "agent stopped on an API error";
 
+/// The verdict of a round Ctrl-C cut short while its files were verified.
+pub const INTERRUPTED_VERIFY: &str = "interrupted (during the verify)";
+
+/// A round Ctrl-C cut short before its verdict (while the agent ran, or during the verify or a measurement); not a
+/// round cut short by its time limit (`interrupted (round time limit: …)`), which used its time.
+pub fn interrupted_by_user(verdict: &str) -> bool {
+    verdict == "interrupted" || verdict.starts_with("interrupted (during")
+}
+
 /// `held::Advice::note` of a `--judge weighted` verdict without `--paired`.
 pub const WEIGHTED_UNPAIRED_NOTE: &str = "advisory: --judge weighted without --paired compares against the run's baseline, measured at another time; drift between the two is not in the interval";
 
@@ -269,9 +278,10 @@ impl OptimizeLog {
         }
     }
     /// The cycles that count toward `--cycles`: every attempt but those the
-    /// agent could not work on (it stopped on an API error).
+    /// agent could not work on (it stopped on an API error) and those Ctrl-C
+    /// cut short before a verdict (`interrupted_by_user`).
     pub fn cycles_done(&self) -> usize {
-        self.attempts.iter().filter(|a| a.verdict != API_ERROR_VERDICT).count()
+        self.attempts.iter().filter(|a| a.verdict != API_ERROR_VERDICT && !interrupted_by_user(&a.verdict)).count()
     }
     /// The number of the next cycle: numbering continues across restarts.
     fn next_cycle(&self) -> usize {
@@ -1606,6 +1616,16 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         let accepted = 'judge: {
             // (1) it must verify, with the agent's files synced from its jail
             let r = verify::verify(cfg, Some(&jail), &mut Log::new(false));
+            // Ctrl-C during the verify (it reaches the verifier's processes too, so a FAIL may be the interrupt's):
+            // interrupted, not a verdict on the round
+            if stop.load(Ordering::SeqCst) {
+                attempt.verdict = INTERRUPTED_VERIFY.into();
+                eprintln!("cycle {cycle}: {} — reverting", attempt.verdict);
+                restore = revert(cfg, "interrupted");
+                log.interrupted = true;
+                code = held::EXIT_INTERRUPTED;
+                break 'judge false;
+            }
             if !r.pass {
                 attempt.verdict = format!("did not verify (stage: {})", r.stage);
                 eprintln!("cycle {cycle}: {}", attempt.verdict);
@@ -1778,6 +1798,15 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             log.save(cfg);
             return Err(e);
         }
+        // interrupted while it was judged (Ctrl-C during the verify or a measurement): no verdict, so no post-mortem,
+        // and the idea goes back to the bank; the round does not count toward `--cycles` (`OptimizeLog::cycles_done`)
+        if code == held::EXIT_INTERRUPTED {
+            rebank(&mut log, idea_id);
+            log.attempts.push(attempt);
+            log.save(cfg);
+            last = Some((code, rec));
+            break;
+        }
         // the checkpoint's latest measurement, for the next round's prompt (`VerifiedStamp`)
         match (&rec.candidate, accepted) {
             (Some(m), _) if m.paired => record_measurement(cfg, &m.side(!accepted)),
@@ -1926,6 +1955,11 @@ mod resume_tests {
         // the API-error cycle does not count toward --cycles; numbering goes on
         assert_eq!(r.cycles_done(), 2);
         assert_eq!(r.next_cycle(), 4);
+        // nor do rounds Ctrl-C cut short before their verdict; a round over its time limit does
+        let mut r = r;
+        r.attempts.extend([attempt(4, "interrupted"), attempt(5, INTERRUPTED_VERIFY), attempt(6, "interrupted (during the measurement)"), attempt(7, "interrupted (round time limit: 1 min)")]);
+        assert_eq!(r.cycles_done(), 3);
+        assert!(interrupted_by_user(INTERRUPTED_VERIFY) && !interrupted_by_user("interrupted (round time limit: 1 min)"));
         assert_eq!(OptimizeLog::default().next_cycle(), 1);
     }
 

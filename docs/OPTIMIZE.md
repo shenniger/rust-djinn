@@ -19,6 +19,11 @@ cargo djinn optimize --cycles 5 --limit 20 --agent claude
 `.djinnscratch/optimize.json`, so a restart resumes and never overspends. The
 crate as it is (it must verify) is re-measured at every start. Ctrl-C stops
 the agent and restores the checkpoint (`.djinnscratch/optimize/checkpoint/`).
+A round that Ctrl-C cuts short before its verdict (while the agent runs, or
+while its files are verified or measured) is recorded as `interrupted`
+(exit 14 with `--round`), gets no post-mortem, returns its idea to the bank,
+and does not count toward `--cycles`. A failed verify or measurement after a
+Ctrl-C is never taken for a rejection.
 
 Each start first confirms the crate with a full `verify`, unless the crate is
 exactly the checkpoint that a verify already PASSed.
@@ -469,7 +474,7 @@ re-measures.
 | 11 | held (`--defer`) | | | a round is held |
 | 12 | refused: a round is held | | | |
 | 13 | `--resume`: refused, the checkpoint moved | refused: stale measurement | | |
-| 14 | interrupted (Ctrl-C, or `--max-minutes`: then resumable) | | | |
+| 14 | interrupted (Ctrl-C, while the agent ran or during the verify or a measurement; or `--max-minutes`: then resumable) | | | |
 | 15 | `--resume`: nothing to resume | nothing held | nothing held | |
 
 `implement` and `clean` also exit 12 while a round is held. Plain `optimize`
