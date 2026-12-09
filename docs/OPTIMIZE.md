@@ -159,7 +159,13 @@ yardstick runner instead of on its own:
   solution, or DIR (a solution directory, or a crate or jail holding one).
 
 Both runners are built from one build slot (`.djinnscratch/bench/slot`) with
-their paths remapped, so the same code gives the same binary. Yardstick
+their paths remapped, so the same code gives the same binary. The slot holds
+the whole crate as the unpaired build sees it, `build.rs` and data files read
+by `include_bytes!` or `include_str!` outside `src/` included. Left out are
+`target/` and `.djinnscratch/` at the top, `.git/`, `.lake/` and
+`node_modules/` at any depth. The manifest is the jail's (absolute paths),
+`bench-data` is a link, and the solution is the runner's own. Files are
+copied only when they changed, so cargo's fingerprints survive. Yardstick
 runners are cached by solution, sources, workload and `RUSTFLAGS`. The
 protocol is `abba/1`:
 

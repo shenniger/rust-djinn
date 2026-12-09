@@ -100,6 +100,40 @@ fn paired_against_a_directory_here_and_through_a_wrapper() {
 }
 
 #[test]
+fn the_paired_build_slot_sees_the_whole_crate() {
+    // a build script and a file read by `include_str!` outside `src/`: the slot must hold both, as the crate does
+    let d = crate_with("slotfiles", "pub fn workload(id: usize) -> usize { crate::solution::work(id); crate::GREETING.len() * id + env!(\"FROM_BUILD\").len() }\n", "", "");
+    fs::create_dir_all(d.join("data")).unwrap();
+    fs::write(d.join("data").join("greeting.txt"), "hello").unwrap();
+    fs::write(d.join("build.rs"), "fn main() { println!(\"cargo:rustc-env=FROM_BUILD=abc\"); println!(\"cargo:rerun-if-changed=build.rs\"); }\n").unwrap();
+    let lib = fs::read_to_string(d.join("src").join("lib.rs")).unwrap();
+    fs::write(d.join("src").join("lib.rs"), format!("{lib}pub const GREETING: &str = include_str!(\"../data/greeting.txt\");\n")).unwrap();
+    // build output and state are not copied
+    fs::create_dir_all(d.join("djinn").join("proofs").join(".lake")).unwrap();
+    fs::write(d.join("djinn").join("proofs").join(".lake").join("big"), "x").unwrap();
+    let slow = d.join("slow");
+    let args = ["bench", "--paired", "--against", slow.to_str().unwrap(), "--rounds", "1", "--min-time", "0.05", "--batches", "1", "--json"];
+    let (c, v, err) = run(&d, &args, &[]);
+    assert_eq!(c, 0, "{err}");
+    // 5 * id + 3
+    assert_eq!(v["measurement"]["points"][1]["size"], 13, "{v}");
+    let slot = d.join(".djinnscratch").join("bench").join("slot").join("crate");
+    assert!(slot.join("build.rs").is_file() && slot.join("data").join("greeting.txt").is_file());
+    assert!(!slot.join("djinn").join("proofs").join(".lake").exists() && !slot.join(".djinnscratch").exists());
+    // a changed data file reaches the slot; a removed one leaves it
+    fs::write(d.join("data").join("greeting.txt"), "hello, world").unwrap();
+    fs::write(d.join("data").join("extra.txt"), "x").unwrap();
+    let (c, v, err) = run(&d, &args, &[]);
+    assert_eq!(c, 0, "{err}");
+    assert_eq!(v["measurement"]["points"][1]["size"], 27, "{v}");
+    fs::remove_file(d.join("data").join("extra.txt")).unwrap();
+    let (c, _, err) = run(&d, &args, &[]);
+    assert_eq!(c, 0, "{err}");
+    assert!(!slot.join("data").join("extra.txt").exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
 fn paired_without_a_checkpoint_is_an_error_in_json() {
     let d = crate_dir("nockpt");
     let (c, v, _) = run(&d, &["bench", "--paired", "--json"], &[]);

@@ -1241,23 +1241,89 @@ fn slot_dir(cfg: &Config) -> PathBuf {
     cfg.state_dir().join("bench").join("slot")
 }
 
+/// Is `rel` (relative to the crate) left out of the build slot's copy (and of the yardstick key's hash of it)? The
+/// build output and state (`target/` and `.djinnscratch/` at the top, `.git/`, `.lake/` and `node_modules/` at any
+/// depth), the manifest (the jail's is written instead), `bench-data` (linked, not copied) and the solution (the
+/// runner's own is put there). Everything else, `build.rs` and files read by `include_bytes!` / `include_str!`
+/// outside `src/` among them, is what the crate builds from, as the unpaired runner (built in place) sees it.
+pub(crate) fn slot_skip(cfg: &Config, rel: &Path) -> bool {
+    let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let top = rel.components().count() == 1;
+    (top && matches!(name.as_str(), "target" | ".djinnscratch" | "Cargo.toml" | "bench-data")) || matches!(name.as_str(), ".git" | ".lake" | "node_modules") || rel == Path::new(&cfg.sol_rel()) || cfg.crate_dir.join(rel) == cfg.state_dir()
+}
+
+/// Make the file `dst` a copy of `src`, unless it holds the same bytes already (cargo's fingerprints go by
+/// modification times: a no-op sync must leave them).
+fn sync_file(src: &Path, dst: &Path) -> Result<(), String> {
+    let (sm, dm) = (fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?, fs::metadata(dst).ok());
+    if let Some(dm) = &dm {
+        // copied earlier and not touched since: the same size, and not newer than the copy
+        if dm.is_file() && dm.len() == sm.len() && matches!((sm.modified(), dm.modified()), (Ok(a), Ok(b)) if a <= b) {
+            return Ok(());
+        }
+        if dm.is_file() && dm.len() == sm.len() && fs::read(src).ok() == fs::read(dst).ok() {
+            return Ok(());
+        }
+        if dm.is_dir() {
+            fs::remove_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        }
+    }
+    fs::copy(src, dst).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))
+}
+
+/// Mirror the crate's tree under `rel` into `dst_root` (`slot_skip` aside): files copied when changed, entries the
+/// crate no longer has removed. Skipped entries in the slot (the manifest, the solution, the `bench-data` link) are
+/// left to their own sync.
+fn mirror(cfg: &Config, dst_root: &Path, rel: &Path) -> Result<(), String> {
+    let (src, dst) = (cfg.crate_dir.join(rel), dst_root.join(rel));
+    if dst.is_file() || fs::symlink_metadata(&dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        fs::remove_file(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    }
+    fs::create_dir_all(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    let mut names = std::collections::BTreeSet::new();
+    for e in fs::read_dir(&src).map_err(|e| format!("{}: {e}", src.display()))?.flatten() {
+        let r = rel.join(e.file_name());
+        if slot_skip(cfg, &r) {
+            continue;
+        }
+        names.insert(e.file_name());
+        let p = e.path();
+        if p.is_dir() {
+            mirror(cfg, dst_root, &r)?;
+        } else if p.is_file() {
+            sync_file(&p, &dst_root.join(&r))?;
+        }
+    }
+    for e in fs::read_dir(&dst).map_err(|e| format!("{}: {e}", dst.display()))?.flatten() {
+        let r = rel.join(e.file_name());
+        if names.contains(&e.file_name()) || slot_skip(cfg, &r) {
+            continue;
+        }
+        let p = e.path();
+        let gone = if p.is_dir() && !fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false) { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
+        gone.map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
 /// Bring `<slot>/crate` in line with the crate, with `solution` as its solution: the jail's manifest (absolute
-/// paths, the build gate off), `src/`, `Cargo.lock`, `bench-data` (a link) and the solution; each only when changed.
+/// paths, the build gate off), the whole crate as `slot_skip` has it (`src/`, `build.rs`, `Cargo.lock`, data
+/// files...), `bench-data` (a link) and the solution; each only when changed.
 fn sync_slot(cfg: &Config, slot: &Path, solution: &Path) -> Result<(), String> {
     let dst = slot.join("crate");
     fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
     let manifest = if cfg.in_jail { fs::read_to_string(cfg.crate_dir.join("Cargo.toml")).map_err(|e| e.to_string())? } else { crate::jail::jail_cargo_toml(cfg)? };
     write_if_changed(&dst.join("Cargo.toml"), &manifest)?;
-    sync_if_changed(&cfg.crate_dir.join("src"), &dst.join("src"))?;
-    if cfg.crate_dir.join("Cargo.lock").exists() {
-        sync_if_changed(&cfg.crate_dir.join("Cargo.lock"), &dst.join("Cargo.lock"))?;
-    }
+    mirror(cfg, &dst, Path::new(""))?;
     if let Ok(real) = cfg.crate_dir.join("bench-data").canonicalize() {
         let link = dst.join("bench-data");
         if fs::read_link(&link).ok().as_deref() != Some(real.as_path()) {
             let _ = fs::remove_file(&link);
             let _ = std::os::unix::fs::symlink(&real, &link);
         }
+    }
+    if let Some(p) = dst.join(cfg.sol_rel()).parent() {
+        fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     sync_if_changed(solution, &dst.join(cfg.sol_rel()))
 }
