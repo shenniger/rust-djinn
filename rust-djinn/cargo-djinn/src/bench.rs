@@ -1392,7 +1392,14 @@ pub fn build_slot_runner(cfg: &Config, solution: &Path, dest: &Path, log: &mut d
 /// FNV-1a over what the build slot copies of the crate (`slot_skip`), by relative path and content, and the
 /// crate's own manifest.
 fn slot_inputs_hash(cfg: &Config) -> String {
-    fn walk(cfg: &Config, rel: &Path, h: &mut crate::held::Fnv) {
+    crate_inputs_hash(cfg, false)
+}
+
+/// `slot_inputs_hash`; with `without_work_dirs`, the Djinn work directories (the solution, the proofs, the
+/// verifier's report and generated code) left out too: what the workload's own code is built from
+/// (`held::workload_fingerprint`).
+pub(crate) fn crate_inputs_hash(cfg: &Config, without_work_dirs: bool) -> String {
+    fn walk(cfg: &Config, rel: &Path, h: &mut crate::held::Fnv, without_work_dirs: bool) {
         let mut es: Vec<std::ffi::OsString> = fs::read_dir(cfg.crate_dir.join(rel)).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
         es.sort();
         for n in es {
@@ -1401,8 +1408,11 @@ fn slot_inputs_hash(cfg: &Config) -> String {
                 continue;
             }
             let p = cfg.crate_dir.join(&r);
+            if without_work_dirs && (p == cfg.work_dir || p == cfg.verus_dir) {
+                continue;
+            }
             if p.is_dir() {
-                walk(cfg, &r, h);
+                walk(cfg, &r, h, without_work_dirs);
             } else if let Ok(b) = fs::read(&p) {
                 h.eat(r.to_string_lossy().as_bytes());
                 h.eat(&[0]);
@@ -1414,7 +1424,7 @@ fn slot_inputs_hash(cfg: &Config) -> String {
     let mut h = crate::held::Fnv::new();
     h.eat(&fs::read(cfg.crate_dir.join("Cargo.toml")).unwrap_or_default());
     h.eat(&[0xff]);
-    walk(cfg, Path::new(""), &mut h);
+    walk(cfg, Path::new(""), &mut h, without_work_dirs);
     h.hex()
 }
 

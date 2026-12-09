@@ -226,6 +226,21 @@ fn round_defer_accept_reject() {
     assert_eq!(c, 13);
     assert_eq!(json(&out)["stale"][0]["what"], "candidate");
     fs::write(&sol, &orig).unwrap();
+    // the checkpoint cannot be written (the optimize directory read-only): accept fails, the old checkpoint and the
+    // crate stand, the round stays held, and a retry lands it
+    let (_, out, _) = run(&dir, &["status", "--json"]);
+    let before = json(&out);
+    let opt = dir.join(".djinnscratch").join("optimize");
+    Command::new("chmod").arg("a-w").arg(&opt).status().unwrap();
+    let (c, out, err) = run(&dir, &["optimize", "accept", "--json"]);
+    Command::new("chmod").arg("u+w").arg(&opt).status().unwrap();
+    assert_eq!(c, 1, "{err}");
+    let v = json(&out);
+    assert!(v["message"].as_str().unwrap().contains("still held"), "{v}");
+    let (_, out, _) = run(&dir, &["status", "--json"]);
+    let after = json(&out);
+    assert_eq!((&after["checkpoint"], &after["solution"]), (&before["checkpoint"], &before["checkpoint"]), "{after}");
+    assert_eq!(after["pending"]["cycle"], before["pending"]["cycle"]);
     // accept lands it
     let (c, out, err) = run(&dir, &["optimize", "accept", "--json"]);
     assert_eq!(c, 0, "{err}");

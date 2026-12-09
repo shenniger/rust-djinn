@@ -189,6 +189,34 @@ pub fn toolchain_parts(cfg: &Config) -> BTreeMap<String, String> {
     parts
 }
 
+/// What the workload's own code is built from, beyond the solution and proofs (the `solution` and `candidate`
+/// fingerprints) and the toolchain: the crate's manifest, `Cargo.lock`, `src/` (the workload module among them),
+/// `build.rs` and other files the build slot copies (`bench::crate_inputs_hash`, the Djinn work directories left
+/// out), the Djinn dependencies (as `optimize::spec_fingerprint` has them), and `bench-data` by name, size and
+/// modification time (it may be large).
+pub fn workload_fingerprint(cfg: &Config) -> String {
+    fn walk(p: &Path, root: &Path, h: &mut Fnv) {
+        let mut names: Vec<PathBuf> = fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        names.sort();
+        for n in names {
+            if n.is_dir() {
+                walk(&n, root, h);
+            } else if let Ok(m) = fs::metadata(&n) {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+                h.eat(format!("{} {} {t}", n.strip_prefix(root).unwrap_or(&n).display(), m.len()).as_bytes());
+                h.eat(&[0xff]);
+            }
+        }
+    }
+    let mut h = Fnv::new();
+    h.eat(crate::bench::crate_inputs_hash(cfg, true).as_bytes());
+    h.eat(optimize::deps_fingerprint(cfg).as_bytes());
+    if let Ok(bd) = cfg.crate_dir.join("bench-data").canonicalize() {
+        walk(&bd, &bd, &mut h);
+    }
+    h.hex()
+}
+
 /// One fingerprint over all the parts.
 pub fn toolchain_fingerprint(parts: &BTreeMap<String, String>) -> String {
     let mut h = Fnv::new();
@@ -213,18 +241,22 @@ pub struct Fingerprints {
     /// `toolchain_fingerprint` of `toolchain_parts`
     pub toolchain: String,
     pub toolchain_parts: BTreeMap<String, String>,
+    /// `workload_fingerprint`: the workload's own code, the crate's sources and data, the dependencies (absent in
+    /// records of older versions: not checked)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workload: String,
 }
 
 impl Fingerprints {
     /// Taken at the end of a round (the crate back at the checkpoint, or the checkpoint updated).
     pub fn take(cfg: &Config, candidate: String) -> Fingerprints {
         let parts = toolchain_parts(cfg);
-        Fingerprints { checkpoint: checkpoint_fingerprint(cfg), solution: crate_fingerprint(cfg), candidate, toolchain: toolchain_fingerprint(&parts), toolchain_parts: parts }
+        Fingerprints { checkpoint: checkpoint_fingerprint(cfg), solution: crate_fingerprint(cfg), candidate, toolchain: toolchain_fingerprint(&parts), toolchain_parts: parts, workload: workload_fingerprint(cfg) }
     }
 }
 
-/// What changed since `fp` was taken, one entry per thing (`checkpoint`, `solution`, `candidate`, `toolchain`),
-/// each with what it means.
+/// What changed since `fp` was taken, one entry per thing (`checkpoint`, `solution`, `candidate`, `workload`,
+/// `toolchain`), each with what it means.
 pub fn stale(cfg: &Config, fp: &Fingerprints, jail: &Path) -> Vec<(String, String)> {
     let mut v = Vec::new();
     if checkpoint_fingerprint(cfg) != fp.checkpoint {
@@ -237,6 +269,9 @@ pub fn stale(cfg: &Config, fp: &Fingerprints, jail: &Path) -> Vec<(String, Strin
         v.push(("candidate".into(), format!("the round's jail {} is gone", jail.display())));
     } else if jail_fingerprint(cfg, jail) != fp.candidate {
         v.push(("candidate".into(), format!("the files in the round's jail {} changed since they were measured", jail.display())));
+    }
+    if !fp.workload.is_empty() && workload_fingerprint(cfg) != fp.workload {
+        v.push(("workload".into(), "the workload's code, the crate's other sources or data (src/, Cargo.toml, Cargo.lock, build.rs, bench-data) or a Djinn dependency changed since the round was measured".into()));
     }
     let mut parts = toolchain_parts(cfg);
     // a record of an older version has fewer parts: the ones it has are compared
@@ -406,11 +441,18 @@ pub fn pending_refusal(cfg: &Config, what: &str) -> Option<String> {
     Some(format!("refused: {which} is held; `{what}` would change the checkpoint under it. Run `cargo djinn optimize accept` or `cargo djinn optimize reject` first (`optimize pending` shows it)."))
 }
 
-/// Move the held record into the archive with its decision.
+/// Move the held record into the archive with its decision: the archive copy is written first, and the record
+/// removed only once that succeeded.
 fn archive(cfg: &Config, r: &RoundRecord, decision: &str) -> Result<(), String> {
     let d = held_archive(cfg);
-    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    let _ = fs::write(d.join(format!("{:04}-{decision}.json", r.cycle)), serde_json::to_string_pretty(r).unwrap_or_default());
+    fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    let dst = d.join(format!("{:04}-{decision}.json", r.cycle));
+    let text = serde_json::to_string_pretty(r).map_err(|e| e.to_string())?;
+    let tmp = dst.with_extension("json.tmp");
+    fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, &dst)).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", dst.display())
+    })?;
     fs::remove_file(pending_path(cfg)).map_err(|e| format!("{}: {e}", pending_path(cfg).display()))
 }
 
@@ -573,8 +615,18 @@ pub fn accept(cfg: &Config, json: bool) -> u8 {
         );
         return finish(Report::new("accept", EXIT_ERROR, msg, Some(r)), json);
     }
+    // the checkpoint is replaced atomically (`optimize::checkpoint`): on failure the old one stands, the crate goes
+    // back to it, and the round stays held for a retry
     if let Err(e) = optimize::checkpoint(cfg) {
-        return finish(Report::new("accept", EXIT_ERROR, format!("the round verifies, but the checkpoint could not be written: {e}"), Some(r)), json);
+        let back = optimize::revert(cfg, "accept: the checkpoint could not be written");
+        let msg = format!(
+            "the round verifies, but the checkpoint could not be written: {e}; {}; the round is still held: retry `optimize accept`, or `optimize reject` it",
+            match back {
+                Ok(()) => "the old checkpoint is unchanged and the crate is back at it".to_string(),
+                Err(e2) => format!("the old checkpoint is unchanged, but restoring the crate to it failed too: {e2}"),
+            }
+        );
+        return finish(Report::new("accept", EXIT_ERROR, msg, Some(r)), json);
     }
     optimize::record_verified(cfg);
     if let Some(c) = r.candidate.as_ref().filter(|c| c.paired) {
@@ -745,7 +797,7 @@ mod tests {
             verdict: "held (advice: accept)".into(),
             held: true,
             advice: Some(Advice { accept: true, verdict: "accepted (5.0% better)".into(), gain: Some(0.05), judge: "default".into(), threshold: 0.03, ..Default::default() }),
-            fingerprints: Some(Fingerprints { checkpoint: "a".into(), solution: "a".into(), candidate: "b".into(), toolchain: "c".into(), toolchain_parts: BTreeMap::new() }),
+            fingerprints: Some(Fingerprints { checkpoint: "a".into(), solution: "a".into(), candidate: "b".into(), toolchain: "c".into(), toolchain_parts: BTreeMap::new(), workload: String::new() }),
             ..Default::default()
         };
         let back: RoundRecord = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();

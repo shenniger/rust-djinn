@@ -530,15 +530,38 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Save the (verified) solution and proofs as the last known-good state.
+/// Save the (verified) solution and proofs as the last known-good state. Atomic: the new checkpoint is written
+/// beside the old one (`checkpoint.new`) and swapped in by renames, so a failure at any point leaves the old
+/// checkpoint as it was.
 pub(crate) fn checkpoint(cfg: &Config) -> Result<(), String> {
     let d = checkpoint_dir(cfg);
-    let _ = fs::remove_dir_all(&d);
-    copy_tree(&cfg.solution_dir(), &d.join("solution"))?;
-    copy_tree(&cfg.proof_main(), &d.join("Proofs.main"))?;
-    if cfg.proof_helpers().is_dir() {
-        copy_tree(&cfg.proof_helpers(), &d.join("Proofs"))?;
+    let (new, old) = (d.with_extension("new"), d.with_extension("old"));
+    let _ = fs::remove_dir_all(&new);
+    let written = (|| -> Result<(), String> {
+        copy_tree(&cfg.solution_dir(), &new.join("solution"))?;
+        copy_tree(&cfg.proof_main(), &new.join("Proofs.main"))?;
+        if cfg.proof_helpers().is_dir() {
+            copy_tree(&cfg.proof_helpers(), &new.join("Proofs"))?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_dir_all(&new);
+        return Err(format!("writing {}: {e}", new.display()));
     }
+    let _ = fs::remove_dir_all(&old);
+    if d.exists() {
+        if let Err(e) = fs::rename(&d, &old) {
+            let _ = fs::remove_dir_all(&new);
+            return Err(format!("{}: {e}", d.display()));
+        }
+    }
+    if let Err(e) = fs::rename(&new, &d) {
+        let _ = fs::rename(&old, &d);
+        let _ = fs::remove_dir_all(&new);
+        return Err(format!("{}: {e}", new.display()));
+    }
+    let _ = fs::remove_dir_all(&old);
     Ok(())
 }
 
@@ -606,15 +629,39 @@ pub fn verified_path(cfg: &Config) -> PathBuf {
 /// features, manifest, `src/`, specification files, `report.toml` and solution. Read from disk, never from an
 /// expansion, so the same files give the same fingerprint in every process.
 pub fn spec_fingerprint(cfg: &Config) -> String {
-    fn eat_file(h: &mut crate::held::Fnv, label: &str, p: &Path) {
-        h.eat(label.as_bytes());
+    let mut h = crate::held::Fnv::new();
+    for (p, b) in verify::source_snapshot(cfg) {
+        h.eat(cfg.rel(&p).as_bytes());
         h.eat(&[0]);
-        match fs::read(p) {
-            Ok(b) => h.eat(&b),
-            Err(_) => h.eat(b"(absent)"),
-        }
+        h.eat(&b);
         h.eat(&[0xff]);
     }
+    for f in cfg.spec_sources() {
+        eat_file(&mut h, &cfg.rel(&f.path), &f.path);
+    }
+    eat_deps_of(&mut h, cfg);
+    h.hex()
+}
+
+/// The Djinn dependencies (recursively): name, version, features, manifest, `src/`, specification files,
+/// `report.toml` and solution. Part of `spec_fingerprint` and of `held::workload_fingerprint`.
+pub(crate) fn deps_fingerprint(cfg: &Config) -> String {
+    let mut h = crate::held::Fnv::new();
+    eat_deps_of(&mut h, cfg);
+    h.hex()
+}
+
+fn eat_file(h: &mut crate::held::Fnv, label: &str, p: &Path) {
+    h.eat(label.as_bytes());
+    h.eat(&[0]);
+    match fs::read(p) {
+        Ok(b) => h.eat(&b),
+        Err(_) => h.eat(b"(absent)"),
+    }
+    h.eat(&[0xff]);
+}
+
+fn eat_deps_of(h: &mut crate::held::Fnv, cfg: &Config) {
     fn eat_tree(h: &mut crate::held::Fnv, root: &Path, d: &Path) {
         let mut names: Vec<PathBuf> = fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect();
         names.sort();
@@ -639,21 +686,10 @@ pub fn spec_fingerprint(cfg: &Config) -> String {
             eat_deps(h, &d.deps);
         }
     }
-    let mut h = crate::held::Fnv::new();
-    for (p, b) in verify::source_snapshot(cfg) {
-        h.eat(cfg.rel(&p).as_bytes());
-        h.eat(&[0]);
-        h.eat(&b);
-        h.eat(&[0xff]);
-    }
-    for f in cfg.spec_sources() {
-        eat_file(&mut h, &cfg.rel(&f.path), &f.path);
-    }
     match &cfg.deps_error {
         Some(e) => h.eat(format!("deps error: {e}").as_bytes()),
-        None => eat_deps(&mut h, &cfg.deps),
+        None => eat_deps(h, &cfg.deps),
     }
-    h.hex()
 }
 
 fn exe_id() -> String {
@@ -1980,6 +2016,62 @@ mod resume_tests {
         record_verified(&cfg);
         let s = verified_unchanged(&cfg).unwrap();
         assert!(s.measurement.is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_checkpoint_write_leaves_the_old_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, cfg) = verified_mini("ckfail");
+        let before = crate::held::checkpoint_fingerprint(&cfg);
+        fs::write(cfg.solution_dir().join("mod.rs"), "// v2\n").unwrap();
+        // the optimize directory read-only: the new checkpoint cannot be staged beside the old
+        let opt = checkpoint_dir(&cfg).parent().unwrap().to_path_buf();
+        fs::set_permissions(&opt, fs::Permissions::from_mode(0o555)).unwrap();
+        let r = checkpoint(&cfg);
+        fs::set_permissions(&opt, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.is_err());
+        assert_eq!(crate::held::checkpoint_fingerprint(&cfg), before, "the old checkpoint stands");
+        assert!(!checkpoint_dir(&cfg).with_extension("new").exists());
+        // a retry works
+        checkpoint(&cfg).unwrap();
+        assert_ne!(crate::held::checkpoint_fingerprint(&cfg), before);
+        assert_eq!(crate::held::checkpoint_fingerprint(&cfg), crate::held::crate_fingerprint(&cfg));
+        assert!(!checkpoint_dir(&cfg).with_extension("old").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_held_staleness_check_sees_the_workloads_own_code() {
+        let (d, cfg) = verified_mini("wlstale");
+        let jail = d.join("jail");
+        fs::create_dir_all(&jail).unwrap();
+        let fp = crate::held::Fingerprints::take(&cfg, crate::held::jail_fingerprint(&cfg, &jail));
+        assert!(!fp.workload.is_empty());
+        assert!(crate::held::stale(&cfg, &fp, &jail).is_empty());
+        // the workload module changes: stale, as `workload`
+        fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() { let _ = 1; } }\n").unwrap();
+        let st = crate::held::stale(&cfg, &fp, &jail);
+        assert!(st.iter().any(|(w, _)| w == "workload"), "{st:?}");
+        fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() {} }\n").unwrap();
+        assert!(crate::held::stale(&cfg, &fp, &jail).is_empty());
+        // Cargo.lock and bench-data count; the verifier's outputs in the work directory do not
+        fs::write(d.join("Cargo.lock"), "# lock\n").unwrap();
+        assert!(crate::held::stale(&cfg, &fp, &jail).iter().any(|(w, _)| w == "workload"));
+        fs::remove_file(d.join("Cargo.lock")).unwrap();
+        fs::create_dir_all(d.join("bench-data")).unwrap();
+        fs::write(d.join("bench-data").join("in.bin"), "x").unwrap();
+        assert!(crate::held::stale(&cfg, &fp, &jail).iter().any(|(w, _)| w == "workload"));
+        fs::remove_dir_all(d.join("bench-data")).unwrap();
+        fs::write(cfg.work_dir.join("report-extra.toml"), "x").unwrap();
+        assert!(crate::held::stale(&cfg, &fp, &jail).is_empty());
+        // a record of an older version (no workload fingerprint, fewer toolchain parts) is not stale for that
+        let mut old = fp.clone();
+        old.workload.clear();
+        old.toolchain_parts.remove("runner");
+        old.toolchain_parts.remove("features");
+        fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() { let _ = 2; } }\n").unwrap();
+        assert!(crate::held::stale(&cfg, &old, &jail).is_empty());
         let _ = fs::remove_dir_all(&d);
     }
 

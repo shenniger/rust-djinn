@@ -416,7 +416,11 @@ cargo djinn optimize reject --json   # or discard it
   The jail's files are synced into the crate and the full `verify` runs
   against the checkpoint. On PASS the files become the checkpoint, and the
   history records the round as accepted. If the round no longer verifies, it
-  stays held and the crate goes back to the checkpoint (exit 1).
+  stays held and the crate goes back to the checkpoint (exit 1). Landing is
+  transactional: the new checkpoint is written beside the old one and
+  swapped in by renames. If it cannot be written, the old checkpoint is
+  unchanged, the crate goes back to it, and the round stays held (exit 1), so
+  a retry of `accept` (or a `reject`) works.
 - **`optimize reject`** discards the held round. The crate is already at the
   checkpoint. A record that cannot be read (corrupt, or truncated) is
   discarded too: it is moved as it is to
@@ -426,6 +430,8 @@ cargo djinn optimize reject --json   # or discard it
 
 `accept` and `reject` archive the record under
 `.djinnscratch/optimize/held/<cycle>-accepted.json` or `-rejected.json`.
+The archive copy is written first; `pending.json` is removed only after
+that succeeded.
 
 **One held round at a time.** While a round is held, the following commands
 refuse with exit 12:
@@ -444,6 +450,7 @@ has changed, and names what changed:
 | `checkpoint` | the checkpoint is not the one the round was measured against |
 | `solution` | the crate's solution or proofs differ from the checkpoint the round left them at (a manual edit) |
 | `candidate` | the jail's solution or proofs changed after they were measured, or the jail is gone |
+| `workload` | the workload's own code or the crate's other inputs changed: `Cargo.toml`, `Cargo.lock`, `src/`, `build.rs` and other files the build slot copies (the Djinn work directory aside), a Djinn dependency, or `bench-data` (by name, size and modification time). Not checked for records of older versions. |
 | `toolchain` | `rustc -vV`, `cargo -V`, `RUSTFLAGS`, the release profile, the workload's definition, `--features` / `--no-default-features` (part `features`), the generated runner's templates or cargo-djinn's version (part `runner`), or the verifier's toolchain (Lean's `lean-toolchain`, the Charon and Aeneas binaries; or the Verus binary) changed. The detail names the parts. A record from an older cargo-djinn is compared on the parts it has. |
 
 Each fingerprint is an FNV-1a hash over relative paths and contents, the same
@@ -504,6 +511,7 @@ standard error.
     "cost": { "usd": 1.23, "estimate": false, "tokens_in": 120000, "tokens_out": 9000, "elapsed_secs": 840 },
     "fingerprints": { "checkpoint": "5057599d0748ab74", "solution": "5057599d0748ab74",
                       "candidate": "bda0c2566256bf8f", "toolchain": "fa60f975c1f642a6",
+                      "workload": "0c1d5e7a9b3f2468",
                       "toolchain_parts": { "rustc": "...", "cargo": "...", "lean": "...", ... } }
   },
   "stale": [],                   // accept refused as stale: { "what", "detail" } per change
@@ -563,6 +571,7 @@ so a reader of the first version can ignore them.
     type `{ "machine_type", "rounds", "gain", "lo", "hi", "yard_q",
     "cand_q" }`;
   - `old_quality` and `new_quality`, when the workload reports quality.
+- `round.fingerprints.workload`, and the `stale[].what` value `workload`.
 - `round.stats.paired`.
 - `round.stats.interval` (`"t"`: Student's t on the bootstrap standard
   error) and `round.stats.samples` (the fewest samples of any part of the
