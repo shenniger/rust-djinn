@@ -184,7 +184,9 @@ therefore never staler than `accept` allows. The protocol is `abba/1`:
 - each side's time in a round is the faster of its two runs, and the round's
   ratio is candidate over yardstick.
 
-Machine drift between rounds cancels in the ratio.
+Machine drift between rounds cancels in the ratio. When a run fails at one
+point, no further points are started, the other points stop after their
+current run, and the job returns the error once every worker has finished.
 
 ### Unpinned runs
 

@@ -992,6 +992,9 @@ fn have_taskset() -> bool {
     Command::new("taskset").arg("-V").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+/// A paired job's worker stopped because another one failed.
+const CANCELLED: &str = "cancelled: another point of the paired job failed";
+
 /// Run a paired job here (`abba/1`): per point, on its own pinned core, `rounds` rounds of y c c y. Output files go
 /// to `dir`.
 pub fn run_paired_job(job: &PairedJob, dir: &Path, log: &mut dyn FnMut(&str)) -> Result<PairedResult, String> {
@@ -1018,46 +1021,84 @@ pub fn run_paired_job(job: &PairedJob, dir: &Path, log: &mut dyn FnMut(&str)) ->
         job.batches.max(1)
     ));
     let queue = std::sync::Arc::new(std::sync::Mutex::new(job.points.clone()));
+    // set by the first worker that fails: the queue hands out no more points and the others stop after their
+    // current run, so a failed point does not leave the rest of the job running
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut handles = Vec::new();
     for w in 0..workers {
-        let (queue, job, dir) = (queue.clone(), job.clone(), dir.to_path_buf());
+        let (queue, job, dir, cancel) = (queue.clone(), job.clone(), dir.to_path_buf(), cancel.clone());
         let cpu = if pin { cores.get(w).copied() } else { None };
         handles.push(std::thread::spawn(move || -> Result<Vec<PairedPoint>, String> {
+            let cancelled = || cancel.load(std::sync::atomic::Ordering::SeqCst);
             let mut out = Vec::new();
-            loop {
-                let Some(id) = ({ let mut q = queue.lock().unwrap(); if q.is_empty() { None } else { Some(q.remove(0)) } }) else { return Ok(out) };
-                let one = |exe: &Path, tag: &str| -> Result<RunnerPoint, String> {
-                    let mut cmd = match cpu {
-                        Some(c) => {
-                            let mut t = Command::new("taskset");
-                            t.arg("-c").arg(c.to_string()).arg(exe);
-                            t
+            let r = (|| -> Result<(), String> {
+                loop {
+                    if cancelled() {
+                        return Ok(());
+                    }
+                    let Some(id) = ({ let mut q = queue.lock().unwrap_or_else(|e| e.into_inner()); if q.is_empty() { None } else { Some(q.remove(0)) } }) else { return Ok(()) };
+                    let one = |exe: &Path, tag: &str| -> Result<RunnerPoint, String> {
+                        if cancelled() {
+                            return Err(CANCELLED.into());
                         }
-                        None => Command::new(exe),
+                        let mut cmd = match cpu {
+                            Some(c) => {
+                                let mut t = Command::new("taskset");
+                                t.arg("-c").arg(c.to_string()).arg(exe);
+                                t
+                            }
+                            None => Command::new(exe),
+                        };
+                        cmd.arg(format!("{}", job.min_time)).arg(format!("{}", job.batches.max(1))).arg("1").arg(id.to_string());
+                        let text = run_logged(cmd, &dir, tag)?;
+                        let (pts, _) = parse_runner(&last_json(&text)?)?;
+                        pts.into_iter().find(|p| p.id == id).ok_or_else(|| format!("the runner did not measure point {id}"))
                     };
-                    cmd.arg(format!("{}", job.min_time)).arg(format!("{}", job.batches.max(1))).arg("1").arg(id.to_string());
-                    let text = run_logged(cmd, &dir, tag)?;
-                    let (pts, _) = parse_runner(&last_json(&text)?)?;
-                    pts.into_iter().find(|p| p.id == id).ok_or_else(|| format!("the runner did not measure point {id}"))
-                };
-                let (yt, ct) = (format!("paired-{id}-y"), format!("paired-{id}-c"));
-                let mut p = PairedPoint { id, ..Default::default() };
-                for _ in 0..job.rounds.max(1) {
-                    let y1 = one(&job.yardstick, &yt)?;
-                    let c1 = one(&job.candidate, &ct)?;
-                    let c2 = one(&job.candidate, &ct)?;
-                    let y2 = one(&job.yardstick, &yt)?;
-                    p.cand_ns.push(median(&c1.ns).min(median(&c2.ns)));
-                    p.yard_ns.push(median(&y1.ns).min(median(&y2.ns)));
-                    (p.size, p.yard_size, p.hash, p.yard_hash, p.iters) = (c1.size, y1.size, c1.hash, y1.hash, c1.iters);
+                    let (yt, ct) = (format!("paired-{id}-y"), format!("paired-{id}-c"));
+                    let mut p = PairedPoint { id, ..Default::default() };
+                    for _ in 0..job.rounds.max(1) {
+                        let y1 = one(&job.yardstick, &yt)?;
+                        let c1 = one(&job.candidate, &ct)?;
+                        let c2 = one(&job.candidate, &ct)?;
+                        let y2 = one(&job.yardstick, &yt)?;
+                        p.cand_ns.push(median(&c1.ns).min(median(&c2.ns)));
+                        p.yard_ns.push(median(&y1.ns).min(median(&y2.ns)));
+                        (p.size, p.yard_size, p.hash, p.yard_hash, p.iters) = (c1.size, y1.size, c1.hash, y1.hash, c1.iters);
+                    }
+                    out.push(p);
                 }
-                out.push(p);
+            })();
+            match r {
+                Ok(()) => Ok(out),
+                Err(e) => {
+                    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err(e)
+                }
             }
         }));
     }
+    // every worker is joined before returning, whatever happened; the first real error wins (a worker that stopped
+    // because another failed reports `CANCELLED`)
     let mut points: Vec<PairedPoint> = Vec::new();
+    let mut first_err: Option<String> = None;
     for h in handles {
-        points.extend(h.join().map_err(|_| "a measurement thread panicked".to_string())??);
+        match h.join() {
+            Ok(Ok(ps)) => points.extend(ps),
+            Ok(Err(e)) => {
+                if first_err.as_deref().map_or(true, |f| f == CANCELLED) {
+                    first_err = Some(e);
+                }
+            }
+            Err(_) => {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                if first_err.as_deref().map_or(true, |f| f == CANCELLED) {
+                    first_err = Some("a measurement thread panicked".into());
+                }
+            }
+        }
+    }
+    if let Some(e) = first_err {
+        return Err(e);
     }
     points.sort_by_key(|p| p.id);
     if let Some(u) = &job.unpinned {
@@ -1613,6 +1654,31 @@ mod tests {
     fn cpu_lists_parse() {
         assert_eq!(parse_cpu_list("0-2,5, 7-8"), vec![0, 1, 2, 5, 7, 8]);
         assert!(!physical_cores().is_empty());
+    }
+
+    #[test]
+    fn a_failed_point_stops_the_paired_job() {
+        // point 1 fails at once; the others are slow. The job must fail, hand out no more points, and have joined
+        // every worker when it returns (nothing runs after it)
+        let d = std::env::temp_dir().join(format!("djinn-paired-cancel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let count = d.join("runs");
+        let p = d.join("r.sh");
+        fs::write(&p, format!("#!/bin/sh\necho $4 >> {c}\n[ \"$4\" = 1 ] && {{ echo boom >&2; exit 3; }}\nsleep 0.3\necho '{{\"points\":[{{\"id\":'$4',\"iters\":1,\"ns_per_iter\":[1]}}],\"total_secs\":0}}'\n", c = count.display())).unwrap();
+        Command::new("chmod").arg("+x").arg(&p).status().unwrap();
+        let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: p.clone(), candidate: p.clone(), min_time: 0.0, batches: 1, rounds: 5, jobs: 2, points: vec![1, 2, 3, 4, 5, 6], unpinned: None };
+        let t = std::time::Instant::now();
+        let e = run_paired_job(&job, &d, &mut |_| {}).unwrap_err();
+        assert!(e.contains("boom"), "{e}");
+        let runs = || fs::read_to_string(&count).unwrap_or_default().lines().count();
+        let n = runs();
+        // without the cancel: 5 points × 5 rounds × 4 runs of 0.3 s on one worker
+        assert!(n <= 4, "{n} runs: the queue went on after the failure");
+        assert!(t.elapsed().as_secs_f64() < 3.0);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert_eq!(runs(), n, "a worker was still running after the job returned");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
