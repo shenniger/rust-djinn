@@ -126,6 +126,8 @@ fn the_paired_build_slot_sees_the_whole_crate() {
     let (c, v, err) = run(&d, &args, &[]);
     assert_eq!(c, 0, "{err}");
     assert_eq!(v["measurement"]["points"][1]["size"], 27, "{v}");
+    // the cached yardstick runner is rebuilt: its key covers the data file too
+    assert_eq!(v["measurement"]["points"][1]["yard_size"], 27, "{v}");
     fs::remove_file(d.join("data").join("extra.txt")).unwrap();
     let (c, _, err) = run(&d, &args, &[]);
     assert_eq!(c, 0, "{err}");

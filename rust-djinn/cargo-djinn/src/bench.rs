@@ -1348,10 +1348,55 @@ pub fn build_slot_runner(cfg: &Config, solution: &Path, dest: &Path, log: &mut d
     Ok(dest.to_path_buf())
 }
 
-/// The yardstick runner of `solution`, cached by the solution, the crate's sources, the workload and RUSTFLAGS.
+/// FNV-1a over what the build slot copies of the crate (`slot_skip`), by relative path and content, and the
+/// crate's own manifest.
+fn slot_inputs_hash(cfg: &Config) -> String {
+    fn walk(cfg: &Config, rel: &Path, h: &mut crate::held::Fnv) {
+        let mut es: Vec<std::ffi::OsString> = fs::read_dir(cfg.crate_dir.join(rel)).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+        es.sort();
+        for n in es {
+            let r = rel.join(&n);
+            if slot_skip(cfg, &r) {
+                continue;
+            }
+            let p = cfg.crate_dir.join(&r);
+            if p.is_dir() {
+                walk(cfg, &r, h);
+            } else if let Ok(b) = fs::read(&p) {
+                h.eat(r.to_string_lossy().as_bytes());
+                h.eat(&[0]);
+                h.eat(&b);
+                h.eat(&[0xff]);
+            }
+        }
+    }
+    let mut h = crate::held::Fnv::new();
+    h.eat(&fs::read(cfg.crate_dir.join("Cargo.toml")).unwrap_or_default());
+    h.eat(&[0xff]);
+    walk(cfg, Path::new(""), &mut h);
+    h.hex()
+}
+
+/// What the generated runner is made of beyond the crate: the runner's source and manifest templates (as this
+/// cargo-djinn writes them for this crate, which covers the workload, its points, `output_hash` and `quality`, the
+/// features and the release profile) and cargo-djinn's version. A part of `held::toolchain_parts`.
+pub fn runner_template_id(cfg: &Config) -> String {
+    format!("{} | {} | {}", env!("CARGO_PKG_VERSION"), runner_manifest(cfg, Path::new("/djinn-crate")), runner_main(cfg).unwrap_or_else(|e| format!("(no runner: {e})")))
+}
+
+/// The yardstick runner's cache key: the parts of `held::toolchain_parts` (rustc, cargo, RUSTFLAGS, the release
+/// profile, the workload, the features, the runner template and cargo-djinn's version, the verifier's toolchain),
+/// what the build slot copies of the crate (`Cargo.toml`, `Cargo.lock`, `build.rs`, `src/`, data files...), and
+/// the solution. The same parts as the held round's staleness check, so a cached runner is never staler than an
+/// `accept` would allow.
+pub(crate) fn yardstick_key(cfg: &Config, solution: &Path) -> String {
+    let parts = crate::held::toolchain_parts(cfg);
+    tree_hash_str(&format!("{}|{}|{}", crate::held::toolchain_fingerprint(&parts), slot_inputs_hash(cfg), tree_hash(solution)))
+}
+
+/// The yardstick runner of `solution`, cached by `yardstick_key`.
 pub fn yardstick_exe(cfg: &Config, solution: &Path, log: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
-    let key = format!("{:?}|{:?}|{}|{}|{}", cfg.bench, cfg.bench_points, std::env::var("RUSTFLAGS").unwrap_or_default(), tree_hash(solution), tree_hash(&cfg.crate_dir.join("src")));
-    let exe = runner_dir(cfg).join("yardsticks").join(tree_hash_str(&key)).join("djinn-bench-runner");
+    let exe = runner_dir(cfg).join("yardsticks").join(yardstick_key(cfg, solution)).join("djinn-bench-runner");
     if exe.is_file() {
         return Ok(exe);
     }
@@ -1514,6 +1559,54 @@ mod tests {
         let old: PairedJob = serde_json::from_str(r#"{"protocol":"abba/1","yardstick":"/y","candidate":"/c","min_time":1,"batches":1,"rounds":1,"jobs":1,"points":[1]}"#).unwrap();
         assert!(old.unpinned.is_none());
         assert!(!serde_json::to_string(&old).unwrap().contains("unpinned"));
+    }
+
+    #[test]
+    fn the_yardstick_key_covers_what_the_runner_is_built_from() {
+        let d = std::env::temp_dir().join(format!("djinn-yardkey-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("src")).unwrap();
+        fs::write(d.join("Cargo.toml"), "[package]\nname = \"mini\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nfast = []\n\n[package.metadata.djinn]\nnamespace = \"Mini\"\nbench = \"bench::workload\"\nbench_points = [1]\n\n[workspace]\n").unwrap();
+        fs::write(d.join("src").join("lib.rs"), "pub mod bench;\n").unwrap();
+        fs::write(d.join("src").join("bench.rs"), "pub fn workload(id: usize) -> usize { id }\n").unwrap();
+        fs::write(d.join("Cargo.lock"), "# v1\n").unwrap();
+        let mut cfg = crate::config::load_config(&d.join("Cargo.toml")).unwrap();
+        fs::create_dir_all(cfg.solution_dir()).unwrap();
+        fs::write(cfg.solution_dir().join("mod.rs"), "// a\n").unwrap();
+        let sol = cfg.solution_dir();
+        let k0 = yardstick_key(&cfg, &sol);
+        assert_eq!(k0, yardstick_key(&cfg, &sol), "stable");
+        // build output and state do not count
+        fs::create_dir_all(d.join("target")).unwrap();
+        fs::write(d.join("target").join("x"), "1").unwrap();
+        fs::create_dir_all(d.join(".djinnscratch")).unwrap();
+        fs::write(d.join(".djinnscratch").join("x"), "1").unwrap();
+        assert_eq!(k0, yardstick_key(&cfg, &sol));
+        let changed = |cfg: &Config, what: &str| {
+            let k = yardstick_key(cfg, &sol);
+            assert_ne!(k, k0, "{what} must change the key");
+        };
+        fs::write(d.join("Cargo.lock"), "# v2\n").unwrap();
+        changed(&cfg, "Cargo.lock");
+        fs::write(d.join("Cargo.lock"), "# v1\n").unwrap();
+        fs::write(d.join("build.rs"), "fn main() {}\n").unwrap();
+        changed(&cfg, "build.rs");
+        fs::remove_file(d.join("build.rs")).unwrap();
+        fs::create_dir_all(d.join("data")).unwrap();
+        fs::write(d.join("data").join("t.txt"), "x").unwrap();
+        changed(&cfg, "a data file outside src/");
+        fs::remove_dir_all(d.join("data")).unwrap();
+        assert_eq!(k0, yardstick_key(&cfg, &sol));
+        cfg.features_cli = vec!["fast".into()];
+        changed(&cfg, "--features");
+        cfg.features_cli.clear();
+        cfg.no_default_features = true;
+        changed(&cfg, "--no-default-features");
+        cfg.no_default_features = false;
+        // the runner template: an output hash makes the runner report one
+        fs::write(d.join("src").join("bench.rs"), "pub fn workload(id: usize) -> usize { id }\npub fn output_hash(id: usize) -> u64 { id as u64 }\n").unwrap();
+        changed(&cfg, "the runner template");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

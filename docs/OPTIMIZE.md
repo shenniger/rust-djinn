@@ -166,8 +166,14 @@ by `include_bytes!` or `include_str!` outside `src/` included. Left out are
 `node_modules/` at any depth. The manifest is the jail's (absolute paths),
 `bench-data` is a link, and the solution is the runner's own. Files are
 copied only when they changed, so cargo's fingerprints survive. Yardstick
-runners are cached by solution, sources, workload and `RUSTFLAGS`. The
-protocol is `abba/1`:
+runners are cached under `.djinnscratch/bench/yardsticks/<key>`. The key
+covers the solution, everything the slot copies of the crate (`Cargo.toml`,
+`Cargo.lock`, `build.rs`, `src/`, data files), and the parts of the held
+round's toolchain fingerprint (see [Stale measurements](#driving-optimize-from-a-scheduler)):
+`rustc -vV`, `cargo -V`, `RUSTFLAGS`, the release profile, the workload,
+`--features` and `--no-default-features`, the runner's templates and
+cargo-djinn's version, and the verifier's toolchain. A cached runner is
+therefore never staler than `accept` allows. The protocol is `abba/1`:
 
 - per point, on its own pinned physical core (with `taskset`; SMT siblings
   left idle; `--jobs` points at a time);
@@ -436,7 +442,7 @@ has changed, and names what changed:
 | `checkpoint` | the checkpoint is not the one the round was measured against |
 | `solution` | the crate's solution or proofs differ from the checkpoint the round left them at (a manual edit) |
 | `candidate` | the jail's solution or proofs changed after they were measured, or the jail is gone |
-| `toolchain` | `rustc -vV`, `cargo -V`, `RUSTFLAGS`, the release profile, the workload's definition, or the verifier's toolchain (Lean's `lean-toolchain`, the Charon and Aeneas binaries; or the Verus binary) changed. The detail names the parts. |
+| `toolchain` | `rustc -vV`, `cargo -V`, `RUSTFLAGS`, the release profile, the workload's definition, `--features` / `--no-default-features` (part `features`), the generated runner's templates or cargo-djinn's version (part `runner`), or the verifier's toolchain (Lean's `lean-toolchain`, the Charon and Aeneas binaries; or the Verus binary) changed. The detail names the parts. A record from an older cargo-djinn is compared on the parts it has. |
 
 Each fingerprint is an FNV-1a hash over relative paths and contents, the same
 wherever the files are. A stale round is best rejected: the next round

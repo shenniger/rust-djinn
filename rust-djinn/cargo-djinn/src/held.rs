@@ -152,7 +152,9 @@ pub fn checkpoint_fingerprint(cfg: &Config) -> String {
 }
 
 /// What the measurement depends on beyond the source files, part by part: the Rust toolchain (as the crate
-/// resolves it), the verifier's toolchain, the build flags and profile, the workload's definition.
+/// resolves it), the verifier's toolchain, the build flags and profile, the workload's definition, the features,
+/// and the generated runner (its templates and cargo-djinn's version, `bench::runner_template_id`). The yardstick
+/// runner's cache key (`bench::yardstick_key`) is made of the same parts.
 pub fn toolchain_parts(cfg: &Config) -> BTreeMap<String, String> {
     let run = |prog: &str, args: &[&str]| -> String {
         std::process::Command::new(prog).args(args).current_dir(&cfg.crate_dir).output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), if o.status.success() { "" } else { "(failed)" })).unwrap_or_else(|e| format!("({prog}: {e})"))
@@ -175,6 +177,8 @@ pub fn toolchain_parts(cfg: &Config) -> BTreeMap<String, String> {
     put("rustflags", std::env::var("RUSTFLAGS").unwrap_or_default());
     put("release_profile", cfg.release_profile.clone().unwrap_or_default());
     put("workload", format!("{:?} {:?}", cfg.bench, cfg.bench_points));
+    put("features", format!("{:?} no-default-features={}", cfg.features_cli, cfg.no_default_features));
+    put("runner", crate::bench::runner_template_id(cfg));
     if cfg.is_verus() {
         put("verus", file_id(&cfg.verus));
     } else {
@@ -234,8 +238,13 @@ pub fn stale(cfg: &Config, fp: &Fingerprints, jail: &Path) -> Vec<(String, Strin
     } else if jail_fingerprint(cfg, jail) != fp.candidate {
         v.push(("candidate".into(), format!("the files in the round's jail {} changed since they were measured", jail.display())));
     }
-    let parts = toolchain_parts(cfg);
-    if toolchain_fingerprint(&parts) != fp.toolchain {
+    let mut parts = toolchain_parts(cfg);
+    // a record of an older version has fewer parts: the ones it has are compared
+    if !fp.toolchain_parts.is_empty() {
+        parts.retain(|k, _| fp.toolchain_parts.contains_key(k));
+    }
+    let recorded = if fp.toolchain_parts.is_empty() { fp.toolchain.clone() } else { toolchain_fingerprint(&fp.toolchain_parts) };
+    if toolchain_fingerprint(&parts) != recorded {
         let changed: Vec<String> = parts.keys().chain(fp.toolchain_parts.keys()).filter(|k| parts.get(*k) != fp.toolchain_parts.get(*k)).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         v.push(("toolchain".into(), format!("the toolchain changed since the round was measured: {}", changed.join(", "))));
     }
