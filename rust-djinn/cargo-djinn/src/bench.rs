@@ -452,12 +452,97 @@ pub fn workload_source(cfg: &Config) -> Option<String> {
     candidates.into_iter().find_map(|p| fs::read_to_string(p).ok())
 }
 
+/// The workload module's code with its comments removed (string literals kept): what the features the runner
+/// detects by text (`output_hash`, `quality`, DJINN_BENCH_METRICS) are looked for in, so that a mention in a
+/// comment turns nothing on.
+fn workload_code(cfg: &Config) -> Option<String> {
+    workload_source(cfg).map(|s| strip_comments(&s))
+}
+
+/// Rust source without its `//` and (nested) `/* */` comments; string, raw string and character literals are kept
+/// as they are (a `//` inside a string is not a comment).
+pub fn strip_comments(src: &str) -> String {
+    let c: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < c.len() {
+        let next = c.get(i + 1).copied();
+        match c[i] {
+            '/' if next == Some('/') => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '/' if next == Some('*') => {
+                let mut depth = 0;
+                while i < c.len() {
+                    if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push(' ');
+            }
+            // a raw string: r"...", r#"..."#, br"..."
+            'r' if (next == Some('"') || next == Some('#')) && !c.get(i.wrapping_sub(1)).is_some_and(|p| p.is_alphanumeric() || *p == '_') => {
+                let mut j = i + 1;
+                let mut hashes = 0;
+                while c.get(j) == Some(&'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if c.get(j) != Some(&'"') {
+                    out.push(c[i]);
+                    i += 1;
+                    continue;
+                }
+                j += 1;
+                while j < c.len() && !(c[j] == '"' && (0..hashes).all(|k| c.get(j + 1 + k) == Some(&'#'))) {
+                    j += 1;
+                }
+                let end = (j + 1 + hashes).min(c.len());
+                out.extend(&c[i..end]);
+                i = end;
+            }
+            '"' => {
+                let mut j = i + 1;
+                while j < c.len() && c[j] != '"' {
+                    j += if c[j] == '\\' { 2 } else { 1 };
+                }
+                let end = (j + 1).min(c.len());
+                out.extend(&c[i..end]);
+                i = end;
+            }
+            // a character literal ('"', '\'', 'x'); a lifetime ('a) is copied as it is
+            '\'' => {
+                let end = if next == Some('\\') { c[i + 2..].iter().position(|&x| x == '\'').map(|p| i + 3 + p) } else if c.get(i + 2) == Some(&'\'') { Some(i + 3) } else { None };
+                let end = end.unwrap_or(i + 1).min(c.len());
+                out.extend(&c[i..end]);
+                i = end;
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 /// The path of the crate's `output_hash` when the workload's module defines `pub fn output_hash(id: usize) -> u64`
 /// (found in its source text) and the workload has points; else `None`.
 pub fn output_hash_fn(cfg: &Config) -> Option<String> {
     let (krate, w) = workload_path(cfg).ok()?;
     cfg.bench_points.as_ref().filter(|p| !p.is_empty())?;
-    let src = workload_source(cfg)?;
+    let src = workload_code(cfg)?;
     if !src.contains("pub fn output_hash(") {
         return None;
     }
@@ -476,7 +561,7 @@ pub const METRICS_ENV: &str = "DJINN_BENCH_METRICS";
 pub fn quality_fn(cfg: &Config) -> Option<String> {
     let (krate, w) = workload_path(cfg).ok()?;
     cfg.bench_points.as_ref().filter(|p| !p.is_empty())?;
-    if !workload_source(cfg)?.contains("pub fn quality(") {
+    if !workload_code(cfg)?.contains("pub fn quality(") {
         return None;
     }
     Some(match w.rsplit_once("::") {
@@ -492,7 +577,7 @@ pub fn quality_source(cfg: &Config) -> Option<&'static str> {
         return Some("quality_fn");
     }
     cfg.bench_points.as_ref().filter(|p| !p.is_empty())?;
-    workload_source(cfg).filter(|s| s.contains(METRICS_ENV)).map(|_| "metric_lines")
+    workload_code(cfg).filter(|s| s.contains(METRICS_ENV)).map(|_| "metric_lines")
 }
 
 /// `djinn-metric POINT NAME VALUE [size BYTES]` lines: per point (metric name, value, size). Other lines are skipped;
@@ -947,6 +1032,10 @@ pub struct PairedPoint {
     /// the job's unpinned points: the unpinned rounds per machine type
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unpinned: BTreeMap<String, TypeRounds>,
+    /// optional: a runner reported different sizes or hashes for this point across its runs (either side); `size`,
+    /// `hash` and their yardstick counterparts are then the first round's
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unstable_output: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -1056,6 +1145,8 @@ pub fn run_paired_job(job: &PairedJob, dir: &Path, log: &mut dyn FnMut(&str)) ->
                     };
                     let (yt, ct) = (format!("paired-{id}-y"), format!("paired-{id}-c"));
                     let mut p = PairedPoint { id, ..Default::default() };
+                    // every run's output (size, hash) per side: a side whose runs disagree is reported
+                    let (mut yo, mut co): (Vec<(Option<u64>, Option<u64>)>, Vec<(Option<u64>, Option<u64>)>) = (Vec::new(), Vec::new());
                     for _ in 0..job.rounds.max(1) {
                         let y1 = one(&job.yardstick, &yt)?;
                         let c1 = one(&job.candidate, &ct)?;
@@ -1063,7 +1154,20 @@ pub fn run_paired_job(job: &PairedJob, dir: &Path, log: &mut dyn FnMut(&str)) ->
                         let y2 = one(&job.yardstick, &yt)?;
                         p.cand_ns.push(median(&c1.ns).min(median(&c2.ns)));
                         p.yard_ns.push(median(&y1.ns).min(median(&y2.ns)));
-                        (p.size, p.yard_size, p.hash, p.yard_hash, p.iters) = (c1.size, y1.size, c1.hash, y1.hash, c1.iters);
+                        if yo.is_empty() {
+                            (p.size, p.yard_size, p.hash, p.yard_hash, p.iters) = (c1.size, y1.size, c1.hash, y1.hash, c1.iters);
+                        }
+                        yo.extend([(y1.size, y1.hash), (y2.size, y2.hash)]);
+                        co.extend([(c1.size, c1.hash), (c2.size, c2.hash)]);
+                    }
+                    let varies = |o: &[(Option<u64>, Option<u64>)]| o.windows(2).any(|w| w[0] != w[1]);
+                    for (side, o) in [("yardstick", &yo), ("candidate", &co)] {
+                        if varies(o) {
+                            let mut seen: Vec<String> = o.iter().map(|(z, h)| format!("{}/{}", z.map(|z| z.to_string()).unwrap_or("-".into()), h.map(|h| format!("{h:016x}")).unwrap_or("-".into()))).collect();
+                            seen.dedup();
+                            eprintln!("warning: point {id}: the {side}'s output varies across its runs (size/hash: {}); the first run's is reported", seen.join(", "));
+                            p.unstable_output = true;
+                        }
                     }
                     out.push(p);
                 }
@@ -1187,7 +1291,7 @@ pub fn paired_measurement(r: &PairedResult, total_secs: f64) -> Result<Measureme
             quality: pp.quality,
             yard_quality: pp.yard_quality,
             unpinned: pp.unpinned.clone(),
-            unstable_output: false,
+            unstable_output: pp.unstable_output,
         });
     }
     if points.is_empty() {
@@ -1596,6 +1700,16 @@ mod tests {
     }
 
     #[test]
+    fn features_are_not_turned_on_by_comments() {
+        let src = "// pub fn quality(id: usize) -> f64 -- not yet\n/* DJINN_BENCH_METRICS /* nested */ still a comment */\npub fn workload() { let s = \"// kept\"; let r = r#\"/* kept */\"#; let q = '\"'; let e = '\\''; }\nfn f<'a>(x: &'a str) {}\n";
+        let code = strip_comments(src);
+        assert!(!code.contains("pub fn quality(") && !code.contains(METRICS_ENV), "{code}");
+        assert!(code.contains("\"// kept\"") && code.contains("r#\"/* kept */\"#") && code.contains("pub fn workload()") && code.contains("fn f<'a>(x: &'a str)"), "{code}");
+        // a mention in a string stays: a workload that reads the variable
+        assert!(strip_comments("let on = std::env::var_os(\"DJINN_BENCH_METRICS\").is_some();").contains(METRICS_ENV));
+    }
+
+    #[test]
     fn metric_lines_and_wrapper_extras() {
         let m = parse_metric_lines("noise\ndjinn-metric 3 psnr 38.25 size 1200\ndjinn-metric 4 quality 0.5\ndjinn-metric 3 psnr 1 size 1\ndjinn-metric x psnr 1\n");
         assert_eq!(m[&3], ("psnr".to_string(), 38.25, Some(1200)));
@@ -1711,7 +1825,15 @@ mod tests {
         assert_eq!((r.points[1].size, r.points[1].hash), (Some(20), Some(0xaa)));
         let m = paired_measurement(&r, 0.0).unwrap();
         assert!((m.points[0].ratio() - 0.5).abs() < 1e-12);
+        assert!(!r.points[0].unstable_output);
         assert!(run_paired_job(&PairedJob { protocol: "other".into(), ..job.clone() }, &d, &mut |_| {}).is_err());
+        // a candidate whose output changes from run to run is reported, over every round and both runs
+        let flaky = d.join("f.sh");
+        fs::write(&flaky, format!("#!/bin/sh\nn=$(cat {c} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {c}\nh=aa; [ $n -eq 3 ] && h=bb\necho '{{\"points\":[{{\"id\":'$4',\"iters\":1,\"ns_per_iter\":[50],\"size\":10,\"hash\":\"00000000000000'$h'\"}}],\"total_secs\":0}}'\n", c = d.join("n").display())).unwrap();
+        Command::new("chmod").arg("+x").arg(&flaky).status().unwrap();
+        let r = run_paired_job(&PairedJob { candidate: flaky, points: vec![1], jobs: 1, ..job.clone() }, &d, &mut |_| {}).unwrap();
+        assert!(r.points[0].unstable_output);
+        assert!(paired_measurement(&r, 0.0).unwrap().points[0].unstable_output);
         let _ = fs::remove_dir_all(&d);
     }
 }

@@ -1226,7 +1226,11 @@ pub fn load_weights_from(cfg: &Config, given: Option<&Path>) -> Result<Option<st
         }
     };
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    crate::stats::parse_weights(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
+    let rows = crate::stats::parse_weights(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    for w in crate::stats::weight_warnings(&rows) {
+        eprintln!("warning: {}: {w}", path.display());
+    }
+    Ok(Some(rows))
 }
 
 /// `--prompt-extra FILE`, read now (a scheduler may rewrite it between rounds); missing or empty: nothing.

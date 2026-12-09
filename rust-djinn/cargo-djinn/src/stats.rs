@@ -122,9 +122,21 @@ pub fn parse_weights(text: &str) -> Result<BTreeMap<u64, Row>, String> {
             Some(s) => Some(s.parse::<f64>().ok().filter(|w| w.is_finite() && *w >= 0.0).ok_or_else(|| bad("bad weight"))?),
             None => None,
         };
-        out.insert(id, Row { class, weight });
+        if out.insert(id, Row { class, weight }).is_some() {
+            return Err(bad("point listed twice"));
+        }
     }
     Ok(out)
+}
+
+/// What looks wrong in a weights file without being an error: a class whose points' own weights add up to more
+/// than the class's 1 (its other points then get nothing, and the class weighs more than the others).
+pub fn weight_warnings(rows: &BTreeMap<u64, Row>) -> Vec<String> {
+    let mut sums: BTreeMap<&str, f64> = BTreeMap::new();
+    for r in rows.values() {
+        *sums.entry(r.class.as_str()).or_default() += r.weight.unwrap_or(0.0);
+    }
+    sums.into_iter().filter(|(_, w)| *w > 1.0 + 1e-9).map(|(c, w)| format!("class {c}: its points' own weights add up to {w} (a class weighs 1; the free points of the class get nothing)")).collect()
 }
 
 /// The class and normalised weight of every point. A point the file does not
@@ -689,6 +701,10 @@ mod tests {
         assert!((w.values().map(|x| x.1).sum::<f64>() - 1.0).abs() < 1e-12);
         assert!(parse_weights("x\ta\n").is_err());
         assert!(parse_weights("1\n").is_err());
+        assert!(parse_weights("1\ta\n1\tb\n").unwrap_err().contains("listed twice"));
+        assert!(weight_warnings(&rows).is_empty());
+        let heavy = parse_weights("1\ta\t0.7\n2\ta\t0.6\n3\ta\n").unwrap();
+        assert_eq!(weight_warnings(&heavy).len(), 1);
     }
 
     #[test]

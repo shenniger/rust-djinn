@@ -133,7 +133,9 @@ Every round prints these figures and records them, whichever judge decides.
 The weights file has one line per point:
 `point<TAB>class[<TAB>weight]`. Lines starting with `#`, and a header line
 starting with `point`, are ignored. Points the file does not name are classes
-of their own.
+of their own. A point listed twice is an error. A class whose points' own
+weights add up to more than 1 draws a warning: its other points get nothing,
+and the class weighs more than the others.
 
 The intervals are Student-t intervals on a bootstrap standard error. Each
 point's samples (batches; paired: rounds) are resampled per side, 2000 times,
@@ -197,7 +199,14 @@ therefore never staler than `accept` allows. The protocol is `abba/1`:
 - each side's time in a round is the faster of its two runs, and the round's
   ratio is candidate over yardstick.
 
-Machine drift between rounds cancels in the ratio. When a run fails at one
+Machine drift between rounds cancels in the ratio. Each run reports its
+output's size and hash; when a side's runs disagree for a point (over all
+rounds and both runs of the side), a warning names the values and the point
+carries `unstable_output: true`, with the first round's size and hash. A
+difference in hash between the yardstick and the candidate is reported
+(`hash`, `yard_hash`; `old_hash`, `new_hash` in the statistics) but not
+judged: a faster encoder may produce other bytes. Only sizes are judged.
+When a run fails at one
 point, no further points are started, the other points stop after their
 current run, and the job returns the error once every worker has finished.
 
@@ -232,6 +241,9 @@ quality in one of two ways:
   prints a line `djinn-metric POINT NAME VALUE [size BYTES]` per point on
   standard output (`djinn-metric 12 psnr 38.4012 size 52113`). This suits a
   workload that computes the metric anyway, in a first-call check.
+
+Both, like `pub fn output_hash`, are found in the workload module's code
+with its comments removed: a mention in a comment turns nothing on.
 
 Each runner (in paired mode, both) is then run once more, on this machine,
 with `DJINN_BENCH_METRICS=1`: one untimed call per point, `--jobs` points
