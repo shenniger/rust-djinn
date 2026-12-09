@@ -208,7 +208,7 @@ impl Snapshot {
 
 /// Identifiers that never name a macro called in a constraint: the same list
 /// as the macro's (`djinn_syntax::parse::macro_call_end`).
-const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "any", "cases", "where", "not", "true", "false", "fn", "rel", "pub"];
+const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "exists", "any", "cases", "where", "not", "true", "false", "fn", "rel", "lemma", "pub"];
 
 fn is_ident(u: &str) -> bool {
     let mut c = u.chars();
@@ -277,9 +277,11 @@ fn hygiene_rename(f: &mut Filled) -> Result<(), (Pos, String)> {
         return Ok(());
     }
     // the header: parameters `( p : T , … )` and the result `-> r :`
-    let kw = u.iter().position(|x| x == "fn" || x == "rel").unwrap_or(0);
-    let params = (kw..u.len()).find(|&i| u[i] == "(" || u[i] == "()").unwrap_or(u.len());
-    let body = (params..u.len()).find(|&i| u[i] == "{").unwrap_or(u.len());
+    let kw = u.iter().position(|x| x == "fn" || x == "rel" || x == "lemma").unwrap_or(0);
+    // a lemma has no header: its body (`{` or `:`) follows its name
+    let lemma = u.get(kw).is_some_and(|x| x == "lemma");
+    let params = if lemma { (kw + 2).min(u.len()) } else { (kw..u.len()).find(|&i| u[i] == "(" || u[i] == "()").unwrap_or(u.len()) };
+    let body = if lemma { params } else { (params..u.len()).find(|&i| u[i] == "{").unwrap_or(u.len()) };
     // binders in the body
     let mut binders = Vec::new();
     let mut i = body;
@@ -1160,6 +1162,19 @@ mod tests {
         let mut f = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; toks.len()], hygiene: hyg, calls: true, renamed: false, written: String::new(), pieces: vec![] };
         hygiene_rename(&mut f).unwrap();
         assert_eq!(f.text(), "fn f ( k : u32 , m : u8 ) -> r : u32 { __djinn_splice { for k_1 : u32 , m_1 : Map < u8 , u8 > { k_1 == r ; } exists m_1 : u8 { m_1 == r ; } } r >= k ; }");
+    }
+
+    #[test]
+    fn hygiene_renames_inside_a_lemma() {
+        let c = Pos(0, 1, 1);
+        let text = "lemma l : for k : u32 { __djinn_splice { exists k : u32 { k == 1 ; } } k == k ; }";
+        let toks: Vec<&str> = text.split(' ').collect();
+        let open = toks.iter().position(|t| *t == "__djinn_splice").unwrap();
+        let close = toks.len() - 5;
+        let hyg: Vec<u32> = (0..toks.len()).map(|i| if i > open && i < close && toks[i] == "k" { 7 } else { 0 }).collect();
+        let mut f = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; toks.len()], hygiene: hyg, calls: true, renamed: false, written: String::new(), pieces: vec![] };
+        hygiene_rename(&mut f).unwrap();
+        assert_eq!(f.text(), "lemma l : for k : u32 { __djinn_splice { exists k_1 : u32 { k_1 == 1 ; } } k == k ; }");
     }
 
     #[test]

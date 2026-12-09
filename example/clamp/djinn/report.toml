@@ -6,16 +6,16 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-12-09 00:44:22 UTC"
-unix_time = 1796777062
-duration_secs = 8
+time = "2026-12-09 01:09:30 UTC"
+unix_time = 1796778570
+duration_secs = 14
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:518d6bf7b6a2d758:6
+fnv1a64v2:36b5b84d5ceebe60:6
 efd65b1e4bca3f5f djinn/proofs/ClampDemo.lean
-10a871b307b0aaaf djinn/proofs/ClampDemo/Proofs.lean
+0e6385775ed84af1 djinn/proofs/ClampDemo/Proofs.lean
 b4c797f294953fac djinn/proofs/lake-manifest.json
 012c7315c5b0d374 djinn/proofs/lakefile.lean
 9e815189fac6df14 djinn/proofs/lean-toolchain
@@ -73,3 +73,26 @@ tokens = "pub fn max ( a : i32 , b : i32 ) - > r : i32 { r > = a ; r > = b ; r =
 exists = "proved"
 impl_correct = "proved"
 unambiguous = "proved"
+
+[[decl]]
+name = "min_commutes"
+kind = "lemma"
+implemented = true
+ok = true
+uses = ["min"]
+tokens = "lemma min_commutes { for a : i32 , b : i32 , m : i32 , n : i32 { min ( a , b ) = = m & & min ( b , a ) = = n = > m = = n ; } }"
+
+[decl.obligations]
+holds = "proved"
+
+[[decl]]
+name = "clamp_is_an_endpoint_or_x"
+kind = "lemma"
+implemented = true
+ok = true
+uses = ["clamp"]
+tokens = "lemma clamp_is_an_endpoint_or_x : for x : i32 , lo : i32 , hi : i32 , r : i32 { lo < = hi & & clamp ( x , lo , hi ) = = r = > r = = lo | | r = = hi | | r = = x ; }"
+
+[decl.obligations]
+holds = "proved"
+wf = "proved"

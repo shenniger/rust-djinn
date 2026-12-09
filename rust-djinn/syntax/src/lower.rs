@@ -234,6 +234,9 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     // ambiguity is declared, never silent: a fn that leaves a choice to the
     // implementer, or calls one that does, carries `#[weakly_specified]`,
     // and nothing else does
+    if let Some(l) = d.callees().into_iter().find(|f| decls.get(f).is_some_and(|i| i.kind == Kind::Lemma)) {
+        return Err(Error::new(d.name_span, lemma_call(&l)));
+    }
     let own = !d.choices().is_empty();
     let is_weak = |f: &str| decls.get(f).map(|i| i.weakly_specified).unwrap_or(false);
     let inherits = d.inherits_ambiguity(is_weak);
@@ -2255,6 +2258,11 @@ pub fn undeclared_call(f: &str, reason: Option<&str>) -> String {
     }
 }
 
+/// The message for a constraint that calls a lemma.
+pub fn lemma_call(l: &str) -> String {
+    format!("`{l}` is a lemma: a fact about the specification, proved from the relations, not a relation itself. A constraint cannot call it (that would make it an assumption); cite it in a proof instead")
+}
+
 /// An expression that denotes a proposition rather than a value.
 fn is_proplike(e: &Expr) -> bool {
     match &e.kind {
@@ -2768,6 +2776,53 @@ mod bit_tests {
         assert!(l[0].spec[1].contains("∀ i : ℤ, 0 ≤ i → i < (a.length : ℤ) →"), "{}", l[0].spec[1]);
         assert!(l[0].spec[2].contains("∃ x, x ∈ a ∧"), "{}", l[0].spec[2]);
         assert!(l[0].spec[3].contains("∃ i : ℤ, 0 ≤ i ∧ i < (a.length : ℤ) ∧"), "{}", l[0].spec[3]);
+    }
+
+    #[test]
+    fn lemmas() {
+        // a named closed proposition: block form, colon form (with the quantifier colon forms inside)
+        let src = "djinn! {
+            pub fn encode(a: &[u8]) -> r: Vec<u8> { r.len() == a.len() + 1; }
+            lemma encode_grows {
+                for a: &[u8], r: Vec<u8> {
+                    encode(a) == r => r.len() > a.len();
+                }
+            }
+            lemma short: for a: &[u8], r: Vec<u8> { encode(a) == r => r.len() > 0; }
+            lemma over_a_domain: for i in 0..3: i < 3;
+            lemma over_a_domain_exists: exists i in 0..3: i == 2;
+            lemma constant: 1 + 1 == 2;
+        }";
+        let p = crate::parse_program(src).unwrap();
+        let l: Vec<_> = p.decls.iter().filter(|d| d.kind == crate::Kind::Lemma).collect();
+        assert_eq!(l.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["encode_grows", "short", "over_a_domain", "over_a_domain_exists", "constant"]);
+        assert!(l.iter().all(|d| d.params.is_empty() && d.ret.is_none() && d.requires.is_empty()));
+        // the recorded text is the lemma as written, not the `fn` it is parsed as
+        assert!(l[1].source.starts_with("lemma short : for a : & [ u8 ] , r : Vec < u8 > {"), "{}", l[1].source);
+        assert_eq!(l[2].source, "lemma over_a_domain : for i in 0 . . 3 : i < 3 ;");
+        let lo = lowered(src);
+        assert!(lo[1].spec[0].starts_with("(∀ (a : List U8) (r : List U8), "), "{}", lo[1].spec[0]);
+        assert!(lo[1].spec[0].contains("encode_spec a r →"), "{}", lo[1].spec[0]);
+        assert!(lo[3].spec[0].starts_with("(∀ i : ℤ, 0 ≤ i → i < 3 →"), "{}", lo[3].spec[0]);
+        assert!(lo[4].spec[0].starts_with("(∃ i : ℤ, 0 ≤ i ∧ i < 3 ∧"), "{}", lo[4].spec[0]);
+        assert!(lo[1].inputs.is_empty() && lo[1].outputs.is_empty());
+        // no visibility, no attributes, no choice, not callable
+        let e = crate::parse_program("djinn! { pub lemma l: 1 == 1; }").unwrap_err();
+        assert!(e.msg.contains("drop `pub`"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { #[requires(true)] lemma l: 1 == 1; }").unwrap_err();
+        assert!(e.msg.contains("a lemma takes no attribute"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { #[ensures(true)] lemma l { 1 == 1; } }").unwrap_err();
+        assert!(e.msg.contains("a lemma takes no attribute"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { lemma l { any k: u8 where k > 0; k > 0; } }").unwrap_err();
+        assert!(e.msg.contains("a lemma has no implementer"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { lemma l 1 == 1; }").unwrap_err();
+        assert!(e.msg.contains("expected `lemma <name> { … }` or `lemma <name>: <statement>`"), "{}", e.msg);
+        let p = crate::parse_program("djinn! { lemma l: 1 == 1; pub fn f(x: u8) -> r: u8 { l(); r == x; } }").unwrap();
+        let e = crate::lower_program(&p).unwrap_err();
+        assert!(e.msg.contains("`l` is a lemma"), "{}", e.msg);
+        // `#[cfg]` selects a lemma like any declaration
+        let p = crate::parse_program("djinn! { #[cfg(feature = \"x\")] lemma l: 1 == 1; }").unwrap();
+        assert!(p.decls.is_empty());
     }
 
     #[test]

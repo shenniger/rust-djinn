@@ -181,6 +181,10 @@ the implementer's copies in `proofs.rs` start with the same contract):
   inherited from mentioned rels must be resolved here. (Outputs of a user
   type holding a `Vec`/`String`/`HashMap` are compared by contents through
   the generated `djinn_eq_T` in `relations.rs`.)
+- `l.holds` — a `lemma`: `proof fn l_holds() requires l_pre() ensures
+  l_holds_post()`, which unfolds to `l_spec()`, the lemma's body with its
+  binders quantified inside. Proved from the relations alone; a proved
+  lemma may be cited in later proofs, and no relation mentions it.
 - Every pinned `proof fn` states its conclusion as `ensures f_X_post(args)`,
   an `open spec fn` in `relations.rs` next to `f_spec` that unfolds to the
   conjuncts listed in §8; your stub says the same, so proving the body of

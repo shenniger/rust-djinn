@@ -21,6 +21,7 @@
 //! `djinn_eq_T` definitions `relations.rs` needs.
 
 use crate::ast::*;
+use crate::lower::lemma_call;
 use crate::lower::{DeclInfo, Lowered};
 use crate::types::TypeNames;
 use std::collections::HashMap;
@@ -744,6 +745,9 @@ fn supported_type(t: &RType, what: &str, span: proc_macro2::Span) -> Result<()> 
 }
 
 pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs, names: &TypeNames) -> Result<Lowered> {
+    if let Some(l) = d.callees().into_iter().find(|f| decls.get(f).is_some_and(|i| i.kind == Kind::Lemma)) {
+        return Err(Error::new(d.name_span, lemma_call(&l)));
+    }
     let own = !d.choices().is_empty();
     let is_weak = |f: &str| decls.get(f).map(|i| i.weakly_specified).unwrap_or(false);
     let inherits = d.inherits_ambiguity(is_weak);

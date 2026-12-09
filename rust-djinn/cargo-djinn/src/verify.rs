@@ -607,7 +607,7 @@ pub fn decl_statuses(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, 
                 kind: d.kind.word().into(),
                 // a dependency's `fn` is a relation here; its implementation,
                 // when the solution calls it, is the dependency's
-                implemented: d.kind == Kind::Rel || d.dep.is_some() || fns.contains(&name),
+                implemented: d.kind != Kind::Func || d.dep.is_some() || fns.contains(&name),
                 obligations: emit::obligations(&cx, d).into_iter().map(|o| o.name).collect(),
                 tokens: entries.get(&name).map(|e| e.tokens.clone()).unwrap_or_default(),
                 written: crate::expand::written(cfg, &name),
@@ -1297,7 +1297,7 @@ fn write_dep_materials(cfg: &Config, prog: &Program, names: &HashMap<String, Str
                 let rust = match (d.kind, &d.module) {
                     (Kind::Func, Some(m)) => format!(", Rust `{}::{}::{}` (its verified implementation, callable)", dep.name, m, d.name.rsplit("::").next().unwrap_or("")),
                     (Kind::Func, None) => format!(", Rust `{}::{}`", dep.name, d.name.rsplit("::").next().unwrap_or("")),
-                    (Kind::Rel, _) => String::new(),
+                    (Kind::Rel | Kind::Lemma, _) => String::new(),
                 };
                 format!("- `{}` ({}){rust}", d.name, d.kind.word())
             })

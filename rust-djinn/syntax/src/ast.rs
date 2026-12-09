@@ -9,6 +9,11 @@ use proc_macro2::{Span, TokenStream};
 pub enum Kind {
     Func,
     Rel,
+    /// `lemma NAME { … }` / `lemma NAME: stmt`: a closed proposition over
+    /// the specification, proved from the relations alone (`NAME.holds`).
+    /// It has no parameters, no attributes but `cfg`, and is not callable:
+    /// it changes the meaning of nothing.
+    Lemma,
 }
 
 impl Kind {
@@ -16,11 +21,13 @@ impl Kind {
         match self {
             Kind::Func => "func",
             Kind::Rel => "rel",
+            Kind::Lemma => "lemma",
         }
     }
     pub fn from_word(s: &str) -> Kind {
         match s {
             "rel" => Kind::Rel,
+            "lemma" => Kind::Lemma,
             _ => Kind::Func,
         }
     }

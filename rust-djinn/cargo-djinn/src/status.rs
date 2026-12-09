@@ -627,9 +627,10 @@ impl DeclView {
                 "the dependency's implementation, called by the solution: proving (seed in Deps/)".into()
             };
         }
-        if self.kind == "rel" {
+        if self.kind == "rel" || self.kind == "lemma" {
             // a rel is never implemented, so there is nothing to verify: it
-            // only owes proofs (wf, ensures, exists of a total rel), if any
+            // only owes proofs (wf, ensures, exists of a total rel), if any;
+            // a lemma owes `holds` (and `wf`)
             return if self.obs.is_empty() {
                 "nothing to prove".into()
             } else if self.all_verified() {
@@ -662,7 +663,7 @@ impl DeclView {
             .filter(|(n, _)| n != "unambiguous" && n != "impl_correct")
             .map(|(n, s)| format!("{n} {}", sym(*s)))
             .collect();
-        if self.kind == "rel" || self.kind == "ambient" {
+        if self.kind == "rel" || self.kind == "ambient" || self.kind == "lemma" {
             return format!("  {:4} {:16} [{}]   → {}\n", self.kind, self.name, others.join(", "), self.phase());
         }
         if self.kind == "dep" {

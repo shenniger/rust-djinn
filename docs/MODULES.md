@@ -177,6 +177,7 @@ B's `Obligations` namespace, and only those the audit needs:
 | `rel` `wf`, `exists` (`#[total]`) | generated and proved again, as `ukanren.conso.wf` |
 | `fn` `wf` | generated and proved again |
 | `fn` `unambiguous`, `ens_i` | not generated: A's business |
+| `lemma` `holds` | not generated: A's business |
 | `fn` `impl_correct`, `exists` | generated iff B's implementation calls the `fn` (§4) |
 
 "Proved again" is cheap: `translate` seeds B's `Proofs.lean` with the
@@ -231,6 +232,7 @@ statable in B, and they are generated there:
 | `fn` `wf` | generated and proved again |
 | `fn` `impl_correct` (and the derived `exists`) | generated iff B's implementation reaches the `fn`; stated over the code translated in B |
 | `fn` `unambiguous`, `ens_i` | not generated: A's business; B uses the `fn` as a relation |
+| `lemma` `holds` | not generated: A's business |
 
 Which `fn`s are reached is read from Aeneas's `translation.json` after the
 run, as `impl_names_from_json` already does for local functions.

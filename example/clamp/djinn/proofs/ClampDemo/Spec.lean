@@ -61,4 +61,22 @@ def max_spec (a : I32) (b : I32) (r : I32) : Prop :=
   r.val ≥ b.val ∧
   (r = a ∨ r = b)
 
+/-! ## lemma min_commutes -/
+
+def min_commutes_pre : Prop :=
+  True
+
+def min_commutes_spec : Prop :=
+  min_commutes_pre ∧
+  (∀ (a : I32) (b : I32) (m : I32) (n : I32), ((min_spec a b m ∧ min_spec b a n) → m = n))
+
+/-! ## lemma clamp_is_an_endpoint_or_x -/
+
+def clamp_is_an_endpoint_or_x_pre : Prop :=
+  True
+
+def clamp_is_an_endpoint_or_x_spec : Prop :=
+  clamp_is_an_endpoint_or_x_pre ∧
+  (∀ (x : I32) (lo : I32) (hi : I32) (r : I32), ((lo.val ≤ hi.val ∧ clamp_spec x lo hi r) → ((r = lo ∨ r = hi) ∨ r = x)))
+
 end ClampDemo.Spec

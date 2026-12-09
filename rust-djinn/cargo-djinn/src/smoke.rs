@@ -1017,6 +1017,9 @@ impl<'a> Lo<'a> {
             return Err(format!("the ambient function `{f}` cannot be smoke-tested (its meaning is its Rust code)"));
         }
         let d = *self.decls.get(f).ok_or_else(|| format!("unknown function `{f}`"))?;
+        if d.kind == Kind::Lemma {
+            return Err(djinn_syntax::lower::lemma_call(f));
+        }
         if self.depth > 6 {
             return Err(format!("recursion through `{f}` is too deep for smoke-test (recursive relations are unfolded at most 6 times)"));
         }
@@ -1089,6 +1092,15 @@ impl<'a> Lo<'a> {
                 let pp = self.prop(pside)?;
                 let eq = format!("(= {bp} {pp})");
                 if *op == BinOp::Eq { eq } else { not(&eq) }
+            }
+            // `f(args) == v` is `f_spec args v`, as in `constraint` (a call in
+            // value position would be lifted to a top-level symbol, which under
+            // a quantifier's binders cannot mention them)
+            ExprKind::Bin(BinOp::Eq, l, r) if matches!(&l.kind, ExprKind::Call(f, _) if self.decls.contains_key(f)) || matches!(&r.kind, ExprKind::Call(f, _) if self.decls.contains_key(f)) => {
+                let (call, other) = if matches!(&l.kind, ExprKind::Call(f, _) if self.decls.contains_key(f)) { (l, r) } else { (r, l) };
+                let ExprKind::Call(f, args) = &call.kind else { unreachable!() };
+                let out = self.term(other)?;
+                self.inline_call(f, args, out)?
             }
             ExprKind::Bin(op, l, r) if op.is_cmp() => {
                 let a = self.term(l)?;
@@ -1695,6 +1707,9 @@ impl<'a> Lo<'a> {
             ExprKind::Call(f, args) => {
                 // nested call in value position: fresh output symbol + the callee's spec as a side constraint
                 let d = *self.decls.get(f).ok_or_else(|| format!("unknown function `{f}`"))?;
+                if !self.quant.is_empty() {
+                    return Err(format!("`{f}(..)` as a value under a quantifier's binders is not supported by smoke-test: name its output (`{f}(..) == v`)"));
+                }
                 let outs = d.outputs();
                 if outs.len() != 1 {
                     return Err(format!("`{f}` must have one output to be used as a value"));
@@ -2676,7 +2691,9 @@ fn smoke_run_program(prog: &djinn_syntax::Program, srcs: &[String], bounds: &Bou
             out.push(DeclReport { name: d.name.clone(), kind: kind.into(), line: st.line, col: st.column + 1, file: d.file, checks });
             continue;
         }
-        let mut checks = vec![(Check::Consistent, "consistency".to_string())];
+        // a lemma: does it hold? (its negation is "no output for the input",
+        // with no outputs); consistency would only repeat the answer
+        let mut checks = if d.kind == Kind::Lemma { vec![(Check::Existence, "holds".to_string())] } else { vec![(Check::Consistent, "consistency".to_string())] };
         if d.kind == Kind::Func || d.total {
             checks.push((Check::Existence, "existence".into()));
         }
@@ -2789,6 +2806,7 @@ fn smoke_run_program(prog: &djinn_syntax::Program, srcs: &[String], bounds: &Bou
                         all_ok = false;
                         let what = match check {
                             Check::Unambiguous => "AMBIGUOUS",
+                            Check::Existence if d.kind == Kind::Lemma => "LEMMA FALSE",
                             Check::Existence => "NO OUTPUT FOR SOME INPUT",
                             Check::Ensures(_) => "ENSURES VIOLATED",
                             Check::Wf => "ILL-FORMED",
@@ -2799,6 +2817,7 @@ fn smoke_run_program(prog: &djinn_syntax::Program, srcs: &[String], bounds: &Bou
                             let tag = if k == 0 { "counterexample" } else { "another" };
                             examples.push(match check {
                                 Check::Unambiguous => format!("{tag}: {}  admits both  {}", f.inputs, f.outputs),
+                                Check::Existence if d.kind == Kind::Lemma => format!("{tag}: {}  (the lemma's body is false here)", f.inputs),
                                 Check::Existence => format!("{tag}: {}  (the precondition holds, no output satisfies the relation)", f.inputs),
                                 Check::Wf => format!("{tag}: {}  with  {}  — violates: {}", f.inputs, f.outputs, f.why),
                                 _ => format!("{tag}: {}  with  {}", f.inputs, f.outputs),
@@ -3030,6 +3049,27 @@ mod tests {
         assert!(is_ok(status(&r, "f", "ensures 0")), "{:?}", status(&r, "f", "ensures 0"));
         assert!(is_ok(status(&r, "g", "ensures 0")), "{:?}", status(&r, "g", "ensures 0"));
         assert!(r.all_ok);
+    }
+
+    #[test]
+    fn a_false_lemma_has_a_counterexample() {
+        let r = run("pub fn clamp(x: i64) -> r: i64 { r == if x < 0 { 0 } else { x }; }\n\
+                     lemma clamp_nonneg: for x: i64, r: i64 { clamp(x) == r => r >= 0; }\n\
+                     lemma clamp_identity { for x: i64, r: i64 { clamp(x) == r => r == x; } }\n\
+                     lemma three: exists i in 0..4: i == 3;");
+        assert!(is_ok(status(&r, "clamp_nonneg", "holds")), "{:?}", status(&r, "clamp_nonneg", "holds"));
+        assert!(is_ok(status(&r, "three", "holds")), "{:?}", status(&r, "three", "holds"));
+        match status(&r, "clamp_identity", "holds") {
+            CheckStatus::Problem { what, examples, .. } => {
+                assert_eq!(what, "LEMMA FALSE");
+                assert!(examples[0].contains("the lemma's body is false here"), "{examples:?}");
+            }
+            s => panic!("{s:?}"),
+        }
+        assert!(!r.all_ok);
+        let d = r.decls.iter().find(|d| d.name == "clamp_identity").unwrap();
+        assert_eq!(d.kind, "lemma");
+        assert!(d.checks.iter().all(|c| c.label != "consistency"), "{:?}", d.checks);
     }
 
     #[test]

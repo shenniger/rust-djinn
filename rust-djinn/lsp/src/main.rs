@@ -325,8 +325,8 @@ fn status_views(cfg: &Config, path: &Path, text: &str) -> HashMap<String, (Strin
             "changed since verification".to_string()
         } else if let Some(why) = &stale {
             why.clone()
-        } else if v.kind == "rel" {
-            // a rel has no implementation: only proof obligations, if any
+        } else if v.kind == "rel" || v.kind == "lemma" {
+            // a rel (or a lemma) has no implementation: only proof obligations, if any
             if v.obs.is_empty() {
                 "✓ nothing to prove".to_string()
             } else if v.all_verified() {

@@ -199,7 +199,7 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
     // functions; without it
     // (no project metadata) only the block's own declarations are known, and
     // a call to anything else is left to the driver to judge
-    let reasons: std::collections::HashMap<String, String> = match whole {
+    let mut reasons: std::collections::HashMap<String, String> = match whole {
         Some(prog) => {
             names.extend(prog.decls.iter().map(|d| d.name.clone()));
             names.extend(prog.types.ambient.keys().cloned());
@@ -209,6 +209,11 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
         }
         None => return None,
     };
+    // a lemma is not callable: reported like a function a constraint cannot call
+    for l in decls.iter().chain(whole.map(|p| p.decls.iter()).into_iter().flatten()).filter(|d| d.kind == Kind::Lemma) {
+        names.retain(|n| n != &l.name);
+        reasons.insert(l.name.clone(), djinn_syntax::lower::lemma_call(&l.name));
+    }
     fn walk_e(e: &djinn_syntax::Expr, names: &[String], reasons: &std::collections::HashMap<String, String>) -> Option<djinn_syntax::Error> {
         use djinn_syntax::ExprKind as K;
         let rec = |x: &djinn_syntax::Expr| walk_e(x, names, reasons);
@@ -492,7 +497,7 @@ fn companions(decls: &[Decl], whole: Option<Program>, texts: &[String], project:
 /// refuses to compile it outside the verifier and the jails).
 fn stub(decl: &Decl, implemented: &Option<Vec<String>>) -> proc_macro2::TokenStream {
     match decl.kind {
-        Kind::Rel => proc_macro2::TokenStream::new(),
+        Kind::Rel | Kind::Lemma => proc_macro2::TokenStream::new(),
         Kind::Func => {
             let vis = &decl.vis_tokens;
             let name = proc_macro2::Ident::new(&decl.name, decl.name_span);

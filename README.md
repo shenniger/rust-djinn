@@ -77,6 +77,10 @@ implements the function and proves:
 | `max.impl_correct` | the generated Rust returns an output the statements admit, terminates, and never panics |
 | `max.ens_0` | each `#[ensures]` clause follows from the statements, so callers may rely on it |
 
+A `lemma name { … }` beside the functions states a fact about the
+specification as a whole and owes one more obligation, `name.holds`, proved
+from the relations alone; it changes the meaning of nothing.
+
 Note that the first obligation is what makes this a programming language
 rather than a wish list. Because the output is exhaustively specified,
 the LLM gets no say in what the program means. The LLM-generated code never

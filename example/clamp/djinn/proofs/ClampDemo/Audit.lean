@@ -28,7 +28,10 @@ def obligations : Array Name := #[
   nm ["ClampDemo", "Obligations", "min", "exists"],
   nm ["ClampDemo", "Obligations", "max", "unambiguous"],
   nm ["ClampDemo", "Obligations", "max", "impl_correct"],
-  nm ["ClampDemo", "Obligations", "max", "exists"]]
+  nm ["ClampDemo", "Obligations", "max", "exists"],
+  nm ["ClampDemo", "Obligations", "min_commutes", "holds"],
+  nm ["ClampDemo", "Obligations", "clamp_is_an_endpoint_or_x", "holds"],
+  nm ["ClampDemo", "Obligations", "clamp_is_an_endpoint_or_x", "wf"]]
 
 def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]]
 

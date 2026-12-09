@@ -98,4 +98,26 @@ axiom max.impl_correct :
 axiom max.exists :
     ∀ (a : I32) (b : I32), max_pre a b → ∃ r, max_spec a b r
 
+/-! ### min_commutes  (lemma) -/
+
+/-- GUARANTEE: the lemma holds — a fact about the specification, proved from the
+    relations alone (a `fn` or `rel` named in it means its relation, never an
+    implementation). It is cited, never assumed: no relation mentions it. -/
+axiom min_commutes.holds :
+    min_commutes_spec
+
+/-! ### clamp_is_an_endpoint_or_x  (lemma) -/
+
+/-- GUARANTEE: the lemma holds — a fact about the specification, proved from the
+    relations alone (a `fn` or `rel` named in it means its relation, never an
+    implementation). It is cited, never assumed: no relation mentions it. -/
+axiom clamp_is_an_endpoint_or_x.holds :
+    clamp_is_an_endpoint_or_x_spec
+
+/-- GUARANTEE: well-formedness and call sites — every partial operation is in
+    its domain and every callee's precondition holds, wherever its side matters. -/
+axiom clamp_is_an_endpoint_or_x.wf :
+    clamp_is_an_endpoint_or_x_spec  →
+      ∀ x : I32, ∀ lo : I32, ∀ hi : I32, ∀ r : I32, lo.val ≤ hi.val → (clamp_pre x lo hi)
+
 end ClampDemo.Obligations

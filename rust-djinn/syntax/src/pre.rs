@@ -781,6 +781,7 @@ impl<'a> Lw<'a> {
             let r = match d.kind {
                 Kind::Rel => self.inline_rel(d, args),
                 Kind::Func => self.call_fn(d, args),
+                Kind::Lemma => Err(crate::lower::lemma_call(f)),
             };
             self.stack.pop();
             return r.map_err(|m| if m.starts_with("in `") { m } else { format!("in `{f}`: {m}") });

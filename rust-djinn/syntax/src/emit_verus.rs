@@ -258,6 +258,19 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
             how: How::Proof,
         });
     }
+    if d.kind == Kind::Lemma {
+        v.push(Obligation {
+            name: format!("{}.holds", d.name),
+            fn_name: format!("{}_holds", d.name),
+            doc: "GUARANTEE: the lemma holds — a fact about the specification, proved from the
+/// relations alone (a `fn` or `rel` named in it means its relation, never an
+/// implementation). It is cited, never assumed: no relation mentions it.".into(),
+            params: ins.join(", "),
+            requires: vec![format!("{pre}({})", in_names.join(", "))],
+            ensures: vec![format!("{spec}({})", in_names.join(", "))],
+            how: How::Proof,
+        });
+    }
     for (i, e) in d.ensures.iter().enumerate() {
         v.push(Obligation {
             name: format!("{}.ens_{i}", d.name),
@@ -558,6 +571,20 @@ mod tests {
     fn lowered(src: &str) -> Vec<Lowered> {
         let p = crate::parse_program(src).unwrap();
         crate::lower_verus::lower_program(&p, &TypeNames::new()).unwrap()
+    }
+
+    #[test]
+    fn a_lemma_owes_holds() {
+        let l = lowered("djinn! { pub fn f(x: u8) -> r: u8 { r == x; } lemma l: for x: u8, r: u8 { f(x) == r => r == x; } }");
+        let names = TypeNames::new();
+        let impls: HashMap<String, String> = HashMap::new();
+        let cx = EmitCx { names: &names, impl_names: &impls };
+        let obs = obligations(&cx, &l[1]);
+        assert_eq!(obs.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["l.holds"]);
+        let ob = obligations_rs(&cx, &l);
+        assert!(ob.contains("pub proof fn l_holds()\n    requires\n        l_pre(),\n    ensures\n        l_holds_post(),\n{\n    crate::proofs::l_holds();\n}"), "{ob}");
+        let rel = relations_rs(&cx, &l);
+        assert!(rel.contains("pub open spec fn l_holds_post() -> bool {\n    l_spec()\n}"), "{rel}");
     }
 
     #[test]

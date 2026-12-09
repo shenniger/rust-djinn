@@ -360,7 +360,7 @@ pub struct Obligation {
 }
 
 /// The short names an obligation may have (for recognizing theorems in `Proofs.lean`).
-pub const OBLIGATION_KINDS: &[&str] = &["unambiguous", "wf", "impl_correct", "exists"];
+pub const OBLIGATION_KINDS: &[&str] = &["unambiguous", "wf", "impl_correct", "exists", "holds"];
 
 /// Exactly an obligation's short name: one of `OBLIGATION_KINDS`, or `ens_<i>`
 /// (a helper `f.ens_bound` is no obligation).
@@ -418,6 +418,19 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
             generated_proof: None,
         });
     }
+    // a lemma: it holds — from the relations alone (its own `_pre` is `True`
+    // unless a `cfg` keeps one; a dependency's lemma is the dependency's)
+    if d.kind == Kind::Lemma && d.dep.is_none() {
+        let hyp = if d.pre.is_empty() { String::new() } else { format!("{pre}{} → ", sp(&in_names)) };
+        v.push(Obligation {
+            name: format!("{}.holds", d.name),
+            doc: "GUARANTEE: the lemma holds — a fact about the specification, proved from the
+    relations alone (a `fn` or `rel` named in it means its relation, never an
+    implementation). It is cited, never assumed: no relation mentions it.".into(),
+            statement: format!("{}{hyp}{spec}{}", forall(&ins), sp(&in_names)),
+            generated_proof: None,
+        });
+    }
     // ensures
     for (i, e) in d.ensures.iter().enumerate().filter(|_| d.dep.is_none()) {
         v.push(Obligation {
@@ -433,7 +446,7 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
         v.push(Obligation {
             name: format!("{}.wf", d.name),
             doc: "GUARANTEE: well-formedness and call sites — every partial operation is in\n    its domain and every callee's precondition holds, wherever its side matters.".into(),
-            statement: format!("∀ {ins}{} {},\n      {} →\n      {}", sp(&ch_binders), binders(cx, &d.outputs, true), app(&out_names), wf_conclusion(cx, d).unwrap_or_else(|| items.join(" ∧\n      "))),
+            statement: format!("{}{} →\n      {}", forall(&format!("{ins}{}{}", sp(&ch_binders), sp(&binders(cx, &d.outputs, true)))), app(&out_names), wf_conclusion(cx, d).unwrap_or_else(|| items.join(" ∧\n      "))),
             generated_proof: None,
         });
     }
@@ -1628,6 +1641,24 @@ mod tests {
             assert_eq!(d.wf_items.iter().map(|i| i.render()).collect::<Vec<_>>(), d.wf, "wf_items render to wf");
         }
         l.iter().flat_map(|d| obligations(&cx, d)).find(|o| o.name.ends_with(".wf")).map(|o| o.statement)
+    }
+
+    #[test]
+    fn a_lemma_owes_holds() {
+        let p = crate::parse_program("djinn! { pub fn f(x: u8) -> r: u8 { r == x; } lemma l { for x: u8, r: u8 { f(x) == r => r == x; } } lemma w: for v: Vec<u8> { v.len() > 0 => v[0] == v[0]; } }").unwrap();
+        let l = crate::lower_program(&p).unwrap();
+        let names = HashMap::new();
+        let tn = TypeNames::new();
+        let cx = cx_with(&names, &tn);
+        let obs: Vec<Obligation> = l.iter().flat_map(|d| obligations(&cx, d)).collect();
+        let ns: Vec<&str> = obs.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(ns, ["f.unambiguous", "l.holds", "w.holds", "w.wf"]);
+        assert_eq!(obs[1].statement, "l_spec");
+        // without binders, no `∀ ,`
+        assert!(obs[3].statement.starts_with("w_spec  →\n"), "{}", obs[3].statement);
+        assert!(obs[1].doc.contains("GUARANTEE: the lemma holds"));
+        assert!(is_obligation_kind("holds"));
+        assert!(obligation_decls(&cx, &l, false).contains("/-! ### l  (lemma) -/"));
     }
 
     #[test]

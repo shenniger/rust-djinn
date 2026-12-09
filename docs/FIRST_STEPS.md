@@ -279,6 +279,49 @@ The full semantics, including choices inside `for` loops and in callers, are
 in [ANY.md](ANY.md). `example/choice` and the compression levels of
 `example/gzip` use `any`.
 
+## Lemmas: top-level assurances
+
+A `lemma` states something the verifier must confirm about the specification
+as a whole. It is a named proposition in the constraint language, with no
+parameters and no attributes: its variables are bound by `for x: T`, its
+hypotheses are written with `=>`.
+
+```rust
+djinn! {
+    pub fn min(a: i32, b: i32) -> r: i32 { r <= a; r <= b; r == a || r == b; }
+
+    lemma min_commutes {
+        for a: i32, b: i32, m: i32, n: i32 {
+            min(a, b) == m && min(b, a) == n => m == n;
+        }
+    }
+    lemma min_is_an_argument: for a: i32, b: i32, m: i32 { min(a, b) == m => m == a || m == b; }
+}
+```
+
+The one-statement form `lemma name: statement` takes any statement, the
+quantifiers' colon forms included (`lemma l: for i in 0..n: p;`). A lemma
+compiles into exactly one obligation, `min_commutes.holds`, proved from the
+relations alone (and `min_commutes.wf` when its body has partial operations
+or calls a `fn` with a precondition). A `fn` or `rel` named in a lemma means
+its relation, never its implementation; a plain Rust function of the file
+means its code, as in any constraint. A call means "some output of the
+relation", so to speak about every output, name it in a hypothesis, as
+`min(a, b) == m` above does.
+
+A lemma changes nothing: no function means anything different, and an
+ambiguous function stays ambiguous, lemma or not. It is not callable from a
+`fn`, `rel` or another lemma (that would make it an assumption); a proof may
+cite it. The smoke-test checks it as you type and reports a counterexample
+when it is false.
+
+Use lemmas for the few top-level assurances a reader of the specification
+wants stated in one place: a property that mentions two instances of one
+relation (injectivity, commutativity), or that ties declarations together
+which should stay independent. Do not use them to restate what an `ensures`
+already says, or to pile up facts the implementation does not need: each
+one is a proof the agent must produce and you must read.
+
 ## Reference: The command line
 
 Everything the editor does is a `cargo djinn` subcommand, run in the crate
@@ -348,6 +391,7 @@ The bodies constrain the output. The forms you will use first:
 | `u32::MAX`  `i8::MIN`  `u16::BITS`  `usize::MAX` | integer bounds (`usize`'s width is left open: 32 or 64 bits) |
 | `old(v)` | the entry value of a `&mut` parameter |
 | `#[requires(…)]` `#[ensures(…)]` | precondition; a consequence exported to callers and proved from the body |
+| `lemma name { … }`  `lemma name: stmt` | a fact about the specification, proved from the relations alone (`name.holds`); not callable |
 | `pub rel name(…) -> r: T { … }` | a relation: used by `fn`s, never implemented, may be ambiguous |
 | `#[decreases(e)]` `#[total]` | termination measure of a recursive `rel`; ask for its existence proof |
 | `#[override_smoke_test]` | skip the smoke-test for this declaration, when its bounded search cannot reach it (a 288-element table, say) |

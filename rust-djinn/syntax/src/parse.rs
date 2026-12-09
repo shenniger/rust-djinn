@@ -98,7 +98,9 @@ pub fn parse_block_full(tokens: TokenStream, features: &Features) -> Result<Bloc
             continue;
         }
         // visibility
+        let mut had_pub = false;
         if i < tts.len() && is_ident(&tts[i], "pub") {
+            had_pub = true;
             i += 1;
             if i < tts.len() && matches!(&tts[i], TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis) {
                 i += 1;
@@ -108,9 +110,53 @@ pub fn parse_block_full(tokens: TokenStream, features: &Features) -> Result<Bloc
         let kind = match tts.get(i) {
             Some(t) if is_ident(t, "fn") => Kind::Func,
             Some(t) if is_ident(t, "rel") => Kind::Rel,
-            Some(t) => return Err(Error::new(t.span(), "expected `fn`, `rel`, `use` or a macro call (after optional attributes and `pub`)")),
+            Some(t) if is_ident(t, "lemma") => Kind::Lemma,
+            Some(t) => return Err(Error::new(t.span(), "expected `fn`, `rel`, `lemma`, `use` or a macro call (after optional attributes and `pub`)")),
             None => break,
         };
+        // lemma NAME { … } | lemma NAME: stmt — a closed proposition; handed to
+        // `parse_decl` as `fn NAME () { … }`, its own text recorded
+        if kind == Kind::Lemma {
+            let kspan = tts[kw_pos].span();
+            if had_pub {
+                return Err(Error::new(kspan, "a lemma has no visibility (it is a fact about the specification, not an item of the crate): drop `pub`"));
+            }
+            let name = match tts.get(kw_pos + 1) {
+                Some(TokenTree::Ident(n)) => n.clone(),
+                _ => return Err(Error::new(kspan, "expected `lemma <name> { … }` or `lemma <name>: <statement>`")),
+            };
+            let (end, body): (usize, TokenStream) = match tts.get(kw_pos + 2) {
+                Some(t) if is_brace(t).is_some() => (kw_pos + 2, is_brace(t).unwrap().stream()),
+                Some(_) if is_single_colon(&tts, kw_pos + 2) => {
+                    let mut pos = kw_pos + 3;
+                    if pos >= tts.len() {
+                        return Err(Error::new(kspan, "expected a statement after `lemma <name>:`"));
+                    }
+                    let mut warns = Vec::new();
+                    parse_one(&tts, &mut pos, kspan, features, &mut warns)?;
+                    (pos - 1, tts[kw_pos + 3..pos].iter().cloned().collect())
+                }
+                _ => return Err(Error::new(kspan, "expected `lemma <name> { … }` or `lemma <name>: <statement>`")),
+            };
+            let item: Vec<TokenTree> = strip_doc_attrs(tts[start..=end].to_vec());
+            let source = crate::project::canonical_trees(&item);
+            let written: TokenStream = item.iter().cloned().collect();
+            let at = kw_pos - start - (tts[start..=end].len() - item.len());
+            let mut shaped: Vec<TokenTree> = item[..at].to_vec();
+            shaped.push(TokenTree::Ident(Ident::new("fn", kspan)));
+            shaped.push(TokenTree::Ident(name));
+            shaped.push(TokenTree::Group(Group::new(Delimiter::Parenthesis, TokenStream::new())));
+            let mut g = Group::new(Delimiter::Brace, body);
+            g.set_span(kspan);
+            shaped.push(TokenTree::Group(g));
+            if let Some(mut d) = parse_decl_with_features(Kind::Lemma, shaped.into_iter().collect(), features)? {
+                d.source = source;
+                d.tokens = written;
+                out.push(d);
+            }
+            i = end + 1;
+            continue;
+        }
         // the item ends with its body: the first brace group after the keyword
         let mut j = kw_pos + 1;
         while j < tts.len() && is_brace(&tts[j]).is_none() {
@@ -176,7 +222,7 @@ fn use_imports(t: &syn::UseTree, krate: Option<&str>, out: &mut Vec<(String, Str
 
 /// Identifiers that are never the name of a macro called in a constraint
 /// (`if !(c) { … }` is no call of `if!`).
-const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "any", "cases", "where", "not", "true", "false", "fn", "rel", "pub"];
+const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "exists", "any", "cases", "where", "not", "true", "false", "fn", "rel", "lemma", "pub"];
 
 /// Is a macro call at `at`: `a::b ! (…)` / `[…]` / `{…}`? The index past its
 /// group. The same rule as `cargo djinn`'s when it fills the calls back in.
@@ -393,6 +439,9 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
             }
         }
     }
+    if kind == Kind::Lemma && (!requires.is_empty() || !ensures.is_empty() || total || !decreases.is_empty() || weakly_specified) {
+        return Err(Error::new(span, "a lemma takes no attribute but `#[cfg(..)]` and `#[override_smoke_test]`: its hypotheses are written in its body (`h => …;`, `for x: T { … }`)"));
+    }
     if total && kind == Kind::Func {
         return Err(Error::new(span, "`total` applies to rels only; a func is total by construction"));
     }
@@ -444,6 +493,9 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     };
     if decl.kind == Kind::Rel && !decl.choices().is_empty() {
         return Err(Error::new(name_span, "`any` is for fns: a rel is ambiguous by nature, say `exists`"));
+    }
+    if decl.kind == Kind::Lemma && !decl.choices().is_empty() {
+        return Err(Error::new(name_span, "`any` is for fns: a lemma has no implementer to choose, say `exists`"));
     }
     if !decl.choices().is_empty() && !decl.weakly_specified {
         return Err(Error::new(name_span, format!("`{}` leaves a choice to the implementer (`any`): mark it `#[weakly_specified]`, so that a human reviews it", decl.name)));

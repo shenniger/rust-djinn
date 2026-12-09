@@ -1440,6 +1440,7 @@ pub fn spec_macro_calls(dir: &Path, specs: &[SpecFile], features: &crate::Featur
                         "djinn" => None,
                         "func" => Some(crate::Kind::Func),
                         "rel" => Some(crate::Kind::Rel),
+                        "lemma" => Some(crate::Kind::Lemma),
                         _ => {
                             if !may_produce_spec(&name) {
                                 continue;
