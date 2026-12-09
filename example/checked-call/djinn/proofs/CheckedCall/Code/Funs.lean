@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace CheckedCall
 
 /-- [checked_call::solution::clamp]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-5:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
@@ -33,20 +33,20 @@ def solution.clamp
        else ok x
 
 /-- [checked_call::solution::scale_down]:
-    Source: 'src/../djinn/solution/mod.rs', lines 7:0-9:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.scale_down (x : Std.U32) (d : Std.U32) : Result Std.U32 := do
   x / d
 
 /-- [checked_call::spec::clamp]:
-    Source: 'src/spec.rs', lines 8:0-22:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.clamp x lo hi
 
 /-- [checked_call::spec::scale_down]:
-    Source: 'src/spec.rs', lines 8:0-22:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.scale_down (x : Std.U32) (d : Std.U32) : Result Std.U32 := do
   solution.scale_down x d

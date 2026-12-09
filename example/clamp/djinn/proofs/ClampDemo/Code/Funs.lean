@@ -11,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -21,7 +22,7 @@ set_option maxRecDepth 2048
 namespace ClampDemo
 
 /-- [clampdemo::solution::clamp]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-5:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
@@ -32,7 +33,7 @@ def solution.clamp
        else ok x
 
 /-- [clampdemo::solution::count_negative]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 10:4-15:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.count_negative_loop.body
@@ -51,7 +52,7 @@ def solution.count_negative_loop.body
   else ok (done count)
 
 /-- [clampdemo::solution::count_negative]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 10:4-15:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.count_negative_loop
@@ -63,14 +64,14 @@ def solution.count_negative_loop
     (count, i)
 
 /-- [clampdemo::solution::count_negative]:
-    Source: 'src/../djinn/solution/mod.rs', lines 7:0-17:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[reducible]
 def solution.count_negative (v : Slice Std.I32) : Result Std.Usize := do
   solution.count_negative_loop v 0#usize 0#usize
 
 /-- [clampdemo::solution::min]:
-    Source: 'src/../djinn/solution/mod.rs', lines 19:0-21:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.min (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   if a <= b
@@ -78,7 +79,7 @@ def solution.min (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   else ok b
 
 /-- [clampdemo::solution::max]:
-    Source: 'src/../djinn/solution/mod.rs', lines 23:0-25:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.max (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   if a >= b
@@ -86,26 +87,26 @@ def solution.max (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   else ok b
 
 /-- [clampdemo::spec::clamp]:
-    Source: 'src/spec.rs', lines 5:0-29:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
   solution.clamp x lo hi
 
 /-- [clampdemo::spec::count_negative]:
-    Source: 'src/spec.rs', lines 5:0-29:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.count_negative (v : Slice Std.I32) : Result Std.Usize := do
   solution.count_negative v
 
 /-- [clampdemo::spec::min]:
-    Source: 'src/spec.rs', lines 5:0-29:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.min (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   solution.min a b
 
 /-- [clampdemo::spec::max]:
-    Source: 'src/spec.rs', lines 5:0-29:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.max (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   solution.max a b

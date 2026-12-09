@@ -6,6 +6,8 @@ open Gzip.Proofs.Decode.ReaderImpl Gzip.Proofs.Decode.Parsing
 
 namespace Gzip.Proofs.Decode.StoredImpl
 
+set_option maxRecDepth 10000
+
 theorem u16_range (s : List U8) (i v : ℤ) (h : u16le_spec s i v) : 0 ≤ v ∧ v ≤ 65535 := by
   obtain ⟨_, _, he⟩ := h
   have h0 := (s[i.toNat]!).hBounds

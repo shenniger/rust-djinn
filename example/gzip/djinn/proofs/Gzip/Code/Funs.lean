@@ -11,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -21,7 +22,7 @@ set_option maxRecDepth 2048
 namespace Gzip
 
 /-- [gzip::solution::LENGTH_BASE]
-    Source: 'src/../djinn/solution/mod.rs', lines 9:0-9:149 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.LENGTH_BASE : Array Std.Usize 29#usize :=
   Array.make 29#usize [
@@ -32,7 +33,7 @@ def solution.LENGTH_BASE : Array Std.Usize 29#usize :=
     ]
 
 /-- [gzip::solution::LENGTH_EXTRA]
-    Source: 'src/../djinn/solution/mod.rs', lines 10:0-10:120 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.LENGTH_EXTRA : Array Std.U32 29#usize :=
   Array.make 29#usize [
@@ -42,7 +43,7 @@ def solution.LENGTH_EXTRA : Array Std.U32 29#usize :=
     ]
 
 /-- [gzip::solution::DIST_BASE]
-    Source: 'src/../djinn/solution/mod.rs', lines 11:0-11:174 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.DIST_BASE : Array Std.Usize 30#usize :=
   Array.make 30#usize [
@@ -54,7 +55,7 @@ def solution.DIST_BASE : Array Std.Usize 30#usize :=
     ]
 
 /-- [gzip::solution::DIST_EXTRA]
-    Source: 'src/../djinn/solution/mod.rs', lines 12:0-12:129 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.DIST_EXTRA : Array Std.U32 30#usize :=
   Array.make 30#usize [
@@ -65,7 +66,7 @@ def solution.DIST_EXTRA : Array Std.U32 30#usize :=
     ]
 
 /-- [gzip::solution::CL_ORDER]
-    Source: 'src/../djinn/solution/mod.rs', lines 13:0-13:97 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.CL_ORDER : Array Std.Usize 19#usize :=
   Array.make 19#usize [
@@ -75,7 +76,7 @@ def solution.CL_ORDER : Array Std.Usize 19#usize :=
     ]
 
 /-- [gzip::solution::LENGTH_CODE]
-    Source: 'src/../djinn/solution/mod.rs', lines 16:0-16:1053 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.LENGTH_CODE : Array Std.U8 259#usize :=
   Array.make 259#usize [
@@ -108,7 +109,7 @@ def solution.LENGTH_CODE : Array Std.U8 259#usize :=
     ]
 
 /-- [gzip::solution::DIST_CODE_LOW]
-    Source: 'src/../djinn/solution/mod.rs', lines 17:0-17:1029 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.DIST_CODE_LOW : Array Std.U8 257#usize :=
   Array.make 257#usize [
@@ -140,7 +141,7 @@ def solution.DIST_CODE_LOW : Array Std.U8 257#usize :=
     ]
 
 /-- [gzip::solution::DIST_CODE_HIGH]
-    Source: 'src/../djinn/solution/mod.rs', lines 18:0-18:1057 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.DIST_CODE_HIGH : Array Std.U8 256#usize :=
   Array.make 256#usize [
@@ -173,7 +174,7 @@ def solution.DIST_CODE_HIGH : Array Std.U8 256#usize :=
     ]
 
 /-- [gzip::solution::length_code]:
-    Source: 'src/../djinn/solution/mod.rs', lines 21:0-23:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.length_code (len : Std.Usize) : Result Std.Usize := do
   if len < 259#usize
   then
@@ -182,7 +183,7 @@ def solution.length_code (len : Std.Usize) : Result Std.Usize := do
   else ok 28#usize
 
 /-- [gzip::solution::distance_code]:
-    Source: 'src/../djinn/solution/mod.rs', lines 26:0-34:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.distance_code (dist : Std.Usize) : Result Std.Usize := do
   if dist < 257#usize
   then
@@ -198,7 +199,7 @@ def solution.distance_code (dist : Std.Usize) : Result Std.Usize := do
     else ok 29#usize
 
 /-- [gzip::solution::reverse_code]:
-    Source: 'src/../djinn/solution/mod.rs', lines 37:0-44:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.reverse_code
   (value : Std.U32) (count : Std.U32) : Result Std.U32 := do
   let i ← lift (value &&& 21845#u32)
@@ -225,7 +226,7 @@ def solution.reverse_code
   v3 >>> i16
 
 /-- [gzip::solution::word]:
-    Source: 'src/../djinn/solution/mod.rs', lines 48:0-51:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.word (data : Slice Std.U8) (p : Std.Usize) : Result Std.U32 := do
   let i ← p + 4#usize
   let w ←
@@ -247,7 +248,7 @@ def solution.word (data : Slice Std.U8) (p : Std.Usize) : Result Std.U32 := do
   i10 + i13
 
 /-- [gzip::solution::look]:
-    Source: 'src/../djinn/solution/mod.rs', lines 54:0-56:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.look
   (table : alloc.vec.Vec Std.U32) (base : Std.Usize) (x : Std.U32) :
   Result Std.U32
@@ -258,7 +259,7 @@ def solution.look
   alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32) table i2
 
 /-- [gzip::solution::crc_rest]:
-    Source: 'src/../djinn/solution/mod.rs', lines 61:0-78:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.crc_rest
   (data : Slice Std.U8) (table : alloc.vec.Vec Std.U32) (p : Std.Usize) :
   Result Std.U32
@@ -303,7 +304,7 @@ def solution.crc_rest
   ok (i18 ^^^ i21)
 
 /-- [gzip::solution::crc_head]:
-    Source: 'src/../djinn/solution/mod.rs', lines 83:0-85:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.crc_head
   (table : alloc.vec.Vec Std.U32) (w0 : Std.U32) : Result Std.U32 := do
   let i ← solution.look table 3840#usize w0
@@ -318,7 +319,7 @@ def solution.crc_head
   ok (i3 ^^^ i8)
 
 /-- [gzip::solution::crc32]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 95:8-98:9
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.crc32_loop0_loop0.body
@@ -339,7 +340,7 @@ def solution.crc32_loop0_loop0.body
   else ok (done c)
 
 /-- [gzip::solution::crc32]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 95:8-98:9
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.crc32_loop0_loop0
@@ -349,7 +350,7 @@ def solution.crc32_loop0_loop0
     (c, n)
 
 /-- [gzip::solution::crc32]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 92:4-101:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.crc32_loop0.body
@@ -366,7 +367,7 @@ def solution.crc32_loop0.body
   else ok (done table)
 
 /-- [gzip::solution::crc32]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 92:4-101:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.crc32_loop0
@@ -378,7 +379,7 @@ def solution.crc32_loop0
     (table, i)
 
 /-- [gzip::solution::crc32]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 103:4-108:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.crc32_loop1.body
@@ -405,7 +406,7 @@ def solution.crc32_loop1.body
   else ok (done table)
 
 /-- [gzip::solution::crc32]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 103:4-108:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.crc32_loop1
@@ -417,7 +418,7 @@ def solution.crc32_loop1
     (table, k)
 
 /-- [gzip::solution::crc32]: loop body 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 114:4-120:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.crc32_loop2.body
@@ -440,7 +441,7 @@ def solution.crc32_loop2.body
   else ok (done (c, p, x))
 
 /-- [gzip::solution::crc32]: loop 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 114:4-120:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.crc32_loop2
@@ -453,7 +454,7 @@ def solution.crc32_loop2
     (c, p, x)
 
 /-- [gzip::solution::crc32]: loop body 4:
-    Source: 'src/../djinn/solution/mod.rs', lines 126:4-129:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.crc32_loop3.body
@@ -479,7 +480,7 @@ def solution.crc32_loop3.body
   else ok (done c)
 
 /-- [gzip::solution::crc32]: loop 4:
-    Source: 'src/../djinn/solution/mod.rs', lines 126:4-129:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.crc32_loop3
@@ -492,7 +493,7 @@ def solution.crc32_loop3
     (c, p)
 
 /-- [gzip::solution::crc32]:
-    Source: 'src/../djinn/solution/mod.rs', lines 87:0-131:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.crc32 (data : Slice Std.U8) : Result Std.U32 := do
   let table := alloc.vec.Vec.with_capacity Std.U32 4096#usize
@@ -521,7 +522,7 @@ def solution.crc32 (data : Slice Std.U8) : Result Std.U32 := do
   ok (c2 ^^^ 4294967295#u32)
 
 /-- [gzip::solution::{gzip::solution::Writer}::bits]:
-    Source: 'src/../djinn/solution/mod.rs', lines 143:4-155:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.Writer.impl.bits
   (self : solution.Writer) (value : Std.U32) (count : Std.U32) :
   Result solution.Writer
@@ -549,7 +550,7 @@ def solution.Writer.impl.bits
   else ok { self with bits := b, count := i2 }
 
 /-- [gzip::solution::{gzip::solution::Writer}::bits2]:
-    Source: 'src/../djinn/solution/mod.rs', lines 159:4-161:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.Writer.bits2
   (self : solution.Writer) (first : Std.U32) (first_count : Std.U32)
   (second : Std.U32) (second_count : Std.U32) :
@@ -561,7 +562,7 @@ def solution.Writer.bits2
   solution.Writer.impl.bits self i1 i2
 
 /-- [gzip::solution::{gzip::solution::Writer}::pair]:
-    Source: 'src/../djinn/solution/mod.rs', lines 165:4-173:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.Writer.pair
   (self : solution.Writer) (first : Std.U32) (first_count : Std.U32)
   (second : Std.U32) (second_count : Std.U32) :
@@ -575,7 +576,7 @@ def solution.Writer.pair
     solution.Writer.impl.bits self1 second second_count
 
 /-- [gzip::solution::{gzip::solution::Writer}::align]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 177:8-181:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.Writer.align_loop.body
   (self : solution.Writer) :
@@ -592,7 +593,7 @@ def solution.Writer.align_loop.body
   else ok (done (self.out, self.bits, self.count))
 
 /-- [gzip::solution::{gzip::solution::Writer}::align]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 177:8-181:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.Writer.align_loop
   (self : solution.Writer) :
@@ -603,7 +604,7 @@ def solution.Writer.align_loop
     self
 
 /-- [gzip::solution::{gzip::solution::Writer}::align]:
-    Source: 'src/../djinn/solution/mod.rs', lines 176:4-187:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.Writer.align
   (self : solution.Writer) : Result solution.Writer := do
   let (v, i, i1) ← solution.Writer.align_loop self
@@ -615,7 +616,7 @@ def solution.Writer.align
   else ok { out := v, bits := i, count := i1 }
 
 /-- [gzip::solution::{gzip::solution::Writer}::code]:
-    Source: 'src/../djinn/solution/mod.rs', lines 189:4-197:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.Writer.code
   (self : solution.Writer) (value : Std.U32) (count : Std.U32) :
   Result solution.Writer
@@ -645,7 +646,7 @@ def solution.Writer.code
   solution.Writer.impl.bits self i17 count
 
 /-- [gzip::solution::{gzip::solution::Writer}::symbol]:
-    Source: 'src/../djinn/solution/mod.rs', lines 199:4-209:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.Writer.symbol
   (self : solution.Writer) (sym : Std.Usize) : Result solution.Writer := do
   if sym < 144#usize
@@ -671,7 +672,7 @@ def solution.Writer.symbol
         solution.Writer.code self i1 8#u32
 
 /-- [gzip::solution::{gzip::solution::Writer}::copy]:
-    Source: 'src/../djinn/solution/mod.rs', lines 211:4-218:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.Writer.copy
   (self : solution.Writer) (len : Std.Usize) (dist : Std.Usize) :
   Result solution.Writer
@@ -694,23 +695,23 @@ def solution.Writer.copy
   solution.Writer.impl.bits self3 i8 i9
 
 /-- [gzip::solution::zeros]:
-    Source: 'src/../djinn/solution/mod.rs', lines 238:0-242:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.zeros (n : Std.Usize) : Result (alloc.vec.Vec Std.Usize) := do
   alloc.vec.Vec.resize core.clone.CloneUsize (alloc.vec.Vec.new Std.Usize) n
     0#usize
 
 /-- [gzip::solution::zeros_u8]:
-    Source: 'src/../djinn/solution/mod.rs', lines 244:0-248:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.zeros_u8 (n : Std.Usize) : Result (alloc.vec.Vec Std.U8) := do
   alloc.vec.Vec.resize core.clone.CloneU8 (alloc.vec.Vec.new Std.U8) n 0#u8
 
 /-- [gzip::solution::zeros_u32]:
-    Source: 'src/../djinn/solution/mod.rs', lines 251:0-255:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.zeros_u32 (n : Std.Usize) : Result (alloc.vec.Vec Std.U32) := do
   alloc.vec.Vec.resize core.clone.CloneU32 (alloc.vec.Vec.new Std.U32) n 0#u32
 
 /-- [gzip::solution::hash4]:
-    Source: 'src/../djinn/solution/mod.rs', lines 260:0-267:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.hash4
   (data : Slice Std.U8) (p : Std.Usize) (mask : Std.Usize) :
   Result Std.Usize
@@ -732,7 +733,7 @@ def solution.hash4
   ok (i8 &&& mask)
 
 /-- [gzip::solution::hash5]:
-    Source: 'src/../djinn/solution/mod.rs', lines 274:0-282:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.hash5
   (data : Slice Std.U8) (p : Std.Usize) (mask : Std.Usize) :
   Result Std.Usize
@@ -758,7 +759,7 @@ def solution.hash5
   ok (i11 &&& mask)
 
 /-- [gzip::solution::chain_hash5]:
-    Source: 'src/../djinn/solution/mod.rs', lines 286:0-291:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.chain_hash5
   (data : Slice Std.U8) (p : Std.Usize) (mask : Std.Usize) :
   Result Std.Usize
@@ -776,7 +777,7 @@ def solution.chain_hash5
   ok (i6 &&& mask)
 
 /-- [gzip::solution::tree_hash]:
-    Source: 'src/../djinn/solution/mod.rs', lines 295:0-297:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.tree_hash
   (data : Slice Std.U8) (p : Std.Usize) (mask : Std.Usize) (five : Bool) :
   Result Std.Usize
@@ -791,7 +792,7 @@ def solution.tree_hash
   else solution.hash4 data p mask
 
 /-- [gzip::solution::insert_hashed]:
-    Source: 'src/../djinn/solution/mod.rs', lines 413:0-421:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.insert_hashed
   (h : Std.Usize) (p : Std.Usize) (head : alloc.vec.Vec Std.U32)
   (chain : alloc.vec.Vec Std.U32) :
@@ -818,7 +819,7 @@ def solution.insert_hashed
   else ok (head, chain)
 
 /-- [gzip::solution::hash_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 402:0-410:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.hash_at
   (data : Slice Std.U8) (p : Std.Usize) (head : alloc.vec.Vec Std.U32)
   (five : Bool) :
@@ -845,7 +846,7 @@ def solution.hash_at
     else ok (alloc.vec.Vec.len head)
 
 /-- [gzip::solution::insert]:
-    Source: 'src/../djinn/solution/mod.rs', lines 300:0-303:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.insert
   (data : Slice Std.U8) (p : Std.Usize) (head : alloc.vec.Vec Std.U32)
   (chain : alloc.vec.Vec Std.U32) (five : Bool) :
@@ -855,7 +856,7 @@ def solution.insert
   solution.insert_hashed h p head chain
 
 /-- [gzip::solution::insert_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 308:0-318:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.insert_at
   (data : Slice Std.U8) (p : Std.Usize) (head : alloc.vec.Vec Std.U32)
   (chain : alloc.vec.Vec Std.U32) (level : Std.U8) (five : Bool) :
@@ -878,7 +879,7 @@ def solution.insert_at
     else ok (head, chain)
 
 /-- [gzip::solution::prefix3]:
-    Source: 'src/../djinn/solution/mod.rs', lines 322:0-327:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.prefix3 (a : Std.U32) (b : Std.U32) : Result Std.Usize := do
   let i ← lift (a &&& 255#u32)
   let i1 ← lift (b &&& 255#u32)
@@ -899,7 +900,7 @@ def solution.prefix3 (a : Std.U32) (b : Std.U32) : Result Std.Usize := do
   i6 + third
 
 /-- [gzip::solution::match_tail]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 393:4-395:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.match_tail_loop0.body
   (a : Slice Std.U8) (b : Slice Std.U8) (limit : Std.Usize) (n : Std.Usize) :
@@ -916,7 +917,7 @@ def solution.match_tail_loop0.body
   else ok (done n)
 
 /-- [gzip::solution::match_tail]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 393:4-395:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.match_tail_loop0
   (a : Slice Std.U8) (b : Slice Std.U8) (limit : Std.Usize) (n : Std.Usize) :
@@ -927,7 +928,7 @@ def solution.match_tail_loop0
     n
 
 /-- [gzip::solution::match_tail]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 393:4-395:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.match_tail_loop1.body
   (a : Slice Std.U8) (b : Slice Std.U8) (limit : Std.Usize) (n : Std.Usize) :
@@ -944,7 +945,7 @@ def solution.match_tail_loop1.body
   else ok (done n)
 
 /-- [gzip::solution::match_tail]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 393:4-395:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.match_tail_loop1
   (a : Slice Std.U8) (b : Slice Std.U8) (limit : Std.Usize) (n : Std.Usize) :
@@ -955,7 +956,7 @@ def solution.match_tail_loop1
     n
 
 /-- [gzip::solution::match_tail]:
-    Source: 'src/../djinn/solution/mod.rs', lines 383:0-397:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.match_tail
   (a : Slice Std.U8) (b : Slice Std.U8) («from» : Std.Usize)
   (limit : Std.Usize) :
@@ -974,7 +975,7 @@ def solution.match_tail
   else solution.match_tail_loop1 a b limit «from»
 
 /-- [gzip::solution::CTZ64]
-    Source: 'src/../djinn/solution/mod.rs', lines 341:0-341:272 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.CTZ64 : Array Std.U32 64#usize :=
   Array.make 64#usize [
@@ -988,7 +989,7 @@ def solution.CTZ64 : Array Std.U32 64#usize :=
     ]
 
 /-- [gzip::solution::prefix7]:
-    Source: 'src/../djinn/solution/mod.rs', lines 346:0-354:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.prefix7 (x : Std.U64) (y : Std.U64) : Result Std.Usize := do
   let x1 ← lift (x ^^^ y)
   if x1 = 0#u64
@@ -1008,7 +1009,7 @@ def solution.prefix7 (x : Std.U64) (y : Std.U64) : Result Std.Usize := do
     ok (UScalar.cast .Usize i6)
 
 /-- [gzip::solution::word8]:
-    Source: 'src/../djinn/solution/mod.rs', lines 335:0-338:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.word8 (data : Slice Std.U8) (p : Std.Usize) : Result Std.U64 := do
   let i ← p + 8#usize
   let w ←
@@ -1046,7 +1047,7 @@ def solution.word8 (data : Slice Std.U8) (p : Std.Usize) : Result Std.U64 := do
   i26 + i29
 
 /-- [gzip::solution::match_from]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 369:4-378:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.match_from_loop.body
   (limit : Std.Usize) (a : Slice Std.U8) (b : Slice Std.U8) (n : Std.Usize) :
@@ -1067,7 +1068,7 @@ def solution.match_from_loop.body
        ok (done «from»)
 
 /-- [gzip::solution::match_from]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 369:4-378:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.match_from_loop
   (limit : Std.Usize) (a : Slice Std.U8) (b : Slice Std.U8) (n : Std.Usize) :
@@ -1078,7 +1079,7 @@ def solution.match_from_loop
     n
 
 /-- [gzip::solution::match_from]:
-    Source: 'src/../djinn/solution/mod.rs', lines 362:0-378:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.match_from
   (data : Slice Std.U8) (p : Std.Usize) (q : Std.Usize) («from» : Std.Usize)
   (limit : Std.Usize) :
@@ -1097,7 +1098,7 @@ def solution.match_from
   else solution.match_from_loop limit a b «from»
 
 /-- [gzip::solution::match_length]:
-    Source: 'src/../djinn/solution/mod.rs', lines 329:0-332:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.match_length
   (data : Slice Std.U8) (p : Std.Usize) (q : Std.Usize) («end» : Std.Usize) :
   Result Std.Usize
@@ -1109,7 +1110,7 @@ def solution.match_length
   solution.match_from data p q 0#usize limit
 
 /-- [gzip::solution::can_beat]:
-    Source: 'src/../djinn/solution/mod.rs', lines 427:0-433:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.can_beat
   (data : Slice Std.U8) (p : Std.Usize) (q : Std.Usize) (best : Std.Usize) :
   Result Bool
@@ -1131,7 +1132,7 @@ def solution.can_beat
     ok (i1 = i3)
 
 /-- [gzip::solution::find_match]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 441:8-457:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.find_match_loop.body
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize)
@@ -1181,7 +1182,7 @@ def solution.find_match_loop.body
   else ok (done (best, distance))
 
 /-- [gzip::solution::find_match]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 441:8-457:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.find_match_loop
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize)
@@ -1196,7 +1197,7 @@ def solution.find_match_loop
     (best, distance, candidate, count)
 
 /-- [gzip::solution::find_match]:
-    Source: 'src/../djinn/solution/mod.rs', lines 435:0-460:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.find_match
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (h : Std.Usize)
   (head : Slice Std.U32) (chain : Slice Std.U32) (depth : Std.Usize) :
@@ -1216,7 +1217,7 @@ def solution.find_match
   else ok (2#usize, 0#usize)
 
 /-- [gzip::solution::first_length]:
-    Source: 'src/../djinn/solution/mod.rs', lines 472:0-486:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.first_length
   (data : Slice Std.U8) (p : Std.Usize) (q : Std.Usize) («end» : Std.Usize) :
   Result Std.Usize
@@ -1241,7 +1242,7 @@ def solution.first_length
   else solution.match_length data p q «end»
 
 /-- [gzip::solution::first_match]:
-    Source: 'src/../djinn/solution/mod.rs', lines 490:0-506:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.first_match
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (h : Std.Usize)
   (head : alloc.vec.Vec Std.U32) :
@@ -1287,7 +1288,7 @@ def solution.first_match
   else ok ((2#usize, 0#usize), head)
 
 /-- [gzip::solution::first_insert]:
-    Source: 'src/../djinn/solution/mod.rs', lines 510:0-516:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.first_insert
   (data : Slice Std.U8) (p : Std.Usize) (head : alloc.vec.Vec Std.U32) :
   Result (alloc.vec.Vec Std.U32)
@@ -1305,14 +1306,14 @@ def solution.first_insert
   else ok head
 
 /-- [gzip::solution::next_misses]:
-    Source: 'src/../djinn/solution/mod.rs', lines 521:0-523:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.next_misses (misses : Std.U32) : Result Std.U32 := do
   if misses < 96#u32
   then misses + 1#u32
   else ok 32#u32
 
 /-- [gzip::solution::choose_match]:
-    Source: 'src/../djinn/solution/mod.rs', lines 528:0-537:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.choose_match
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (level : Std.U8)
   (depth : Std.Usize) (head : alloc.vec.Vec Std.U32)
@@ -1333,7 +1334,7 @@ def solution.choose_match
     ok ((len, dist), head1, chain1)
 
 /-- [gzip::solution::lazy_depth]:
-    Source: 'src/../djinn/solution/mod.rs', lines 543:0-545:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.lazy_depth
   (level : Std.U8) (depth : Std.Usize) : Result Std.Usize := do
   if level = 4#u8
@@ -1349,7 +1350,7 @@ def solution.lazy_depth
            else ok depth
 
 /-- [gzip::solution::lazy_limit]:
-    Source: 'src/../djinn/solution/mod.rs', lines 549:0-551:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.lazy_limit (level : Std.U8) : Result Std.Usize := do
   if level = 4#u8
   then ok 6#usize
@@ -1364,7 +1365,7 @@ def solution.lazy_limit (level : Std.U8) : Result Std.Usize := do
            else ok 8#usize
 
 /-- [gzip::solution::extra_bits]:
-    Source: 'src/../djinn/solution/mod.rs', lines 554:0-557:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.extra_bits (dist : Std.Usize) : Result Std.Usize := do
   let d ← solution.distance_code dist
   if d < 30#usize
@@ -1374,7 +1375,7 @@ def solution.extra_bits (dist : Std.Usize) : Result Std.Usize := do
   else ok 0#usize
 
 /-- [gzip::solution::defers]:
-    Source: 'src/../djinn/solution/mod.rs', lines 564:0-572:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.defers
   (level : Std.U8) (len : Std.Usize) (dist : Std.Usize) (next : Std.Usize)
   (ndist : Std.Usize) :
@@ -1397,7 +1398,7 @@ def solution.defers
        ok (next > i)
 
 /-- [gzip::solution::chain_depth]:
-    Source: 'src/../djinn/solution/mod.rs', lines 577:0-593:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.chain_depth (level : Std.U8) : Result Std.Usize := do
   if level <= 2#u8
   then ok (UScalar.cast .Usize level)
@@ -1418,7 +1419,7 @@ def solution.chain_depth (level : Std.U8) : Result Std.Usize := do
                else ok 16#usize
 
 /-- [gzip::solution::carried_or_found]:
-    Source: 'src/../djinn/solution/mod.rs', lines 597:0-603:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.carried_or_found
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (h : Std.Usize)
   (head : Slice Std.U32) (chain : Slice Std.U32) (depth : Std.Usize)
@@ -1430,7 +1431,7 @@ def solution.carried_or_found
   else solution.find_match data p «end» h head chain depth
 
 /-- [gzip::solution::lazy_match]:
-    Source: 'src/../djinn/solution/mod.rs', lines 612:0-624:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.lazy_match
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (level : Std.U8)
   (depth : Std.Usize) (head : alloc.vec.Vec Std.U32)
@@ -1466,7 +1467,7 @@ def solution.lazy_match
   else ok ((len, dist, 0#usize, 0#usize), head1, chain1)
 
 /-- [gzip::solution::step_match]:
-    Source: 'src/../djinn/solution/mod.rs', lines 628:0-635:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.step_match
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (level : Std.U8)
   (depth : Std.Usize) (head : alloc.vec.Vec Std.U32)
@@ -1483,7 +1484,7 @@ def solution.step_match
     ok ((len, dist, 0#usize, 0#usize), head1, chain1)
 
 /-- [gzip::solution::sample_gap]:
-    Source: 'src/../djinn/solution/mod.rs', lines 640:0-646:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.sample_gap (misses : Std.U32) : Result Std.Usize := do
   if misses >= 32#u32
   then
@@ -1500,13 +1501,13 @@ def solution.sample_gap (misses : Std.U32) : Result Std.Usize := do
   else ok 0#usize
 
 /-- [gzip::solution::advance_misses]:
-    Source: 'src/../djinn/solution/mod.rs', lines 649:0-651:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.advance_misses
   (misses : Std.U32) (skip : Std.U32) : Result Std.U32 := do
   misses + skip
 
 /-- [gzip::solution::unfused]:
-    Source: 'src/../djinn/solution/mod.rs', lines 666:0-668:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.unfused (plan : solution.Plan) : Result solution.Parsed := do
   ok
     {
@@ -1519,7 +1520,7 @@ def solution.unfused (plan : solution.Plan) : Result solution.Parsed := do
     }
 
 /-- [gzip::solution::taken]:
-    Source: 'src/../djinn/solution/mod.rs', lines 673:0-675:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.taken (len : Std.Usize) (dist : Std.Usize) : Result Bool := do
   if dist != 0#usize
   then if len > 3#usize
@@ -1528,7 +1529,7 @@ def solution.taken (len : Std.Usize) (dist : Std.Usize) : Result Bool := do
   else ok false
 
 /-- [gzip::solution::count_symbols]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1608:0-1619:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.count_symbols
   (data : Slice Std.U8) (p : Std.Usize) (dd : Std.Usize) (l : Std.Usize)
   (d : Std.Usize) (lit : alloc.vec.Vec Std.Usize)
@@ -1575,7 +1576,7 @@ def solution.count_symbols
     else ok (lit, dist)
 
 /-- [gzip::solution::count_literals]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 680:4-683:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.count_literals_loop.body
   (data : Slice Std.U8) (p : Std.Usize) (n : Std.Usize)
@@ -1594,7 +1595,7 @@ def solution.count_literals_loop.body
   else ok (done (lit, dist))
 
 /-- [gzip::solution::count_literals]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 680:4-683:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.count_literals_loop
   (data : Slice Std.U8) (p : Std.Usize) (n : Std.Usize)
@@ -1608,7 +1609,7 @@ def solution.count_literals_loop
     (lit, dist, k)
 
 /-- [gzip::solution::count_literals]:
-    Source: 'src/../djinn/solution/mod.rs', lines 678:0-684:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.count_literals
   (data : Slice Std.U8) (p : Std.Usize) (n : Std.Usize)
@@ -1618,7 +1619,7 @@ def solution.count_literals
   solution.count_literals_loop data p n lit dist 0#usize
 
 /-- [gzip::solution::greedy_fast]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 698:4-735:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.greedy_fast_loop.body
   (data : Slice Std.U8) («end» : Std.Usize) (head : alloc.vec.Vec Std.U32)
@@ -1699,7 +1700,7 @@ def solution.greedy_fast_loop.body
   else ok (done (head, v, v1, lsym, dsym, lit, dist))
 
 /-- [gzip::solution::greedy_fast]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 698:4-735:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.greedy_fast_loop
   (data : Slice Std.U8) («end» : Std.Usize) (head : alloc.vec.Vec Std.U32)
@@ -1718,7 +1719,7 @@ def solution.greedy_fast_loop
     (head, v, v1, lsym, dsym, lit, dist, p, misses)
 
 /-- [gzip::solution::greedy_fast]:
-    Source: 'src/../djinn/solution/mod.rs', lines 690:0-739:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.greedy_fast
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (head : alloc.vec.Vec Std.U32) :
@@ -1753,7 +1754,7 @@ def solution.greedy_fast
      }, head1)
 
 /-- [gzip::solution::literal_tail]:
-    Source: 'src/../djinn/solution/mod.rs', lines 744:0-750:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.literal_tail
   (level : Std.U8) (start : Std.Usize) (p : Std.Usize) (tokens : Std.Usize) :
   Result Bool
@@ -1786,7 +1787,7 @@ def solution.literal_tail
         else ok false
 
 /-- [gzip::solution::insertion_start]:
-    Source: 'src/../djinn/solution/mod.rs', lines 754:0-756:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.insertion_start
   (len : Std.Usize) (dist : Std.Usize) (level : Std.U8) :
   Result Std.Usize
@@ -1803,7 +1804,7 @@ def solution.insertion_start
   else ok 1#usize
 
 /-- [gzip::solution::greedy]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 802:20-805:21 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.greedy_loop0_loop0.body
   (data : Slice Std.U8) (level : Std.U8) (five : Bool) (p : Std.Usize)
@@ -1821,7 +1822,7 @@ def solution.greedy_loop0_loop0.body
   else ok (done (head, chain))
 
 /-- [gzip::solution::greedy]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 802:20-805:21 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.greedy_loop0_loop0
   (data : Slice Std.U8) (level : Std.U8) (head : alloc.vec.Vec Std.U32)
@@ -1835,7 +1836,7 @@ def solution.greedy_loop0_loop0
     (head, chain, k)
 
 /-- [gzip::solution::greedy]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 777:4-817:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.greedy_loop0.body
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
@@ -1917,7 +1918,7 @@ def solution.greedy_loop0.body
   else ok (done (head, chain, v, v1, lsym, dsym, lit, dist))
 
 /-- [gzip::solution::greedy]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 777:4-817:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.greedy_loop0
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
@@ -1939,7 +1940,7 @@ def solution.greedy_loop0
     (head, chain, v, v1, lsym, dsym, lit, dist, p, cl, cd)
 
 /-- [gzip::solution::greedy]:
-    Source: 'src/../djinn/solution/mod.rs', lines 763:0-821:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.greedy
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (level : Std.U8) (head : alloc.vec.Vec Std.U32)
@@ -1981,31 +1982,31 @@ def solution.greedy
        }, head1, chain1)
 
 /-- [gzip::solution::cell_cost]:
-    Source: 'src/../djinn/solution/mod.rs', lines 831:0-833:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cell_cost (cell : Std.U64) : Result Std.U64 := do
   cell / 4294967296#u64
 
 /-- [gzip::solution::cell_length]:
-    Source: 'src/../djinn/solution/mod.rs', lines 837:0-839:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cell_length (cell : Std.U64) : Result Std.Usize := do
   let i ← cell % 4294967296#u64
   let i1 ← i / 65536#u64
   ok (UScalar.cast .Usize i1)
 
 /-- [gzip::solution::cell_distance]:
-    Source: 'src/../djinn/solution/mod.rs', lines 843:0-845:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cell_distance (cell : Std.U64) : Result Std.Usize := do
   let i ← cell % 65536#u64
   ok (UScalar.cast .Usize i)
 
 /-- [gzip::solution::probe]:
-    Source: 'src/../djinn/solution/mod.rs', lines 850:0-852:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.probe (cost : Std.U64) : Result Std.U64 := do
   let i ← cost * 4294967296#u64
   i + 4294967295#u64
 
 /-- [gzip::solution::literal_step]:
-    Source: 'src/../djinn/solution/mod.rs', lines 856:0-863:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.literal_step
   (bits : Std.U32) (i : Std.Usize) (dp : alloc.vec.Vec Std.U64) :
   Result (alloc.vec.Vec Std.U64)
@@ -2030,7 +2031,7 @@ def solution.literal_step
   ok (index_mut_back cell)
 
 /-- [gzip::solution::literal_entry]:
-    Source: 'src/../djinn/solution/mod.rs', lines 868:0-873:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.literal_entry
   (bits : Std.U32) (b : Std.U8) (i : Std.Usize) (dp : alloc.vec.Vec Std.U64)
   (record : Bool) (edges : alloc.vec.Vec Std.U64) :
@@ -2054,7 +2055,7 @@ def solution.literal_entry
   else ok (dp1, edges)
 
 /-- [gzip::solution::code_costs]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 883:4-887:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.code_costs_loop0.body
   (lit : solution.Code) (lcost : alloc.vec.Vec Std.U32) (i : Std.Usize) :
@@ -2091,7 +2092,7 @@ def solution.code_costs_loop0.body
   else ok (done lcost)
 
 /-- [gzip::solution::code_costs]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 883:4-887:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.code_costs_loop0
   (lit : solution.Code) (lcost : alloc.vec.Vec Std.U32) (i : Std.Usize) :
@@ -2102,7 +2103,7 @@ def solution.code_costs_loop0
     (lcost, i)
 
 /-- [gzip::solution::code_costs]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 893:4-898:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.code_costs_loop1.body
   (lcost : alloc.vec.Vec Std.U32) (len : Std.Usize) :
@@ -2124,7 +2125,7 @@ def solution.code_costs_loop1.body
   else ok (done lcost)
 
 /-- [gzip::solution::code_costs]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 893:4-898:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.code_costs_loop1
   (lcost : alloc.vec.Vec Std.U32) (len : Std.Usize) :
@@ -2135,7 +2136,7 @@ def solution.code_costs_loop1
     (lcost, len)
 
 /-- [gzip::solution::code_costs]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 901:4-905:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.code_costs_loop2.body
   (dist : solution.Code) (i : Std.Usize) (dcost : alloc.vec.Vec Std.U32) :
@@ -2172,7 +2173,7 @@ def solution.code_costs_loop2.body
   else ok (done dcost)
 
 /-- [gzip::solution::code_costs]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 901:4-905:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.code_costs_loop2
   (dist : solution.Code) (i : Std.Usize) (dcost : alloc.vec.Vec Std.U32) :
@@ -2183,7 +2184,7 @@ def solution.code_costs_loop2
     (i, dcost)
 
 /-- [gzip::solution::code_costs]:
-    Source: 'src/../djinn/solution/mod.rs', lines 880:0-907:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.code_costs
   (lit : solution.Code) (dist : solution.Code) :
   Result ((alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U32))
@@ -2199,7 +2200,7 @@ def solution.code_costs
   ok (lcost5, dcost1)
 
 /-- [gzip::solution::relax]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 924:8-932:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.relax_loop.body
   (lcost : alloc.vec.Vec Std.U32) (base : Std.U64) (tail : Std.U64)
@@ -2237,7 +2238,7 @@ def solution.relax_loop.body
   else ok (done dp)
 
 /-- [gzip::solution::relax]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 924:8-932:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.relax_loop
   (lcost : alloc.vec.Vec Std.U32) (dp : alloc.vec.Vec Std.U64) (base : Std.U64)
@@ -2250,7 +2251,7 @@ def solution.relax_loop
     (dp, len, j)
 
 /-- [gzip::solution::relax]:
-    Source: 'src/../djinn/solution/mod.rs', lines 916:0-934:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.relax
   (i : Std.Usize) (n : Std.Usize) (dist : Std.Usize) (longest : Std.Usize)
   (lcost : alloc.vec.Vec Std.U32) (dcost : alloc.vec.Vec Std.U32)
@@ -2285,7 +2286,7 @@ def solution.relax
   else ok dp
 
 /-- [gzip::solution::relax_rec]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 951:8-962:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.relax_rec_loop.body
   (lcost : alloc.vec.Vec Std.U32) (base : Std.U64) (tail : Std.U64)
@@ -2335,7 +2336,7 @@ def solution.relax_rec_loop.body
   else ok (done (dp, edges))
 
 /-- [gzip::solution::relax_rec]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 951:8-962:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.relax_rec_loop
   (lcost : alloc.vec.Vec Std.U32) (dp : alloc.vec.Vec Std.U64)
@@ -2349,7 +2350,7 @@ def solution.relax_rec_loop
     (dp, edges, len, j)
 
 /-- [gzip::solution::relax_rec]:
-    Source: 'src/../djinn/solution/mod.rs', lines 942:0-964:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.relax_rec
   (i : Std.Usize) (n : Std.Usize) (dist : Std.Usize) (longest : Std.Usize)
   (lcost : alloc.vec.Vec Std.U32) (dcost : alloc.vec.Vec Std.U32)
@@ -2393,7 +2394,7 @@ def solution.relax_rec
   else ok (dp, edges)
 
 /-- [gzip::solution::price_match]:
-    Source: 'src/../djinn/solution/mod.rs', lines 968:0-974:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.price_match
   (i : Std.Usize) (n : Std.Usize) (dist : Std.Usize) (longest : Std.Usize)
   (lcost : alloc.vec.Vec Std.U32) (dcost : alloc.vec.Vec Std.U32)
@@ -2407,7 +2408,7 @@ def solution.price_match
        ok (dp1, edges)
 
 /-- [gzip::solution::initial_costs]:
-    Source: 'src/../djinn/solution/mod.rs', lines 977:0-982:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.initial_costs
   (size : Std.Usize) : Result (alloc.vec.Vec Std.U64) := do
   let i ← size + 1#usize
@@ -2420,7 +2421,7 @@ def solution.initial_costs
   ok (index_mut_back 0#u64)
 
 /-- [gzip::solution::literal_row]:
-    Source: 'src/../djinn/solution/mod.rs', lines 986:0-991:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.literal_row
   (size : Std.Usize) : Result (alloc.vec.Vec Std.U64) := do
   let i ← size + 1#usize
@@ -2433,7 +2434,7 @@ def solution.literal_row
   ok (index_mut_back 0#u64)
 
 /-- [gzip::solution::trace]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 997:4-1003:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.trace_loop0.body
   (dp : alloc.vec.Vec Std.U64) (v : alloc.vec.Vec Std.U16)
@@ -2456,7 +2457,7 @@ def solution.trace_loop0.body
   else ok (done (v, v1))
 
 /-- [gzip::solution::trace]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 997:4-1003:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.trace_loop0
   (dp : alloc.vec.Vec Std.U64) (v : alloc.vec.Vec Std.U16)
@@ -2468,7 +2469,7 @@ def solution.trace_loop0
     (v, v1, i)
 
 /-- [gzip::solution::trace]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1006:4-1015:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.trace_loop1.body
   (v : alloc.vec.Vec Std.U16) (v1 : alloc.vec.Vec Std.U16) (i : Std.Usize) :
@@ -2511,7 +2512,7 @@ def solution.trace_loop1.body
   else ok (done (v, v1))
 
 /-- [gzip::solution::trace]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1006:4-1015:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.trace_loop1
   (v : alloc.vec.Vec Std.U16) (v1 : alloc.vec.Vec Std.U16) (i : Std.Usize) :
@@ -2522,7 +2523,7 @@ def solution.trace_loop1
     (v, v1, i)
 
 /-- [gzip::solution::trace]:
-    Source: 'src/../djinn/solution/mod.rs', lines 994:0-1017:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.trace
   (size : Std.Usize) (dp : alloc.vec.Vec Std.U64) : Result solution.Plan := do
   let (v, v1) ←
@@ -2532,7 +2533,7 @@ def solution.trace
   ok { lengths := v2, distances := v3 }
 
 /-- [gzip::solution::cache_skip]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1022:0-1034:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cache_skip
   (i : Std.Usize) (len : Std.Usize) (dp : alloc.vec.Vec Std.U64) :
   Result Std.Usize
@@ -2567,7 +2568,7 @@ def solution.cache_skip
   else ok remaining
 
 /-- [gzip::solution::entered]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1043:0-1051:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.entered
   (searching : Bool) (depth : Std.Usize) (p : Std.Usize) : Result Bool := do
   if searching
@@ -2580,7 +2581,7 @@ def solution.entered
          ok (i = 0#usize)
 
 /-- [gzip::solution::four_candidate]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1312:0-1330:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.four_candidate
   (data : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (i : Std.Usize)
   (cur : Std.Usize) (searching : Bool) (record : Bool)
@@ -2648,7 +2649,7 @@ def solution.four_candidate
        ok (2#usize, head1, dp, hints)
 
 /-- [gzip::solution::byte_below]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1245:0-1247:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.byte_below
   (a : Slice Std.U8) (b : Slice Std.U8) (m : Std.Usize) (limit : Std.Usize) :
   Result Bool
@@ -2669,7 +2670,7 @@ def solution.byte_below
   else ok false
 
 /-- [gzip::solution::swap8]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1231:0-1235:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.swap8 (x : Std.U64) : Result Std.U64 := do
   let i ← lift (x &&& 71777214294589695#u64)
   let i1 ← i <<< 8#i32
@@ -2686,14 +2687,14 @@ def solution.swap8 (x : Std.U64) : Result Std.U64 := do
   ok (i8 ||| i9)
 
 /-- [gzip::solution::word_below]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1239:0-1241:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.word_below (x : Std.U64) (y : Std.U64) : Result Bool := do
   let i ← solution.swap8 y
   let i1 ← solution.swap8 x
   ok (i < i1)
 
 /-- [gzip::solution::match_dir]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1203:4-1213:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.match_dir_loop.body
   (limit : Std.Usize) (a : Slice Std.U8) (b : Slice Std.U8) (n : Std.Usize) :
@@ -2718,7 +2719,7 @@ def solution.match_dir_loop.body
     ok (done (m, b1))
 
 /-- [gzip::solution::match_dir]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1203:4-1213:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.match_dir_loop
   (limit : Std.Usize) (a : Slice Std.U8) (b : Slice Std.U8) (n : Std.Usize) :
@@ -2729,7 +2730,7 @@ def solution.match_dir_loop
     n
 
 /-- [gzip::solution::match_dir]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1196:0-1213:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.match_dir
   (data : Slice Std.U8) (p : Std.Usize) (q : Std.Usize) («from» : Std.Usize)
   (limit : Std.Usize) :
@@ -2748,7 +2749,7 @@ def solution.match_dir
   else solution.match_dir_loop limit a b «from»
 
 /-- [gzip::solution::dir_cached]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1220:0-1226:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.dir_cached
   (data : Slice Std.U8) (p : Std.Usize) (q : Std.Usize) («from» : Std.Usize)
   (limit : Std.Usize) (skip : Std.Usize) :
@@ -2769,7 +2770,7 @@ def solution.dir_cached
   else solution.match_dir data p q «from» limit
 
 /-- [gzip::solution::walk_insert]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1268:4-1300:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.walk_insert_loop.body
   (data : Slice Std.U8) (p : Std.Usize) (depth : Std.Usize) (limit : Std.Usize)
@@ -2851,7 +2852,7 @@ def solution.walk_insert_loop.body
   else ok (done (chain, lt, gt, tail_lt, tail_gt))
 
 /-- [gzip::solution::walk_insert]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1268:4-1300:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.walk_insert_loop
   (data : Slice Std.U8) (p : Std.Usize) (depth : Std.Usize) (limit : Std.Usize)
@@ -2869,7 +2870,7 @@ def solution.walk_insert_loop
     (chain, cur, lt, gt, count, go, best_lt, best_gt, tail_lt, tail_gt)
 
 /-- [gzip::solution::walk_insert]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1254:0-1303:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.walk_insert
   (data : Slice Std.U8) (p : Std.Usize) (cur : Std.Usize) (depth : Std.Usize)
   (limit : Std.Usize) (skip : Std.Usize) (chain : alloc.vec.Vec Std.U32)
@@ -2891,7 +2892,7 @@ def solution.walk_insert
   ok (index_mut_back1 i1)
 
 /-- [gzip::solution::walk_search]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1143:4-1186:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.walk_search_loop.body
   (data : Slice Std.U8) (p : Std.Usize) (i : Std.Usize) (depth : Std.Usize)
@@ -2982,7 +2983,7 @@ def solution.walk_search_loop.body
   else ok (done (chain, dp, hints, lt, gt, longest, tail_lt, tail_gt))
 
 /-- [gzip::solution::walk_search]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1143:4-1186:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.walk_search_loop
   (data : Slice Std.U8) (p : Std.Usize) (i : Std.Usize) (depth : Std.Usize)
@@ -3002,7 +3003,7 @@ def solution.walk_search_loop
     (chain, dp, hints, cur, lt, gt, longest, count, go, tail_lt, tail_gt)
 
 /-- [gzip::solution::walk_search]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1132:0-1190:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.walk_search
   (data : Slice Std.U8) (p : Std.Usize) (i : Std.Usize) (cur : Std.Usize)
   (depth : Std.Usize) (limit : Std.Usize) (chain : alloc.vec.Vec Std.U32)
@@ -3029,7 +3030,7 @@ def solution.walk_search
   ok (longest1, chain3, dp1, hints1)
 
 /-- [gzip::solution::optimal]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1077:4-1123:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.optimal_loop.body
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
@@ -3141,7 +3142,7 @@ def solution.optimal_loop.body
   else ok (done (head, chain, dp, hints))
 
 /-- [gzip::solution::optimal]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1077:4-1123:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.optimal_loop
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
@@ -3160,7 +3161,7 @@ def solution.optimal_loop
     (head, chain, dp, hints, p, skip)
 
 /-- [gzip::solution::optimal]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1065:0-1125:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.optimal
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (head : alloc.vec.Vec Std.U32) (chain : alloc.vec.Vec Std.U32)
@@ -3184,7 +3185,7 @@ def solution.optimal
   ok ((p, hints1), head1, chain1)
 
 /-- [gzip::solution::edge_prices]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1338:4-1341:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.edge_prices_loop0.body
   (lcost : alloc.vec.Vec Std.U32) (t : alloc.vec.Vec Std.U32) (c : Std.Usize) :
@@ -3206,7 +3207,7 @@ def solution.edge_prices_loop0.body
   else ok (done t)
 
 /-- [gzip::solution::edge_prices]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1338:4-1341:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.edge_prices_loop0
   (lcost : alloc.vec.Vec Std.U32) (t : alloc.vec.Vec Std.U32) (c : Std.Usize) :
@@ -3217,7 +3218,7 @@ def solution.edge_prices_loop0
     (t, c)
 
 /-- [gzip::solution::edge_prices]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1346:8-1349:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.edge_prices_loop1_loop0.body
   (lcost : alloc.vec.Vec Std.U32) (dp : Std.U64) (t : alloc.vec.Vec Std.U32)
@@ -3244,7 +3245,7 @@ def solution.edge_prices_loop1_loop0.body
   else ok (done t)
 
 /-- [gzip::solution::edge_prices]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1346:8-1349:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.edge_prices_loop1_loop0
   (lcost : alloc.vec.Vec Std.U32) (t : alloc.vec.Vec Std.U32) (dp : Std.U64)
@@ -3256,7 +3257,7 @@ def solution.edge_prices_loop1_loop0
     (t, len)
 
 /-- [gzip::solution::edge_prices]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1343:4-1351:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.edge_prices_loop1.body
   (lcost : alloc.vec.Vec Std.U32) (dcost : alloc.vec.Vec Std.U32)
@@ -3283,7 +3284,7 @@ def solution.edge_prices_loop1.body
   else ok (done t)
 
 /-- [gzip::solution::edge_prices]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1343:4-1351:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.edge_prices_loop1
   (lcost : alloc.vec.Vec Std.U32) (dcost : alloc.vec.Vec Std.U32)
@@ -3295,7 +3296,7 @@ def solution.edge_prices_loop1
     (t, d)
 
 /-- [gzip::solution::edge_prices]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1335:0-1353:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.edge_prices
   (lcost : alloc.vec.Vec Std.U32) (dcost : alloc.vec.Vec Std.U32) :
   Result (alloc.vec.Vec Std.U32)
@@ -3305,7 +3306,7 @@ def solution.edge_prices
   solution.edge_prices_loop1 lcost dcost t1 0#usize
 
 /-- [gzip::solution::optimal_hinted]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1364:4-1376:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.optimal_hinted_loop.body
   (hints : alloc.vec.Vec Std.U64) (prices : alloc.vec.Vec Std.U32)
@@ -3366,7 +3367,7 @@ def solution.optimal_hinted_loop.body
   else ok (done dp)
 
 /-- [gzip::solution::optimal_hinted]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1364:4-1376:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.optimal_hinted_loop
   (hints : alloc.vec.Vec Std.U64) (dp : alloc.vec.Vec Std.U64)
@@ -3378,7 +3379,7 @@ def solution.optimal_hinted_loop
     (dp, e)
 
 /-- [gzip::solution::optimal_hinted]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1359:0-1378:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.optimal_hinted
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (hints : alloc.vec.Vec Std.U64) (lcost : alloc.vec.Vec Std.U32)
@@ -3392,7 +3393,7 @@ def solution.optimal_hinted
   solution.trace size dp1
 
 /-- [gzip::solution::weight_of]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1664:0-1666:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.weight_of
   (weight : alloc.vec.Vec Std.Usize) (node : Std.Usize) :
   Result Std.Usize
@@ -3405,7 +3406,7 @@ def solution.weight_of
   else ok 0#usize
 
 /-- [gzip::solution::tree_depths]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1681:12-1689:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.tree_depths_loop0_loop0.body
   (freq : alloc.vec.Vec Std.Usize) (i : Std.Usize)
@@ -3437,7 +3438,7 @@ def solution.tree_depths_loop0_loop0.body
   else ok (done (order, j))
 
 /-- [gzip::solution::tree_depths]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1681:12-1689:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.tree_depths_loop0_loop0
   (freq : alloc.vec.Vec Std.Usize) (order : alloc.vec.Vec Std.Usize)
@@ -3450,7 +3451,7 @@ def solution.tree_depths_loop0_loop0
     (order, j, moving)
 
 /-- [gzip::solution::tree_depths]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1676:4-1693:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.tree_depths_loop0.body
   (freq : alloc.vec.Vec Std.Usize) (n : Std.Usize)
@@ -3480,7 +3481,7 @@ def solution.tree_depths_loop0.body
   else ok (done order)
 
 /-- [gzip::solution::tree_depths]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1676:4-1693:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.tree_depths_loop0
   (freq : alloc.vec.Vec Std.Usize) (n : Std.Usize)
@@ -3492,7 +3493,7 @@ def solution.tree_depths_loop0
     (order, i)
 
 /-- [gzip::solution::tree_depths]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1706:8-1710:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.tree_depths_loop1.body
   (freq : alloc.vec.Vec Std.Usize) (n : Std.Usize) (i : Std.Usize)
@@ -3517,7 +3518,7 @@ def solution.tree_depths_loop1.body
   else ok (done weight)
 
 /-- [gzip::solution::tree_depths]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1706:8-1710:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.tree_depths_loop1
   (freq : alloc.vec.Vec Std.Usize) (n : Std.Usize) (i : Std.Usize)
@@ -3529,7 +3530,7 @@ def solution.tree_depths_loop1
     (i, weight)
 
 /-- [gzip::solution::tree_depths]: loop body 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 1715:8-1740:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.tree_depths_loop2.body
   (n : Std.Usize) (order : alloc.vec.Vec Std.Usize) (used : Std.Usize)
@@ -3626,7 +3627,7 @@ def solution.tree_depths_loop2.body
   else ok (done (left, right, created))
 
 /-- [gzip::solution::tree_depths]: loop 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 1715:8-1740:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.tree_depths_loop2
   (n : Std.Usize) (order : alloc.vec.Vec Std.Usize) (used : Std.Usize)
@@ -3642,7 +3643,7 @@ def solution.tree_depths_loop2
     (weight, left, right, lq, iq, created, remaining)
 
 /-- [gzip::solution::tree_depths]: loop body 4:
-    Source: 'src/../djinn/solution/mod.rs', lines 1743:8-1751:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.tree_depths_loop3.body
   (n : Std.Usize) (left : alloc.vec.Vec Std.Usize)
@@ -3687,7 +3688,7 @@ def solution.tree_depths_loop3.body
   else ok (done depth)
 
 /-- [gzip::solution::tree_depths]: loop 4:
-    Source: 'src/../djinn/solution/mod.rs', lines 1743:8-1751:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.tree_depths_loop3
   (n : Std.Usize) (depth : alloc.vec.Vec Std.Usize)
@@ -3701,7 +3702,7 @@ def solution.tree_depths_loop3
     (depth, k)
 
 /-- [gzip::solution::tree_depths]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1672:0-1755:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.tree_depths
   (freq : alloc.vec.Vec Std.Usize) : Result (alloc.vec.Vec Std.Usize) := do
   let n := alloc.vec.Vec.len freq
@@ -3738,7 +3739,7 @@ def solution.tree_depths
   else alloc.vec.Vec.resize core.clone.CloneUsize depth1 n 0#usize
 
 /-- [gzip::solution::code_lengths]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1764:4-1767:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.code_lengths_loop0.body
   (freq : alloc.vec.Vec Std.Usize) (n : Std.Usize)
@@ -3757,7 +3758,7 @@ def solution.code_lengths_loop0.body
   else ok (done (f, i))
 
 /-- [gzip::solution::code_lengths]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1764:4-1767:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.code_lengths_loop0
   (freq : alloc.vec.Vec Std.Usize) (n : Std.Usize)
@@ -3769,7 +3770,7 @@ def solution.code_lengths_loop0
     (f, i)
 
 /-- [gzip::solution::code_lengths]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1775:8-1778:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.code_lengths_loop1_loop0.body
   (n : Std.Usize) (depth : alloc.vec.Vec Std.Usize) (i : Std.Usize)
@@ -3789,7 +3790,7 @@ def solution.code_lengths_loop1_loop0.body
   else ok (done longest)
 
 /-- [gzip::solution::code_lengths]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1775:8-1778:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.code_lengths_loop1_loop0
   (n : Std.Usize) (i : Std.Usize) (depth : alloc.vec.Vec Std.Usize)
@@ -3802,7 +3803,7 @@ def solution.code_lengths_loop1_loop0
     (i, longest)
 
 /-- [gzip::solution::code_lengths]: loop body 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 1781:12-1784:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.code_lengths_loop1_loop1.body
   (n : Std.Usize) (depth : alloc.vec.Vec Std.Usize) (i : Std.Usize)
@@ -3825,7 +3826,7 @@ def solution.code_lengths_loop1_loop1.body
   else ok (done (i, lens))
 
 /-- [gzip::solution::code_lengths]: loop 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 1781:12-1784:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.code_lengths_loop1_loop1
   (n : Std.Usize) (i : Std.Usize) (lens : alloc.vec.Vec Std.U8)
@@ -3838,7 +3839,7 @@ def solution.code_lengths_loop1_loop1
     (i, lens)
 
 /-- [gzip::solution::code_lengths]: loop body 4:
-    Source: 'src/../djinn/solution/mod.rs', lines 1788:12-1795:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.code_lengths_loop1_loop2.body
   (n : Std.Usize) (f : alloc.vec.Vec Std.Usize) (i : Std.Usize) :
@@ -3866,7 +3867,7 @@ def solution.code_lengths_loop1_loop2.body
   else ok (done (f, i))
 
 /-- [gzip::solution::code_lengths]: loop 4:
-    Source: 'src/../djinn/solution/mod.rs', lines 1788:12-1795:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.code_lengths_loop1_loop2
   (n : Std.Usize) (f : alloc.vec.Vec Std.Usize) (i : Std.Usize) :
@@ -3877,7 +3878,7 @@ def solution.code_lengths_loop1_loop2
     (f, i)
 
 /-- [gzip::solution::code_lengths]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1771:4-1798:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.code_lengths_loop1.body
   (limit : Std.Usize) (n : Std.Usize) (f : alloc.vec.Vec Std.Usize)
@@ -3905,7 +3906,7 @@ def solution.code_lengths_loop1.body
     else ok (done lens)
 
 /-- [gzip::solution::code_lengths]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1771:4-1798:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.code_lengths_loop1
   (limit : Std.Usize) (n : Std.Usize) (f : alloc.vec.Vec Std.Usize)
@@ -3919,7 +3920,7 @@ def solution.code_lengths_loop1
     (f, i, lens, attempts, done1)
 
 /-- [gzip::solution::code_lengths]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1760:0-1800:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.code_lengths
   (freq : alloc.vec.Vec Std.Usize) (limit : Std.Usize) :
   Result (alloc.vec.Vec Std.U8)
@@ -3931,7 +3932,7 @@ def solution.code_lengths
   solution.code_lengths_loop1 limit n f1 i lens 0#i32 false
 
 /-- [gzip::solution::plan_histogram]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1627:4-1634:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.plan_histogram_loop.body
   (data : Slice Std.U8) (lengths : alloc.vec.Vec Std.U16)
@@ -3967,7 +3968,7 @@ def solution.plan_histogram_loop.body
   else ok (done (lit, dist))
 
 /-- [gzip::solution::plan_histogram]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1627:4-1634:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.plan_histogram_loop
   (data : Slice Std.U8) (lengths : alloc.vec.Vec Std.U16)
@@ -3981,7 +3982,7 @@ def solution.plan_histogram_loop
     (lit, dist, p, t)
 
 /-- [gzip::solution::plan_histogram]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1622:0-1638:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.plan_histogram
   (data : Slice Std.U8) (start : Std.Usize) (lengths : alloc.vec.Vec Std.U16)
   (distances : alloc.vec.Vec Std.U16) :
@@ -4002,7 +4003,7 @@ def solution.plan_histogram
   ok (lit2, dist1)
 
 /-- [gzip::solution::plan_codes]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1381:0-1388:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.plan_codes
   (data : Slice Std.U8) (start : Std.Usize) (plan : solution.Plan) :
   Result (solution.Code × solution.Code)
@@ -4024,7 +4025,7 @@ def solution.plan_codes
     })
 
 /-- [gzip::solution::first_prices]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1394:0-1405:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.first_prices
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (lcost : alloc.vec.Vec Std.U32) (dcost : alloc.vec.Vec Std.U32) (five : Bool)
@@ -4053,7 +4054,7 @@ def solution.first_prices
   else ok (lcost, dcost)
 
 /-- [gzip::solution::price_diff]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1408:0-1411:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.price_diff (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
   let d ← if a > b
           then a - b
@@ -4063,7 +4064,7 @@ def solution.price_diff (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
   else ok d
 
 /-- [gzip::solution::near_prices]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1421:4-1425:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.near_prices_loop0.body
   (la : alloc.vec.Vec Std.U32) (lb : alloc.vec.Vec Std.U32) (limit : Std.U32)
@@ -4096,7 +4097,7 @@ def solution.near_prices_loop0.body
   else ok (done gap)
 
 /-- [gzip::solution::near_prices]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1421:4-1425:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.near_prices_loop0
   (la : alloc.vec.Vec Std.U32) (lb : alloc.vec.Vec Std.U32) (limit : Std.U32)
@@ -4108,7 +4109,7 @@ def solution.near_prices_loop0
     (gap, i)
 
 /-- [gzip::solution::near_prices]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1427:4-1431:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.near_prices_loop1.body
   (da : alloc.vec.Vec Std.U32) (db : alloc.vec.Vec Std.U32) (limit : Std.U32)
@@ -4141,7 +4142,7 @@ def solution.near_prices_loop1.body
   else ok (done gap)
 
 /-- [gzip::solution::near_prices]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1427:4-1431:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.near_prices_loop1
   (da : alloc.vec.Vec Std.U32) (db : alloc.vec.Vec Std.U32) (limit : Std.U32)
@@ -4153,7 +4154,7 @@ def solution.near_prices_loop1
     (gap, i)
 
 /-- [gzip::solution::near_prices]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1418:0-1433:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.near_prices
   (la : alloc.vec.Vec Std.U32) (da : alloc.vec.Vec Std.U32)
   (lb : alloc.vec.Vec Std.U32) (db : alloc.vec.Vec Std.U32) (limit : Std.U32) :
@@ -4164,7 +4165,7 @@ def solution.near_prices
   ok (gap1 <= limit)
 
 /-- [gzip::solution::incompressible]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1445:4-1457:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.incompressible_loop.body
   (data : Slice Std.U8) (start : Std.Usize) (table : alloc.vec.Vec Std.U32)
@@ -4211,7 +4212,7 @@ def solution.incompressible_loop.body
   else ok (done hits)
 
 /-- [gzip::solution::incompressible]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1445:4-1457:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.incompressible_loop
   (data : Slice Std.U8) (start : Std.Usize) (table : alloc.vec.Vec Std.U32)
@@ -4224,7 +4225,7 @@ def solution.incompressible_loop
     (table, hits, p)
 
 /-- [gzip::solution::incompressible]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1438:0-1459:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.incompressible
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize) :
   Result Bool
@@ -4238,7 +4239,7 @@ def solution.incompressible
     ok (hits < 8#i32)
 
 /-- [gzip::solution::literal_plan]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1462:0-1467:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.literal_plan (n : Std.Usize) : Result solution.Plan := do
   let v ←
     alloc.vec.Vec.resize core.clone.CloneU16 (alloc.vec.Vec.new Std.U16) n
@@ -4249,7 +4250,7 @@ def solution.literal_plan (n : Std.Usize) : Result solution.Plan := do
   ok { lengths := v, distances := v1 }
 
 /-- [gzip::solution::optimal_passes]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1499:4-1510:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.optimal_passes_loop.body
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
@@ -4286,7 +4287,7 @@ def solution.optimal_passes_loop.body
   else ok (done (plan, lcost1, dcost1, settled))
 
 /-- [gzip::solution::optimal_passes]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1499:4-1510:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.optimal_passes_loop
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
@@ -4303,7 +4304,7 @@ def solution.optimal_passes_loop
     (plan, lcost1, dcost1, pass, settled)
 
 /-- [gzip::solution::optimal_passes]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1482:0-1518:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.optimal_passes
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (head : alloc.vec.Vec Std.U32) (chain : alloc.vec.Vec Std.U32)
@@ -4340,7 +4341,7 @@ def solution.optimal_passes
       ok ((plan, lcost3, dcost3), head1, chain1)
 
 /-- [gzip::solution::stored]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1520:0-1528:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.stored
   (writer : solution.Writer) (data : Slice Std.U8) (start : Std.Usize)
   («end» : Std.Usize) (final_block : Bool) :
@@ -4363,7 +4364,7 @@ def solution.stored
   ok { writer4 with out := v }
 
 /-- [gzip::solution::fixed]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1536:4-1542:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.fixed_loop.body
   (data : Slice Std.U8) (lengths : alloc.vec.Vec Std.U16)
@@ -4397,7 +4398,7 @@ def solution.fixed_loop.body
   else ok (done writer)
 
 /-- [gzip::solution::fixed]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1536:4-1542:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.fixed_loop
   (writer : solution.Writer) (data : Slice Std.U8)
@@ -4411,7 +4412,7 @@ def solution.fixed_loop
     (writer, p, t)
 
 /-- [gzip::solution::fixed]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1531:0-1544:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.fixed
   (writer : solution.Writer) (data : Slice Std.U8) (start : Std.Usize)
   (lengths : alloc.vec.Vec Std.U16) (distances : alloc.vec.Vec Std.U16)
@@ -4427,7 +4428,7 @@ def solution.fixed
   solution.Writer.symbol writer2 256#usize
 
 /-- [gzip::solution::symbols_histogram]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1648:4-1657:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.symbols_histogram_loop.body
   (data : Slice Std.U8) (lengths : alloc.vec.Vec Std.U16)
@@ -4469,7 +4470,7 @@ def solution.symbols_histogram_loop.body
   else ok (done (lsym, dsym, lit, dist))
 
 /-- [gzip::solution::symbols_histogram]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1648:4-1657:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.symbols_histogram_loop
   (data : Slice Std.U8) (lengths : alloc.vec.Vec Std.U16)
@@ -4486,7 +4487,7 @@ def solution.symbols_histogram_loop
     (lsym, dsym, lit, dist, p, t)
 
 /-- [gzip::solution::symbols_histogram]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1641:0-1661:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.symbols_histogram
   (data : Slice Std.U8) (start : Std.Usize) (lengths : alloc.vec.Vec Std.U16)
   (distances : alloc.vec.Vec Std.U16) :
@@ -4513,7 +4514,7 @@ def solution.symbols_histogram
   ok (lsym1, dsym1, lit2, dist1)
 
 /-- [gzip::solution::canonical_counts]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1807:4-1814:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.canonical_counts_loop.body
   (lens : alloc.vec.Vec Std.U8) (limit : Std.Usize)
@@ -4548,7 +4549,7 @@ def solution.canonical_counts_loop.body
   else ok (done (count, ok1))
 
 /-- [gzip::solution::canonical_counts]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1807:4-1814:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.canonical_counts_loop
   (lens : alloc.vec.Vec Std.U8) (limit : Std.Usize)
@@ -4561,7 +4562,7 @@ def solution.canonical_counts_loop
     (count, ok1, k)
 
 /-- [gzip::solution::canonical_counts]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1803:0-1816:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.canonical_counts
   (lens : alloc.vec.Vec Std.U8) (limit : Std.Usize) :
   Result ((alloc.vec.Vec Std.Usize) × Bool)
@@ -4571,7 +4572,7 @@ def solution.canonical_counts
   solution.canonical_counts_loop lens limit count true 0#usize
 
 /-- [gzip::solution::canonical]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1826:4-1831:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.canonical_loop0.body
   (limit : Std.Usize) (freq : alloc.vec.Vec Std.Usize)
@@ -4600,7 +4601,7 @@ def solution.canonical_loop0.body
   else ok (done base)
 
 /-- [gzip::solution::canonical]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1826:4-1831:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.canonical_loop0
   (limit : Std.Usize) (freq : alloc.vec.Vec Std.Usize)
@@ -4612,7 +4613,7 @@ def solution.canonical_loop0
     (base, l)
 
 /-- [gzip::solution::canonical]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1836:4-1846:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.canonical_loop1.body
   (lens : alloc.vec.Vec Std.U8) (limit : Std.Usize) (n : Std.Usize)
@@ -4665,7 +4666,7 @@ def solution.canonical_loop1.body
   else ok (done (words, ok1))
 
 /-- [gzip::solution::canonical]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1836:4-1846:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.canonical_loop1
   (lens : alloc.vec.Vec Std.U8) (limit : Std.Usize) (n : Std.Usize)
@@ -4680,7 +4681,7 @@ def solution.canonical_loop1
     (ok1, count, words, sym)
 
 /-- [gzip::solution::canonical]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1821:0-1848:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.canonical
   (lens : alloc.vec.Vec Std.U8) (limit : Std.Usize) :
   Result ((alloc.vec.Vec Std.Usize) × Bool)
@@ -4704,7 +4705,7 @@ def solution.canonical
   solution.canonical_loop1 lens limit n ok2 base1 count words 0#usize
 
 /-- [gzip::solution::make_code]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1854:4-1856:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.make_code_loop0.body
   (least : Std.Usize) (full : alloc.vec.Vec Std.U8) (n : Std.Usize) :
@@ -4721,7 +4722,7 @@ def solution.make_code_loop0.body
   else ok (done n)
 
 /-- [gzip::solution::make_code]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1854:4-1856:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.make_code_loop0
   (least : Std.Usize) (full : alloc.vec.Vec Std.U8) (n : Std.Usize) :
@@ -4732,7 +4733,7 @@ def solution.make_code_loop0
     n
 
 /-- [gzip::solution::make_code]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1859:4-1862:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.make_code_loop1.body
   (full : alloc.vec.Vec Std.U8) (n : Std.Usize) (lens : alloc.vec.Vec Std.U8)
@@ -4755,7 +4756,7 @@ def solution.make_code_loop1.body
   else ok (done lens)
 
 /-- [gzip::solution::make_code]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1859:4-1862:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.make_code_loop1
   (full : alloc.vec.Vec Std.U8) (n : Std.Usize) (lens : alloc.vec.Vec Std.U8)
@@ -4767,7 +4768,7 @@ def solution.make_code_loop1
     (lens, i)
 
 /-- [gzip::solution::make_code]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1866:4-1871:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.make_code_loop2.body
   (n : Std.Usize) (lens : alloc.vec.Vec Std.U8)
@@ -4809,7 +4810,7 @@ def solution.make_code_loop2.body
   else ok (done rev)
 
 /-- [gzip::solution::make_code]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1866:4-1871:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.make_code_loop2
   (n : Std.Usize) (lens : alloc.vec.Vec Std.U8) (i : Std.Usize)
@@ -4821,7 +4822,7 @@ def solution.make_code_loop2
     (i, rev)
 
 /-- [gzip::solution::make_code]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1851:0-1873:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.make_code
   (freq : alloc.vec.Vec Std.Usize) (limit : Std.Usize) (least : Std.Usize) :
   Result (solution.Code × Bool)
@@ -4837,7 +4838,7 @@ def solution.make_code
   ok ({ lens := lens1, words, rev := rev1 }, ok1)
 
 /-- [gzip::solution::cost_histograms]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1881:4-1896:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.cost_histograms_loop0.body
   (lfreq : alloc.vec.Vec Std.Usize) (lit : solution.Code) (cost : Std.Usize)
@@ -4915,7 +4916,7 @@ def solution.cost_histograms_loop0.body
   else ok (done (cost, fixed_cost, ok1))
 
 /-- [gzip::solution::cost_histograms]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1881:4-1896:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.cost_histograms_loop0
   (lfreq : alloc.vec.Vec Std.Usize) (lit : solution.Code) (cost : Std.Usize)
@@ -4928,7 +4929,7 @@ def solution.cost_histograms_loop0
     (lit, cost, fixed_cost, ok1, s)
 
 /-- [gzip::solution::cost_histograms]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1898:4-1912:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.cost_histograms_loop1.body
   (dfreq : alloc.vec.Vec Std.Usize) (dist : solution.Code) (cost : Std.Usize)
@@ -4991,7 +4992,7 @@ def solution.cost_histograms_loop1.body
   else ok (done (cost, fixed_cost, ok1))
 
 /-- [gzip::solution::cost_histograms]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1898:4-1912:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.cost_histograms_loop1
   (dfreq : alloc.vec.Vec Std.Usize) (dist : solution.Code) (cost : Std.Usize)
@@ -5004,7 +5005,7 @@ def solution.cost_histograms_loop1
     (dist, cost, fixed_cost, ok1, s)
 
 /-- [gzip::solution::cost_histograms]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1876:0-1914:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cost_histograms
   (lfreq : alloc.vec.Vec Std.Usize) (dfreq : alloc.vec.Vec Std.Usize)
   (lit : solution.Code) (dist : solution.Code) :
@@ -5021,7 +5022,7 @@ def solution.cost_histograms
   solution.cost_histograms_loop1 dfreq dist cost fixed_cost ok2 0#usize
 
 /-- [gzip::solution::rle]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1927:8-1929:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.rle_loop0_loop0.body
   (all : alloc.vec.Vec Std.U8) (n : Std.Usize) (p : Std.Usize) (v : Std.U8)
@@ -5044,7 +5045,7 @@ def solution.rle_loop0_loop0.body
   else ok (done r)
 
 /-- [gzip::solution::rle]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 1927:8-1929:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.rle_loop0_loop0
   (all : alloc.vec.Vec Std.U8) (n : Std.Usize) (p : Std.Usize) (v : Std.U8)
@@ -5056,7 +5057,7 @@ def solution.rle_loop0_loop0
     r
 
 /-- [gzip::solution::rle]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1949:12-1955:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.rle_loop0_loop1.body
   (syms : alloc.vec.Vec Std.Usize) (extras : alloc.vec.Vec Std.Usize)
@@ -5079,7 +5080,7 @@ def solution.rle_loop0_loop1.body
   else ok (done (syms, extras, p))
 
 /-- [gzip::solution::rle]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 1949:12-1955:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.rle_loop0_loop1
   (syms : alloc.vec.Vec Std.Usize) (extras : alloc.vec.Vec Std.Usize)
@@ -5092,7 +5093,7 @@ def solution.rle_loop0_loop1
     (syms, extras, p, rem)
 
 /-- [gzip::solution::rle]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1924:4-1957:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.rle_loop0.body
   (all : alloc.vec.Vec Std.U8) (n : Std.Usize) (syms : alloc.vec.Vec Std.Usize)
@@ -5138,7 +5139,7 @@ def solution.rle_loop0.body
   else ok (done (syms, extras))
 
 /-- [gzip::solution::rle]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1924:4-1957:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.rle_loop0
   (all : alloc.vec.Vec Std.U8) (n : Std.Usize) (syms : alloc.vec.Vec Std.Usize)
@@ -5151,7 +5152,7 @@ def solution.rle_loop0
     (syms, extras, p)
 
 /-- [gzip::solution::rle]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1919:0-1959:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.rle
   (all : alloc.vec.Vec Std.U8) :
   Result ((alloc.vec.Vec Std.Usize) × (alloc.vec.Vec Std.Usize))
@@ -5162,7 +5163,7 @@ def solution.rle
   solution.rle_loop0 all n syms extras 0#usize
 
 /-- [gzip::solution::header_cost]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1967:4-1978:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.header_cost_loop.body
   (syms : alloc.vec.Vec Std.Usize) (cl : solution.Code) (cost : Std.Usize)
@@ -5205,7 +5206,7 @@ def solution.header_cost_loop.body
   else ok (done (cost, ok1))
 
 /-- [gzip::solution::header_cost]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 1967:4-1978:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.header_cost_loop
   (syms : alloc.vec.Vec Std.Usize) (cl : solution.Code) (cost : Std.Usize)
@@ -5218,7 +5219,7 @@ def solution.header_cost_loop
     (cost, ok1, i)
 
 /-- [gzip::solution::header_cost]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1963:0-1980:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.header_cost
   (syms : alloc.vec.Vec Std.Usize) (cl : solution.Code) :
@@ -5227,7 +5228,7 @@ def solution.header_cost
   solution.header_cost_loop syms cl 0#usize true 0#usize
 
 /-- [gzip::solution::checks]:
-    Source: 'src/../djinn/solution/mod.rs', lines 1983:0-1985:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.checks
   (ok1 : Bool) (ok2 : Bool) (ok3 : Bool) (ok4 : Bool) (ok5 : Bool)
   (nlit : Std.Usize) (ndist : Std.Usize) (ncl : Std.Usize) :
@@ -5255,7 +5256,7 @@ def solution.checks
   else ok false
 
 /-- [gzip::solution::build_tables]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2007:4-2010:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.build_tables_loop0.body
   (lit : solution.Code) (all : alloc.vec.Vec Std.U8) (i : Std.Usize) :
@@ -5275,7 +5276,7 @@ def solution.build_tables_loop0.body
   else ok (done (lit.lens, lit.words, lit.rev, all))
 
 /-- [gzip::solution::build_tables]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2007:4-2010:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.build_tables_loop0
   (lit : solution.Code) (all : alloc.vec.Vec Std.U8) (i : Std.Usize) :
@@ -5287,7 +5288,7 @@ def solution.build_tables_loop0
     (all, i)
 
 /-- [gzip::solution::build_tables]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2012:4-2015:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.build_tables_loop1.body
   (dist : solution.Code) (all : alloc.vec.Vec Std.U8) (i : Std.Usize) :
@@ -5307,7 +5308,7 @@ def solution.build_tables_loop1.body
   else ok (done (dist.lens, dist.words, dist.rev, all))
 
 /-- [gzip::solution::build_tables]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2012:4-2015:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.build_tables_loop1
   (dist : solution.Code) (all : alloc.vec.Vec Std.U8) (i : Std.Usize) :
@@ -5319,7 +5320,7 @@ def solution.build_tables_loop1
     (all, i)
 
 /-- [gzip::solution::build_tables]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2019:4-2026:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.build_tables_loop2.body
   (syms : alloc.vec.Vec Std.Usize) (i : Std.Usize)
@@ -5351,7 +5352,7 @@ def solution.build_tables_loop2.body
   else ok (done cfreq)
 
 /-- [gzip::solution::build_tables]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2019:4-2026:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.build_tables_loop2
   (i : Std.Usize) (syms : alloc.vec.Vec Std.Usize)
@@ -5363,7 +5364,7 @@ def solution.build_tables_loop2
     (i, cfreq)
 
 /-- [gzip::solution::build_tables]: loop body 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 2029:4-2031:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.build_tables_loop3.body
   (cl : solution.Code) (hclen : Std.Usize) :
@@ -5382,7 +5383,7 @@ def solution.build_tables_loop3.body
   else ok (done (cl, hclen))
 
 /-- [gzip::solution::build_tables]: loop 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 2029:4-2031:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.build_tables_loop3
   (cl : solution.Code) (hclen : Std.Usize) :
@@ -5393,7 +5394,7 @@ def solution.build_tables_loop3
     hclen
 
 /-- [gzip::solution::build_tables]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2001:0-2036:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.build_tables
   (data : Slice Std.U8) (start : Std.Usize) (lengths : alloc.vec.Vec Std.U16)
   (distances : alloc.vec.Vec Std.U16) (lsym : alloc.vec.Vec Std.U8)
@@ -5433,7 +5434,7 @@ def solution.build_tables
      }, cost, fixed_cost, ok6)
 
 /-- [gzip::solution::item_extra]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2039:0-2047:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.item_extra
   (writer : solution.Writer) (s : Std.Usize) (e : Std.U32) :
   Result solution.Writer
@@ -5449,7 +5450,7 @@ def solution.item_extra
       else ok writer
 
 /-- [gzip::solution::dynamic]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2058:4-2061:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.dynamic_loop0.body
   (c : solution.Code) (i : Std.Usize) (writer : solution.Writer)
@@ -5470,7 +5471,7 @@ def solution.dynamic_loop0.body
   else ok (done (writer, c))
 
 /-- [gzip::solution::dynamic]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2058:4-2061:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.dynamic_loop0
   (writer : solution.Writer) (c : solution.Code) (i : Std.Usize)
@@ -5482,7 +5483,7 @@ def solution.dynamic_loop0
     (writer, k)
 
 /-- [gzip::solution::dynamic]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2063:4-2069:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.dynamic_loop1.body
   (c : solution.Code) (v : alloc.vec.Vec Std.Usize)
@@ -5512,7 +5513,7 @@ def solution.dynamic_loop1.body
   else ok (done writer)
 
 /-- [gzip::solution::dynamic]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2063:4-2069:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.dynamic_loop1
   (writer : solution.Writer) (c : solution.Code) (v : alloc.vec.Vec Std.Usize)
@@ -5524,7 +5525,7 @@ def solution.dynamic_loop1
     (writer, i)
 
 /-- [gzip::solution::dynamic]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2072:4-2097:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.dynamic_loop2.body
   (data : Slice Std.U8) (lengths : alloc.vec.Vec Std.U16)
@@ -5607,7 +5608,7 @@ def solution.dynamic_loop2.body
   else ok (done writer)
 
 /-- [gzip::solution::dynamic]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2072:4-2097:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.dynamic_loop2
   (writer : solution.Writer) (data : Slice Std.U8)
@@ -5624,7 +5625,7 @@ def solution.dynamic_loop2
     (writer, p, t)
 
 /-- [gzip::solution::dynamic]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2051:0-2099:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.dynamic
   (writer : solution.Writer) (data : Slice Std.U8) (start : Std.Usize)
   (lengths : alloc.vec.Vec Std.U16) (distances : alloc.vec.Vec Std.U16)
@@ -5665,7 +5666,7 @@ def solution.dynamic
   solution.Writer.impl.bits writer7 i8 i10
 
 /-- [gzip::solution::fill_stretch]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2285:4-2291:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.fill_stretch_loop.body
   (i : Std.Usize) (stride : Std.Usize) (value : Std.Usize)
@@ -5695,7 +5696,7 @@ def solution.fill_stretch_loop.body
   else ok (done out)
 
 /-- [gzip::solution::fill_stretch]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2285:4-2291:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.fill_stretch_loop
   (i : Std.Usize) (stride : Std.Usize) (value : Std.Usize)
@@ -5707,7 +5708,7 @@ def solution.fill_stretch_loop
     (out, k)
 
 /-- [gzip::solution::fill_stretch]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2282:0-2293:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.fill_stretch
   (c : alloc.vec.Vec Std.Usize) (i : Std.Usize) (stride : Std.Usize)
@@ -5717,7 +5718,7 @@ def solution.fill_stretch
   solution.fill_stretch_loop i stride value c 0#usize
 
 /-- [gzip::solution::mark_good]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2271:4-2277:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.mark_good_loop.body
   (i : Std.Usize) (stride : Std.Usize) (out : alloc.vec.Vec Bool)
@@ -5746,7 +5747,7 @@ def solution.mark_good_loop.body
   else ok (done out)
 
 /-- [gzip::solution::mark_good]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2271:4-2277:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.mark_good_loop
   (i : Std.Usize) (stride : Std.Usize) (out : alloc.vec.Vec Bool)
@@ -5758,7 +5759,7 @@ def solution.mark_good_loop
     (out, k)
 
 /-- [gzip::solution::mark_good]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2268:0-2279:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.mark_good
   (good : alloc.vec.Vec Bool) (i : Std.Usize) (stride : Std.Usize) :
@@ -5767,7 +5768,7 @@ def solution.mark_good
   solution.mark_good_loop i stride good 0#usize
 
 /-- [gzip::solution::capped_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2258:0-2265:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.capped_at
   (c : alloc.vec.Vec Std.Usize) (i : Std.Usize) : Result Std.Usize := do
   let i1 := alloc.vec.Vec.len c
@@ -5781,7 +5782,7 @@ def solution.capped_at
   else ok 0#usize
 
 /-- [gzip::solution::stretch_ends]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2172:0-2184:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.stretch_ends
   (c : alloc.vec.Vec Std.Usize) (good : alloc.vec.Vec Bool) (i : Std.Usize)
   (length : Std.Usize) (limit : Std.Usize) :
@@ -5813,7 +5814,7 @@ def solution.stretch_ends
   else ok true
 
 /-- [gzip::solution::run_ends]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2165:0-2167:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.run_ends
   (c : alloc.vec.Vec Std.Usize) (i : Std.Usize) (length : Std.Usize)
   (symbol : Std.Usize) :
@@ -5832,7 +5833,7 @@ def solution.run_ends
   else ok true
 
 /-- [gzip::solution::collapsing]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2159:0-2161:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.collapsing
   (stride : Std.Usize) (sum : Std.Usize) : Result Bool := do
   if stride >= 4#usize
@@ -5842,7 +5843,7 @@ def solution.collapsing
        else ok false
 
 /-- [gzip::solution::long_run]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2154:0-2156:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.long_run
   (symbol : Std.Usize) (stride : Std.Usize) : Result Bool := do
   if symbol = 0#usize
@@ -5850,7 +5851,7 @@ def solution.long_run
   else ok (stride >= 7#usize)
 
 /-- [gzip::solution::smoothed]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2194:4-2198:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.smoothed_loop0.body
   (freq : alloc.vec.Vec Std.Usize) (n : Std.Usize)
@@ -5875,7 +5876,7 @@ def solution.smoothed_loop0.body
   else ok (done c)
 
 /-- [gzip::solution::smoothed]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2194:4-2198:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.smoothed_loop0
   (freq : alloc.vec.Vec Std.Usize) (n : Std.Usize)
@@ -5887,7 +5888,7 @@ def solution.smoothed_loop0
     (c, i)
 
 /-- [gzip::solution::smoothed]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2200:4-2202:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.smoothed_loop1.body
   (c : alloc.vec.Vec Std.Usize) (length : Std.Usize) :
@@ -5904,7 +5905,7 @@ def solution.smoothed_loop1.body
   else ok (done length)
 
 /-- [gzip::solution::smoothed]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2200:4-2202:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.smoothed_loop1
   (c : alloc.vec.Vec Std.Usize) (length : Std.Usize) : Result Std.Usize := do
@@ -5913,7 +5914,7 @@ def solution.smoothed_loop1
     length
 
 /-- [gzip::solution::smoothed]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2212:4-2225:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.smoothed_loop2.body
   (c : alloc.vec.Vec Std.Usize) (length : Std.Usize) (i : Std.Usize)
@@ -5944,7 +5945,7 @@ def solution.smoothed_loop2.body
   else ok (done good)
 
 /-- [gzip::solution::smoothed]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2212:4-2225:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.smoothed_loop2
   (c : alloc.vec.Vec Std.Usize) (i : Std.Usize) (length : Std.Usize)
@@ -5957,7 +5958,7 @@ def solution.smoothed_loop2
     (i, good, symbol, stride)
 
 /-- [gzip::solution::smoothed]: loop body 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 2231:4-2253:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.smoothed_loop3.body
   (length : Std.Usize) (good : alloc.vec.Vec Bool)
@@ -6026,7 +6027,7 @@ def solution.smoothed_loop3.body
   else ok (done c)
 
 /-- [gzip::solution::smoothed]: loop 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 2231:4-2253:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.smoothed_loop3
   (c : alloc.vec.Vec Std.Usize) (i : Std.Usize) (length : Std.Usize)
@@ -6040,7 +6041,7 @@ def solution.smoothed_loop3
     (c, i, stride, limit, sum)
 
 /-- [gzip::solution::smoothed]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2190:0-2255:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.smoothed
   (freq : alloc.vec.Vec Std.Usize) : Result (alloc.vec.Vec Std.Usize) := do
   let n := alloc.vec.Vec.len freq
@@ -6062,7 +6063,7 @@ def solution.smoothed
       solution.smoothed_loop3 c1 0#usize length good1 0#usize limit 0#usize
 
 /-- [gzip::solution::fit_tables]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2123:0-2134:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.fit_tables
   (data : Slice Std.U8) (start : Std.Usize) (lengths : alloc.vec.Vec Std.U16)
   (distances : alloc.vec.Vec Std.U16) (lsym : alloc.vec.Vec Std.U8)
@@ -6092,7 +6093,7 @@ def solution.fit_tables
   else ok (tables, cost, fixed_cost, ok1)
 
 /-- [gzip::solution::block2]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2138:0-2147:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.block2
   (writer : solution.Writer) (data : Slice Std.U8) (start : Std.Usize)
   («end» : Std.Usize) (plan : solution.Plan) (lsym : alloc.vec.Vec Std.U8)
@@ -6146,7 +6147,7 @@ def solution.block2
       solution.fixed writer data start plan.lengths plan.distances final_block
 
 /-- [gzip::solution::block1]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2103:0-2119:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.block1
   (writer : solution.Writer) (data : Slice Std.U8) (start : Std.Usize)
   («end» : Std.Usize) (parsed : solution.Parsed) (final_block : Bool)
@@ -6225,14 +6226,14 @@ def solution.block1
         final_block stored_cost (span <= 32768#usize) smooth
 
 /-- [gzip::solution::count_up]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2298:0-2300:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.count_up (x : Std.Usize) : Result Std.Usize := do
   if x < 1073741824#usize
   then x + 1#usize
   else ok x
 
 /-- [gzip::solution::snapshot]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2308:4-2311:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.snapshot_loop0.body
   (lit : alloc.vec.Vec Std.Usize) (base : Std.Usize)
@@ -6263,7 +6264,7 @@ def solution.snapshot_loop0.body
   else ok (done out)
 
 /-- [gzip::solution::snapshot]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2308:4-2311:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.snapshot_loop0
   (lit : alloc.vec.Vec Std.Usize) (out : alloc.vec.Vec Std.Usize)
@@ -6275,7 +6276,7 @@ def solution.snapshot_loop0
     (out, s)
 
 /-- [gzip::solution::snapshot]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2313:4-2316:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.snapshot_loop1.body
   (dist : alloc.vec.Vec Std.Usize) (base : Std.Usize)
@@ -6308,7 +6309,7 @@ def solution.snapshot_loop1.body
   else ok (done out)
 
 /-- [gzip::solution::snapshot]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2313:4-2316:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.snapshot_loop1
   (dist : alloc.vec.Vec Std.Usize) (out : alloc.vec.Vec Std.Usize)
@@ -6320,7 +6321,7 @@ def solution.snapshot_loop1
     (out, s)
 
 /-- [gzip::solution::snapshot]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2304:0-2318:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.snapshot
   (snap : alloc.vec.Vec Std.Usize) (j : Std.Usize)
   (lit : alloc.vec.Vec Std.Usize) (dist : alloc.vec.Vec Std.Usize) :
@@ -6331,7 +6332,7 @@ def solution.snapshot
   solution.snapshot_loop1 dist out base 0#usize
 
 /-- [gzip::solution::count_token]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2322:0-2339:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.count_token
   (data : Slice Std.U8) (p : Std.Usize) (len : Std.Usize) (dd : Std.Usize)
   (lit : alloc.vec.Vec Std.Usize) (dist : alloc.vec.Vec Std.Usize) :
@@ -6383,7 +6384,7 @@ def solution.count_token
     else ok (lit, dist)
 
 /-- [gzip::solution::prefix_histograms]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2354:8-2358:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.prefix_histograms_loop0_loop0.body
   (start : Std.Usize) (lit : alloc.vec.Vec Std.Usize)
@@ -6411,7 +6412,7 @@ def solution.prefix_histograms_loop0_loop0.body
   else ok (done (snap, cut, j))
 
 /-- [gzip::solution::prefix_histograms]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2354:8-2358:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.prefix_histograms_loop0_loop0
   (start : Std.Usize) (lit : alloc.vec.Vec Std.Usize)
@@ -6426,7 +6427,7 @@ def solution.prefix_histograms_loop0_loop0
     (snap, cut, j)
 
 /-- [gzip::solution::prefix_histograms]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2353:4-2366:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.prefix_histograms_loop0.body
   (data : Slice Std.U8) (start : Std.Usize) (lengths : alloc.vec.Vec Std.U16)
@@ -6469,7 +6470,7 @@ def solution.prefix_histograms_loop0.body
   else ok (done (lit, dist, snap, cut, j, t))
 
 /-- [gzip::solution::prefix_histograms]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2353:4-2366:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.prefix_histograms_loop0
   (data : Slice Std.U8) (start : Std.Usize) (lengths : alloc.vec.Vec Std.U16)
@@ -6488,7 +6489,7 @@ def solution.prefix_histograms_loop0
     (lit, dist, snap, cut, j, p, t)
 
 /-- [gzip::solution::prefix_histograms]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2367:4-2371:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.prefix_histograms_loop1.body
   (lit : alloc.vec.Vec Std.Usize) (dist : alloc.vec.Vec Std.Usize)
@@ -6509,7 +6510,7 @@ def solution.prefix_histograms_loop1.body
   else ok (done (snap, cut))
 
 /-- [gzip::solution::prefix_histograms]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2367:4-2371:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.prefix_histograms_loop1
   (lit : alloc.vec.Vec Std.Usize) (dist : alloc.vec.Vec Std.Usize)
@@ -6523,7 +6524,7 @@ def solution.prefix_histograms_loop1
     (snap, cut, j)
 
 /-- [gzip::solution::prefix_histograms]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2345:0-2375:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.prefix_histograms
   (data : Slice Std.U8) (start : Std.Usize) (lengths : alloc.vec.Vec Std.U16)
   (distances : alloc.vec.Vec Std.U16) :
@@ -6551,7 +6552,7 @@ def solution.prefix_histograms
   ok (snap2, cut2, lit2, dist1)
 
 /-- [gzip::solution::weighted_bits]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2535:4-2553:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.weighted_bits_loop.body
   (freq : alloc.vec.Vec Std.Usize) (lens : alloc.vec.Vec Std.U8) (dist : Bool)
@@ -6614,7 +6615,7 @@ def solution.weighted_bits_loop.body
   else ok (done total)
 
 /-- [gzip::solution::weighted_bits]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2535:4-2553:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.weighted_bits_loop
   (freq : alloc.vec.Vec Std.Usize) (lens : alloc.vec.Vec Std.U8) (dist : Bool)
@@ -6627,7 +6628,7 @@ def solution.weighted_bits_loop
     (total, s)
 
 /-- [gzip::solution::weighted_bits]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2532:0-2555:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.weighted_bits
   (freq : alloc.vec.Vec Std.Usize) (lens : alloc.vec.Vec Std.U8) (dist : Bool)
@@ -6637,7 +6638,7 @@ def solution.weighted_bits
   solution.weighted_bits_loop freq lens dist 0#usize 0#usize
 
 /-- [gzip::solution::hist_cost]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2567:8-2570:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.hist_cost_loop0.body
   (llens : alloc.vec.Vec Std.U8) (all : alloc.vec.Vec Std.U8) (i : Std.Usize) :
@@ -6656,7 +6657,7 @@ def solution.hist_cost_loop0.body
   else ok (done all)
 
 /-- [gzip::solution::hist_cost]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2567:8-2570:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.hist_cost_loop0
   (llens : alloc.vec.Vec Std.U8) (all : alloc.vec.Vec Std.U8) (i : Std.Usize) :
@@ -6667,7 +6668,7 @@ def solution.hist_cost_loop0
     (all, i)
 
 /-- [gzip::solution::hist_cost]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2572:8-2575:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.hist_cost_loop1.body
   (dlens : alloc.vec.Vec Std.U8) (all : alloc.vec.Vec Std.U8) (i : Std.Usize) :
@@ -6686,7 +6687,7 @@ def solution.hist_cost_loop1.body
   else ok (done all)
 
 /-- [gzip::solution::hist_cost]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2572:8-2575:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.hist_cost_loop1
   (dlens : alloc.vec.Vec Std.U8) (all : alloc.vec.Vec Std.U8) (i : Std.Usize) :
@@ -6697,7 +6698,7 @@ def solution.hist_cost_loop1
     (all, i)
 
 /-- [gzip::solution::hist_cost]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2579:8-2586:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.hist_cost_loop2.body
   (syms : alloc.vec.Vec Std.Usize) (i : Std.Usize)
@@ -6729,7 +6730,7 @@ def solution.hist_cost_loop2.body
   else ok (done cfreq)
 
 /-- [gzip::solution::hist_cost]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2579:8-2586:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.hist_cost_loop2
   (i : Std.Usize) (syms : alloc.vec.Vec Std.Usize)
@@ -6741,7 +6742,7 @@ def solution.hist_cost_loop2
     (i, cfreq)
 
 /-- [gzip::solution::hist_cost]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2560:0-2594:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.hist_cost
   (lfreq : alloc.vec.Vec Std.Usize) (dfreq : alloc.vec.Vec Std.Usize) :
   Result Std.Usize
@@ -6780,7 +6781,7 @@ def solution.hist_cost
   else ok 1073741824#usize
 
 /-- [gzip::solution::cut_cost]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2384:4-2390:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.cut_cost_loop0.body
   (snap : alloc.vec.Vec Std.Usize) (lfreq : alloc.vec.Vec Std.Usize)
@@ -6835,7 +6836,7 @@ def solution.cut_cost_loop0.body
   else ok (done (la, lb))
 
 /-- [gzip::solution::cut_cost]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2384:4-2390:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.cut_cost_loop0
   (snap : alloc.vec.Vec Std.Usize) (lfreq : alloc.vec.Vec Std.Usize)
@@ -6849,7 +6850,7 @@ def solution.cut_cost_loop0
     (la, lb, s)
 
 /-- [gzip::solution::cut_cost]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2394:4-2400:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.cut_cost_loop1.body
   (snap : alloc.vec.Vec Std.Usize) (dfreq : alloc.vec.Vec Std.Usize)
@@ -6892,7 +6893,7 @@ def solution.cut_cost_loop1.body
   else ok (done (da, db))
 
 /-- [gzip::solution::cut_cost]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2394:4-2400:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.cut_cost_loop1
   (snap : alloc.vec.Vec Std.Usize) (dfreq : alloc.vec.Vec Std.Usize)
@@ -6906,7 +6907,7 @@ def solution.cut_cost_loop1
     (s, da, db)
 
 /-- [gzip::solution::cut_cost]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2379:0-2402:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cut_cost
   (snap : alloc.vec.Vec Std.Usize) (j : Std.Usize)
   (lfreq : alloc.vec.Vec Std.Usize) (dfreq : alloc.vec.Vec Std.Usize) :
@@ -6924,7 +6925,7 @@ def solution.cut_cost
   i + i1
 
 /-- [gzip::solution::split_point]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2414:4-2421:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.split_point_loop0.body
   (snap : alloc.vec.Vec Std.Usize) (lfreq : alloc.vec.Vec Std.Usize)
@@ -6944,7 +6945,7 @@ def solution.split_point_loop0.body
   else ok (done (best, bestj))
 
 /-- [gzip::solution::split_point]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2414:4-2421:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.split_point_loop0
   (snap : alloc.vec.Vec Std.Usize) (lfreq : alloc.vec.Vec Std.Usize)
@@ -6958,7 +6959,7 @@ def solution.split_point_loop0
     (best, bestj, j)
 
 /-- [gzip::solution::split_point]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2425:8-2434:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.split_point_loop1.body
   (snap : alloc.vec.Vec Std.Usize) (lfreq : alloc.vec.Vec Std.Usize)
@@ -6986,7 +6987,7 @@ def solution.split_point_loop1.body
   else ok (done bestj)
 
 /-- [gzip::solution::split_point]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2425:8-2434:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.split_point_loop1
   (snap : alloc.vec.Vec Std.Usize) (lfreq : alloc.vec.Vec Std.Usize)
@@ -7000,7 +7001,7 @@ def solution.split_point_loop1
     (best, bestj, j)
 
 /-- [gzip::solution::split_point]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2408:0-2437:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.split_point
   (data : Slice Std.U8) (start : Std.Usize) (lengths : alloc.vec.Vec Std.U16)
   (distances : alloc.vec.Vec Std.U16) :
@@ -7034,7 +7035,7 @@ def solution.split_point
     else ok 0#usize
 
 /-- [gzip::solution::split_plan]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2446:4-2452:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.split_plan_loop0.body
   (plan : solution.Plan) (k : Std.Usize) (v : alloc.vec.Vec Std.U16)
@@ -7068,7 +7069,7 @@ def solution.split_plan_loop0.body
   else ok (done (plan, v, v1, mid, t))
 
 /-- [gzip::solution::split_plan]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2446:4-2452:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.split_plan_loop0
   (plan : solution.Plan) (k : Std.Usize) (v : alloc.vec.Vec Std.U16)
@@ -7082,7 +7083,7 @@ def solution.split_plan_loop0
     (v, v1, mid, t)
 
 /-- [gzip::solution::split_plan]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2453:4-2457:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.split_plan_loop1.body
   (plan : solution.Plan) (v : alloc.vec.Vec Std.U16)
@@ -7110,7 +7111,7 @@ def solution.split_plan_loop1.body
   else ok (done (v, v1))
 
 /-- [gzip::solution::split_plan]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2453:4-2457:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.split_plan_loop1
   (plan : solution.Plan) (v : alloc.vec.Vec Std.U16)
@@ -7122,7 +7123,7 @@ def solution.split_plan_loop1
     (v, v1, t)
 
 /-- [gzip::solution::split_plan]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2441:0-2459:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.split_plan
   (plan : solution.Plan) (k : Std.Usize) (start : Std.Usize) :
   Result (solution.Plan × solution.Plan × Std.Usize)
@@ -7137,7 +7138,7 @@ def solution.split_plan
     mid)
 
 /-- [gzip::solution::cut_candidate]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2463:0-2465:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cut_candidate
   (start : Std.Usize) (level : Std.U8) : Result Bool := do
   if start = 0#usize
@@ -7145,7 +7146,7 @@ def solution.cut_candidate
   else ok (level >= 10#u8)
 
 /-- [gzip::solution::split_choice]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2470:0-2476:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.split_choice
   (data : Slice Std.U8) (start : Std.Usize) (span : Std.Usize)
   (plan : solution.Plan) (level : Std.U8) :
@@ -7169,7 +7170,7 @@ def solution.split_choice
   else ok 0#usize
 
 /-- [gzip::solution::block]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2480:0-2495:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.block
   (writer : solution.Writer) (data : Slice Std.U8) (start : Std.Usize)
   («end» : Std.Usize) (parsed : solution.Parsed) (final_block : Bool)
@@ -7214,7 +7215,7 @@ def solution.block
     solution.block1 writer data start «end» parsed final_block (level >= 10#u8)
 
 /-- [gzip::solution::no_pending]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2509:0-2511:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.no_pending (start : Std.Usize) : Result solution.Pending := do
   let p ←
     solution.unfused
@@ -7225,7 +7226,7 @@ def solution.no_pending (start : Std.Usize) : Result solution.Pending := do
   ok { start, parsed := p, cost := 0#usize }
 
 /-- [gzip::solution::add_hist]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2517:4-2525:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.add_hist_loop.body
   (a : alloc.vec.Vec Std.Usize) (b : alloc.vec.Vec Std.Usize)
@@ -7258,7 +7259,7 @@ def solution.add_hist_loop.body
   else ok (done v)
 
 /-- [gzip::solution::add_hist]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2517:4-2525:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.add_hist_loop
   (a : alloc.vec.Vec Std.Usize) (b : alloc.vec.Vec Std.Usize)
@@ -7270,7 +7271,7 @@ def solution.add_hist_loop
     (v, i)
 
 /-- [gzip::solution::add_hist]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2514:0-2527:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.add_hist
   (a : alloc.vec.Vec Std.Usize) (b : alloc.vec.Vec Std.Usize) :
   Result (alloc.vec.Vec Std.Usize)
@@ -7280,7 +7281,7 @@ def solution.add_hist
   solution.add_hist_loop a b v 0#usize
 
 /-- [gzip::solution::plan_cost]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2598:0-2605:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.plan_cost
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (plan : solution.Plan) :
@@ -7301,7 +7302,7 @@ def solution.plan_cost
   else ok (lfreq, dfreq, dynamic_bits)
 
 /-- [gzip::solution::costs_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2610:0-2617:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.costs_at
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (level : Std.U8) (parsed : solution.Parsed) :
@@ -7323,7 +7324,7 @@ def solution.costs_at
   else ok (parsed, 0#usize)
 
 /-- [gzip::solution::merged_costs]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2621:0-2630:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.merged_costs
   (level : Std.U8) (lf0 : alloc.vec.Vec Std.Usize)
   (df0 : alloc.vec.Vec Std.Usize) (lf1 : alloc.vec.Vec Std.Usize)
@@ -7339,7 +7340,7 @@ def solution.merged_costs
   else ok (alloc.vec.Vec.new Std.Usize, alloc.vec.Vec.new Std.Usize, 0#usize)
 
 /-- [gzip::solution::merge_decision]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2635:0-2639:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.merge_decision
   (level : Std.U8) (pstart : Std.Usize) (start : Std.Usize) («end» : Std.Usize)
   (c0 : Std.Usize) (c1 : Std.Usize) (c2 : Std.Usize) :
@@ -7364,7 +7365,7 @@ def solution.merge_decision
   else ok false
 
 /-- [gzip::solution::append_plan]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2642:0-2647:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.append_plan
   (plan : solution.Plan) (more : solution.Plan) : Result solution.Plan := do
   let s := alloc.vec.Vec.deref more.lengths
@@ -7375,7 +7376,7 @@ def solution.append_plan
   ok { lengths := v, distances := v1 }
 
 /-- [gzip::solution::flush_now]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2651:0-2653:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.flush_now
   (level : Std.U8) («end» : Std.Usize) (len : Std.Usize) (pstart : Std.Usize)
   (start : Std.Usize) :
@@ -7388,7 +7389,7 @@ def solution.flush_now
   else ok false
 
 /-- [gzip::solution::parse]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2686:0-2705:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.parse
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (level : Std.U8) (head : alloc.vec.Vec Std.U32)
@@ -7440,7 +7441,7 @@ def solution.parse
       ok ((p, lcost, dcost), head1, chain1)
 
 /-- [gzip::solution::chunk]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2660:0-2677:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.chunk
   (data : Slice Std.U8) (start : Std.Usize) («end» : Std.Usize)
   (level : Std.U8) (writer : solution.Writer) (head : alloc.vec.Vec Std.U32)
@@ -7498,7 +7499,7 @@ def solution.chunk
           writer, head1, chain1)
 
 /-- [gzip::solution::compress]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2740:4-2749:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.compress_loop.body
@@ -7530,7 +7531,7 @@ def solution.compress_loop.body
       i2))
 
 /-- [gzip::solution::compress]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2740:4-2749:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.compress_loop
@@ -7547,7 +7548,7 @@ def solution.compress_loop
     (writer, head, chain, lcost, dcost, pending, start, done1)
 
 /-- [gzip::solution::compress]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2707:0-2759:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.compress
   (data : Slice Std.U8) (level : Std.U8) : Result (alloc.vec.Vec Std.U8) := do
@@ -7613,7 +7614,7 @@ def solution.compress
   ok writer6.out
 
 /-- [gzip::solution::crc_byte]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2774:4-2781:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.crc_byte_loop.body
   (c : Std.U32) (n : Std.I32) :
@@ -7633,7 +7634,7 @@ def solution.crc_byte_loop.body
   else ok (done c)
 
 /-- [gzip::solution::crc_byte]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2774:4-2781:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.crc_byte_loop (c : Std.U32) (n : Std.I32) : Result Std.U32 := do
   loop
@@ -7641,13 +7642,13 @@ def solution.crc_byte_loop (c : Std.U32) (n : Std.I32) : Result Std.U32 := do
     (c, n)
 
 /-- [gzip::solution::crc_byte]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2771:0-2783:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.crc_byte (c : Std.U32) : Result Std.U32 := do
   solution.crc_byte_loop c 0#i32
 
 /-- [gzip::solution::crc_table]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2789:4-2792:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.crc_table_loop0.body
   (t : Array Std.U32 4096#usize) (k : Std.Usize) :
@@ -7664,7 +7665,7 @@ def solution.crc_table_loop0.body
   else ok (done (t, k))
 
 /-- [gzip::solution::crc_table]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2789:4-2792:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.crc_table_loop0
   (t : Array Std.U32 4096#usize) (k : Std.Usize) :
@@ -7675,7 +7676,7 @@ def solution.crc_table_loop0
     (t, k)
 
 /-- [gzip::solution::crc_table]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2793:4-2796:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.crc_table_loop1.body
   (t : Array Std.U32 4096#usize) (k : Std.Usize) :
@@ -7693,7 +7694,7 @@ def solution.crc_table_loop1.body
   else ok (done t)
 
 /-- [gzip::solution::crc_table]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2793:4-2796:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.crc_table_loop1
   (t : Array Std.U32 4096#usize) (k : Std.Usize) :
@@ -7704,14 +7705,14 @@ def solution.crc_table_loop1
     (t, k)
 
 /-- [gzip::solution::crc_table]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2786:0-2798:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.crc_table : Result (Array Std.U32 4096#usize) := do
   let t := Array.repeat 4096#usize 0#u32
   let (t1, k) ← solution.crc_table_loop0 t 0#usize
   solution.crc_table_loop1 t1 k
 
 /-- [gzip::solution::word_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2802:0-2804:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.word_at
   (data : Slice Std.U8) (i : Std.Usize) : Result Std.U32 := do
   let i1 ← Slice.index_usize data i
@@ -7733,7 +7734,7 @@ def solution.word_at
   i12 + i16
 
 /-- [gzip::solution::crc_word]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2808:0-2811:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.crc_word
   (t : Array Std.U32 4096#usize) (w : Std.U32) (m : Std.Usize) :
   Result Std.U32
@@ -7765,7 +7766,7 @@ def solution.crc_word
   ok (i19 ^^^ i23)
 
 /-- [gzip::solution::crc_rest_wide]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2822:0-2824:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.crc_rest_wide
   (t : Array Std.U32 4096#usize) (b : Slice Std.U8) : Result Std.U32 := do
   let i ← solution.word_at b 4#usize
@@ -7778,13 +7779,13 @@ def solution.crc_rest_wide
   ok (i4 ^^^ i6)
 
 /-- [gzip::solution::CRC_TABLE]
-    Source: 'src/../djinn/solution/mod.rs', lines 2827:0-2827:43 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.CRC_TABLE : Result (Array Std.U32 4096#usize) :=
   solution.crc_table
 
 /-- [gzip::solution::crc32_wide]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2837:8-2845:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.crc32_wide_loop0.body
   (data : Slice Std.U8) (t : Array Std.U32 4096#usize) (c : Std.U32)
@@ -7810,7 +7811,7 @@ def solution.crc32_wide_loop0.body
   else ok (done (c, i, rest, w0))
 
 /-- [gzip::solution::crc32_wide]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2837:8-2845:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.crc32_wide_loop0
   (data : Slice Std.U8) (t : Array Std.U32 4096#usize) (c : Std.U32)
@@ -7823,7 +7824,7 @@ def solution.crc32_wide_loop0
     (c, i, rest, w0)
 
 /-- [gzip::solution::crc32_wide]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2849:4-2852:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.crc32_wide_loop1.body
   (data : Slice Std.U8) (c : Std.U32) (i : Std.Usize) :
@@ -7841,7 +7842,7 @@ def solution.crc32_wide_loop1.body
   else ok (done c)
 
 /-- [gzip::solution::crc32_wide]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 2849:4-2852:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.crc32_wide_loop1
   (data : Slice Std.U8) (c : Std.U32) (i : Std.Usize) : Result Std.U32 := do
@@ -7850,7 +7851,7 @@ def solution.crc32_wide_loop1
     (c, i)
 
 /-- [gzip::solution::crc32_wide]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2849:4-2852:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.crc32_wide_loop2.body
   (data : Slice Std.U8) (c : Std.U32) (i : Std.Usize) :
@@ -7868,7 +7869,7 @@ def solution.crc32_wide_loop2.body
   else ok (done c)
 
 /-- [gzip::solution::crc32_wide]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 2849:4-2852:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.crc32_wide_loop2
   (data : Slice Std.U8) (c : Std.U32) (i : Std.Usize) : Result Std.U32 := do
@@ -7877,21 +7878,21 @@ def solution.crc32_wide_loop2
     (c, i)
 
 /-- [gzip::solution::crc32_wide]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2829:0-2854:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.crc32_wide (data : Slice Std.U8) : Result Std.U32 := do
-  let t ← solution.CRC_TABLE
+  let a ← solution.CRC_TABLE
   let i := Slice.len data
   if i >= 16#usize
   then
     let b0 ←
       core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
         Std.U8) data { start := 0#usize, «end» := 16#usize }
-    let rest ← solution.crc_rest_wide t b0
+    let rest ← solution.crc_rest_wide a b0
     let w0 ← solution.word_at b0 0#usize
     let (c, i1, rest1, w01) ←
-      solution.crc32_wide_loop0 data t 4294967295#u32 0#usize rest w0
+      solution.crc32_wide_loop0 data a 4294967295#u32 0#usize rest w0
     let i2 ← lift (c ^^^ w01)
-    let i3 ← solution.crc_word t i2 3#usize
+    let i3 ← solution.crc_word a i2 3#usize
     let c1 ← lift (i3 ^^^ rest1)
     let i4 ← i1 + 16#usize
     let c2 ← solution.crc32_wide_loop1 data c1 i4
@@ -7901,7 +7902,7 @@ def solution.crc32_wide (data : Slice Std.U8) : Result Std.U32 := do
     ok (c ^^^ 4294967295#u32)
 
 /-- [gzip::solution::length_extra]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2856:0-2858:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.length_extra (k : Std.U32) : Result Std.U32 := do
   if k < 8#u32
   then ok 0#u32
@@ -7911,7 +7912,7 @@ def solution.length_extra (k : Std.U32) : Result Std.U32 := do
             i - 1#u32
 
 /-- [gzip::solution::distance_extra]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2860:0-2862:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.distance_extra (k : Std.U32) : Result Std.U32 := do
   if k < 4#u32
   then ok 0#u32
@@ -7919,7 +7920,7 @@ def solution.distance_extra (k : Std.U32) : Result Std.U32 := do
        i - 1#u32
 
 /-- [gzip::solution::length_base]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2864:0-2867:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.length_base (k : Std.U32) : Result Std.U32 := do
   let i ← lift (UScalar.cast .Usize k)
   Array.index_usize
@@ -7931,7 +7932,7 @@ def solution.length_base (k : Std.U32) : Result Std.U32 := do
       ]) i
 
 /-- [gzip::solution::distance_base]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2869:0-2872:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.distance_base (k : Std.U32) : Result Std.U32 := do
   let i ← lift (UScalar.cast .Usize k)
   Array.index_usize
@@ -7943,7 +7944,7 @@ def solution.distance_base (k : Std.U32) : Result Std.U32 := do
       ]) i
 
 /-- [gzip::solution::read_bit]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2876:0-2882:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_bit
   (s : Slice Std.U8) (r : solution.Reader) :
   Result ((Option Std.U32) × solution.Reader)
@@ -7963,7 +7964,7 @@ def solution.read_bit
     else ok (some b, { r with bit := i4 })
 
 /-- [gzip::solution::read_field]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2884:0-2889:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_field
   (s : Slice Std.U8) (r : solution.Reader) (count : Std.U32) :
   Result ((Option Std.U32) × solution.Reader)
@@ -7986,7 +7987,7 @@ def solution.read_field
 partial_fixpoint
 
 /-- [gzip::solution::read_u16]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2891:0-2894:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_u16
   (s : Slice Std.U8) (p : Std.Usize) : Result (Option Std.U32) := do
   let i := Slice.len s
@@ -8008,7 +8009,7 @@ def solution.read_u16
       ok (some i9)
 
 /-- [gzip::solution::read_u32]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2896:0-2899:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_u32
   (s : Slice Std.U8) (p : Std.Usize) : Result (Option Std.U32) := do
   let i := Slice.len s
@@ -8040,7 +8041,7 @@ def solution.read_u32
       ok (some i19)
 
 /-- [gzip::solution::skip_zero]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2903:4-2903:46 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.skip_zero_loop.body
   (s : Slice Std.U8) (q : Std.Usize) :
@@ -8057,7 +8058,7 @@ def solution.skip_zero_loop.body
   else ok (done q)
 
 /-- [gzip::solution::skip_zero]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2903:4-2903:46 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.skip_zero_loop
   (s : Slice Std.U8) (q : Std.Usize) : Result Std.Usize := do
@@ -8066,7 +8067,7 @@ def solution.skip_zero_loop
     q
 
 /-- [gzip::solution::skip_zero]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2901:0-2905:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.skip_zero
   (s : Slice Std.U8) (p : Std.Usize) : Result (Option Std.Usize) := do
   let q ← solution.skip_zero_loop s p
@@ -8077,7 +8078,7 @@ def solution.skip_zero
   else ok none
 
 /-- [gzip::solution::header_extra]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2907:0-2912:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.header_extra
   (s : Slice Std.U8) (present : Bool) : Result (Option Std.Usize) := do
   if present
@@ -8096,7 +8097,7 @@ def solution.header_extra
   else ok (some 10#usize)
 
 /-- [gzip::solution::header_zero]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2914:0-2916:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.header_zero
   (s : Slice Std.U8) (p : Std.Usize) (present : Bool) :
   Result (Option Std.Usize)
@@ -8106,7 +8107,7 @@ def solution.header_zero
   else ok (some p)
 
 /-- [gzip::solution::header_crc]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2918:0-2922:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.header_crc
   (s : Slice Std.U8) (p : Std.Usize) (present : Bool) :
   Result (Option Std.Usize)
@@ -8122,7 +8123,7 @@ def solution.header_crc
   else ok (some p)
 
 /-- [gzip::solution::read_header]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2924:0-2932:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_header (s : Slice Std.U8) : Result (Option Std.Usize) := do
   let i := Slice.len s
   if i < 10#usize
@@ -8167,7 +8168,7 @@ def solution.read_header (s : Slice Std.U8) : Result (Option Std.Usize) := do
                   solution.header_crc s value2 (i12 = 1#u8)
 
 /-- [gzip::solution::fixed_lit]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2937:4-2940:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.fixed_lit_loop.body
   (lens : alloc.vec.Vec Std.U8) (i : Std.I32) :
@@ -8200,7 +8201,7 @@ def solution.fixed_lit_loop.body
   else ok (done lens)
 
 /-- [gzip::solution::fixed_lit]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2937:4-2940:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.fixed_lit_loop
   (lens : alloc.vec.Vec Std.U8) (i : Std.I32) :
@@ -8211,13 +8212,13 @@ def solution.fixed_lit_loop
     (lens, i)
 
 /-- [gzip::solution::fixed_lit]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2934:0-2942:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.fixed_lit : Result (alloc.vec.Vec Std.U8) := do
   solution.fixed_lit_loop (alloc.vec.Vec.new Std.U8) 0#i32
 
 /-- [gzip::solution::fixed_dist]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2947:4-2947:42 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.fixed_dist_loop.body
   (lens : alloc.vec.Vec Std.U8) (i : Std.I32) :
@@ -8232,7 +8233,7 @@ def solution.fixed_dist_loop.body
   else ok (done lens)
 
 /-- [gzip::solution::fixed_dist]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2947:4-2947:42 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.fixed_dist_loop
   (lens : alloc.vec.Vec Std.U8) (i : Std.I32) :
@@ -8243,13 +8244,13 @@ def solution.fixed_dist_loop
     (lens, i)
 
 /-- [gzip::solution::fixed_dist]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2944:0-2949:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.fixed_dist : Result (alloc.vec.Vec Std.U8) := do
   solution.fixed_dist_loop (alloc.vec.Vec.new Std.U8) 0#i32
 
 /-- [gzip::solution::count_shorter]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2954:4-2958:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.count_shorter_loop.body
   (lens : Slice Std.U8) (k : Std.Usize) (n : Std.U32) (i : Std.Usize)
@@ -8275,7 +8276,7 @@ def solution.count_shorter_loop.body
   else ok (done c)
 
 /-- [gzip::solution::count_shorter]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2954:4-2958:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.count_shorter_loop
   (lens : Slice Std.U8) (k : Std.Usize) (n : Std.U32) (i : Std.Usize)
@@ -8287,14 +8288,14 @@ def solution.count_shorter_loop
     (i, c)
 
 /-- [gzip::solution::count_shorter]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2951:0-2960:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.count_shorter
   (lens : Slice Std.U8) (k : Std.Usize) (n : Std.U32) : Result Std.U32 := do
   solution.count_shorter_loop lens k n 0#usize 0#u32
 
 /-- [gzip::solution::count_earlier]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2965:4-2968:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.count_earlier_loop.body
   (lens : Slice Std.U8) (k : Std.Usize) (n : Std.U32) (i : Std.Usize)
@@ -8313,7 +8314,7 @@ def solution.count_earlier_loop.body
   else ok (done c)
 
 /-- [gzip::solution::count_earlier]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2965:4-2968:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.count_earlier_loop
   (lens : Slice Std.U8) (k : Std.Usize) (n : Std.U32) (i : Std.Usize)
@@ -8325,14 +8326,14 @@ def solution.count_earlier_loop
     (i, c)
 
 /-- [gzip::solution::count_earlier]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2962:0-2970:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.count_earlier
   (lens : Slice Std.U8) (k : Std.Usize) (n : Std.U32) : Result Std.U32 := do
   solution.count_earlier_loop lens k n 0#usize 0#u32
 
 /-- [gzip::solution::codeword]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2972:0-2975:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.codeword
   (lens : Slice Std.U8) (sym : Std.Usize) : Result Std.U32 := do
   let i ← Slice.index_usize lens sym
@@ -8343,7 +8344,7 @@ def solution.codeword
   i2 + i3
 
 /-- [gzip::solution::read_code]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2768:42-2986:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.read_code_loop.body
   (s : Slice Std.U8) (count : Std.U32) (r : solution.Reader)
@@ -8364,7 +8365,7 @@ def solution.read_code_loop.body
   else ok (done (some «prefix», r))
 
 /-- [gzip::solution::read_code]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2768:42-2986:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.read_code_loop
   (s : Slice Std.U8) (r : solution.Reader) (count : Std.U32)
@@ -8377,7 +8378,7 @@ def solution.read_code_loop
     (r, «prefix», n)
 
 /-- [gzip::solution::read_code]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2977:0-2986:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.read_code
   (s : Slice Std.U8) (r : solution.Reader) (count : Std.U32) :
@@ -8386,7 +8387,7 @@ def solution.read_code
   solution.read_code_loop s r count 0#u32 0#u32
 
 /-- [gzip::solution::codeword_table]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2999:4-3009:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.codeword_table_loop0.body
   (lens : Slice Std.U8) (count : Array Std.U32 16#usize)
@@ -8449,7 +8450,7 @@ def solution.codeword_table_loop0.body
   else ok (done (count, c1, c2, c3, i))
 
 /-- [gzip::solution::codeword_table]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2999:4-3009:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.codeword_table_loop0
   (lens : Slice Std.U8) (count : Array Std.U32 16#usize)
@@ -8464,7 +8465,7 @@ def solution.codeword_table_loop0
     (count, c1, c2, c3, i)
 
 /-- [gzip::solution::codeword_table]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 3010:4-3014:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.codeword_table_loop1.body
   (lens : Slice Std.U8) (count : Array Std.U32 16#usize) (i : Std.Usize) :
@@ -8489,7 +8490,7 @@ def solution.codeword_table_loop1.body
   else ok (done count)
 
 /-- [gzip::solution::codeword_table]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 3010:4-3014:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.codeword_table_loop1
   (lens : Slice Std.U8) (count : Array Std.U32 16#usize) (i : Std.Usize) :
@@ -8500,7 +8501,7 @@ def solution.codeword_table_loop1
     (count, i)
 
 /-- [gzip::solution::codeword_table]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 3016:4-3019:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.codeword_table_loop2.body
   (c1 : Array Std.U32 16#usize) (c2 : Array Std.U32 16#usize)
@@ -8524,7 +8525,7 @@ def solution.codeword_table_loop2.body
   else ok (done count)
 
 /-- [gzip::solution::codeword_table]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 3016:4-3019:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.codeword_table_loop2
   (count : Array Std.U32 16#usize) (c1 : Array Std.U32 16#usize)
@@ -8536,7 +8537,7 @@ def solution.codeword_table_loop2
     (count, n)
 
 /-- [gzip::solution::codeword_table]: loop body 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 3027:4-3030:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.codeword_table_loop3.body
   (count : Array Std.U32 16#usize) (shorter : Array Std.U32 16#usize)
@@ -8556,7 +8557,7 @@ def solution.codeword_table_loop3.body
   else ok (done shorter)
 
 /-- [gzip::solution::codeword_table]: loop 3:
-    Source: 'src/../djinn/solution/mod.rs', lines 3027:4-3030:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.codeword_table_loop3
   (count : Array Std.U32 16#usize) (shorter : Array Std.U32 16#usize)
@@ -8569,7 +8570,7 @@ def solution.codeword_table_loop3
     (shorter, n)
 
 /-- [gzip::solution::codeword_table]: loop body 4:
-    Source: 'src/../djinn/solution/mod.rs', lines 3032:4-3035:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.codeword_table_loop4.body
   (count : Array Std.U32 16#usize) (start : Array Std.Usize 17#usize)
@@ -8589,7 +8590,7 @@ def solution.codeword_table_loop4.body
   else ok (done start)
 
 /-- [gzip::solution::codeword_table]: loop 4:
-    Source: 'src/../djinn/solution/mod.rs', lines 3032:4-3035:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.codeword_table_loop4
   (count : Array Std.U32 16#usize) (start : Array Std.Usize 17#usize)
@@ -8601,7 +8602,7 @@ def solution.codeword_table_loop4
     (start, n)
 
 /-- [gzip::solution::codeword_table]: loop body 5:
-    Source: 'src/../djinn/solution/mod.rs', lines 3040:4-3052:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.codeword_table_loop5.body
   (lens : Slice Std.U8) (shorter : Array Std.U32 16#usize)
@@ -8645,7 +8646,7 @@ def solution.codeword_table_loop5.body
   else ok (done (sorted, table))
 
 /-- [gzip::solution::codeword_table]: loop 5:
-    Source: 'src/../djinn/solution/mod.rs', lines 3040:4-3052:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.codeword_table_loop5
   (lens : Slice Std.U8) (shorter : Array Std.U32 16#usize)
@@ -8660,7 +8661,7 @@ def solution.codeword_table_loop5
     (seen, sorted, table, sym)
 
 /-- [gzip::solution::codeword_table]:
-    Source: 'src/../djinn/solution/mod.rs', lines 2991:0-3054:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.codeword_table
   (lens : Slice Std.U8) :
   Result ((alloc.vec.Vec Std.U32) × (Array Std.U16 512#usize) × (Array
@@ -8688,7 +8689,7 @@ def solution.codeword_table
   ok (table1, sorted1, start1)
 
 /-- [gzip::solution::cached_codeword]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3056:0-3058:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cached_codeword
   (_lens : Slice Std.U8) (codes : Slice Std.U32) (sym : Std.Usize) :
   Result Std.U32
@@ -8696,7 +8697,7 @@ def solution.cached_codeword
   Slice.index_usize codes sym
 
 /-- [gzip::solution::reverse_bits]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3115:4-3119:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.reverse_bits_loop.body
   (n : Std.U32) (rev : Std.U32) (c : Std.U32) (k : Std.U32) :
@@ -8713,7 +8714,7 @@ def solution.reverse_bits_loop.body
   else ok (done rev)
 
 /-- [gzip::solution::reverse_bits]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3115:4-3119:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.reverse_bits_loop
   (n : Std.U32) (rev : Std.U32) (c : Std.U32) (k : Std.U32) :
@@ -8724,13 +8725,13 @@ def solution.reverse_bits_loop
     (rev, c, k)
 
 /-- [gzip::solution::reverse_bits]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3111:0-3121:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.reverse_bits (code : Std.U32) (n : Std.U32) : Result Std.U32 := do
   solution.reverse_bits_loop n 0#u32 code 0#u32
 
 /-- [gzip::solution::skip_bits]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3090:0-3094:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.skip_bits
   (r : solution.Reader) (n : Std.U32) : Result solution.Reader := do
   let bit ← r.bit + n
@@ -8741,7 +8742,7 @@ def solution.skip_bits
   ok { byte := i2, bit := i3 }
 
 /-- [gzip::solution::peek]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3083:0-3087:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.peek
   (s : Slice Std.U8) (r : solution.Reader) : Result (Option Std.U32) := do
   if r.bit >= 8#u32
@@ -8772,7 +8773,7 @@ def solution.peek
         ok (some i14)
 
 /-- [gzip::solution::read_code_fast]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3124:0-3134:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_code_fast
   (s : Slice Std.U8) (r : solution.Reader) (n : Std.U32) :
   Result ((Option Std.U32) × solution.Reader)
@@ -8789,7 +8790,7 @@ def solution.read_code_fast
       ok (some code, r1)
 
 /-- [gzip::solution::read_symbol_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3060:0-3076:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_symbol_at
   (s : Slice Std.U8) (r : solution.Reader) (lens : Slice Std.U8)
   (codes : Slice Std.U32) (sym : Std.Usize) :
@@ -8820,7 +8821,7 @@ def solution.read_symbol_at
 partial_fixpoint
 
 /-- [gzip::solution::read_field_fast]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3097:0-3107:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_field_fast
   (s : Slice Std.U8) (r : solution.Reader) (count : Std.U32) :
   Result ((Option Std.U32) × solution.Reader)
@@ -8841,7 +8842,7 @@ def solution.read_field_fast
         ok (some i1, r1)
 
 /-- [gzip::solution::entry_extra]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3139:0-3147:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.entry_extra
   (sym : Std.U32) (is_dist : Bool) : Result Std.U32 := do
   if is_dist
@@ -8858,7 +8859,7 @@ def solution.entry_extra
     else ok 0#u32
 
 /-- [gzip::solution::entry_base]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3150:0-3158:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.entry_base (sym : Std.U32) (is_dist : Bool) : Result Std.U32 := do
   if is_dist
   then if sym <= 29#u32
@@ -8874,7 +8875,7 @@ def solution.entry_base (sym : Std.U32) (is_dist : Bool) : Result Std.U32 := do
     else ok 0#u32
 
 /-- [gzip::solution::entry_tab]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3172:4-3177:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.entry_tab_loop.body
   (is_dist : Bool) (t : Array Std.U32 320#usize) (sym : Std.U32) :
@@ -8896,7 +8897,7 @@ def solution.entry_tab_loop.body
   else ok (done t)
 
 /-- [gzip::solution::entry_tab]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3172:4-3177:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.entry_tab_loop
   (is_dist : Bool) (t : Array Std.U32 320#usize) (sym : Std.U32) :
@@ -8907,26 +8908,26 @@ def solution.entry_tab_loop
     (t, sym)
 
 /-- [gzip::solution::entry_tab]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3169:0-3179:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.entry_tab
   (is_dist : Bool) : Result (Array Std.U32 320#usize) := do
   let t := Array.repeat 320#usize 0#u32
   solution.entry_tab_loop is_dist t 0#u32
 
 /-- [gzip::solution::LIT_TAB]
-    Source: 'src/../djinn/solution/mod.rs', lines 3181:0-3181:45 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.LIT_TAB : Result (Array Std.U32 320#usize) :=
   solution.entry_tab false
 
 /-- [gzip::solution::DIST_TAB]
-    Source: 'src/../djinn/solution/mod.rs', lines 3182:0-3182:45 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[global_simps, irreducible]
 def solution.DIST_TAB : Result (Array Std.U32 320#usize) :=
   solution.entry_tab true
 
 /-- [gzip::solution::pack_fast]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3187:0-3191:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.pack_fast
   (sym : Std.U32) (n : Std.U32) (is_dist : Bool) : Result Std.U32 := do
   let len_field ←
@@ -8954,7 +8955,7 @@ def solution.pack_fast
   i + len_field
 
 /-- [gzip::solution::rev_table]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3204:4-3209:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.rev_table_loop.body
   (r : Array Std.U8 256#usize) (j : Std.Usize) :
@@ -8975,7 +8976,7 @@ def solution.rev_table_loop.body
   else ok (done r)
 
 /-- [gzip::solution::rev_table]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3204:4-3209:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.rev_table_loop
   (r : Array Std.U8 256#usize) (j : Std.Usize) :
@@ -8986,13 +8987,13 @@ def solution.rev_table_loop
     (r, j)
 
 /-- [gzip::solution::rev_table]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3201:0-3211:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.rev_table : Result (Array Std.U8 256#usize) := do
   let r := Array.repeat 256#usize 0#u8
   solution.rev_table_loop r 0#usize
 
 /-- [gzip::solution::reverse_fast]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3216:0-3218:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.reverse_fast
   (r : Array Std.U8 256#usize) (code : Std.U32) (n : Std.U32) :
   Result Std.U32
@@ -9012,7 +9013,7 @@ def solution.reverse_fast
   i10 >>> i11
 
 /-- [gzip::solution::decode_table]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 3240:8-3250:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.decode_table_loop0_loop0.body
   (lens : Slice Std.U8) (codes : Slice Std.U32)
@@ -9057,7 +9058,7 @@ def solution.decode_table_loop0_loop0.body
   else ok (done table)
 
 /-- [gzip::solution::decode_table]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 3240:8-3250:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.decode_table_loop0_loop0
   (lens : Slice Std.U8) (codes : Slice Std.U32)
@@ -9072,7 +9073,7 @@ def solution.decode_table_loop0_loop0
     (table, j)
 
 /-- [gzip::solution::decode_table]: loop body 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 3253:12-3256:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.decode_table_loop0_loop1.body
   (st : Std.Usize) (table : Array Std.U32 2048#usize) (k : Std.Usize) :
@@ -9089,7 +9090,7 @@ def solution.decode_table_loop0_loop1.body
   else ok (done table)
 
 /-- [gzip::solution::decode_table]: loop 2:
-    Source: 'src/../djinn/solution/mod.rs', lines 3253:12-3256:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.decode_table_loop0_loop1
   (table : Array Std.U32 2048#usize) (st : Std.Usize) (k : Std.Usize) :
@@ -9100,7 +9101,7 @@ def solution.decode_table_loop0_loop1
     (table, k)
 
 /-- [gzip::solution::decode_table]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3235:4-3259:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.decode_table_loop0.body
   (lens : Slice Std.U8) (codes : Slice Std.U32)
@@ -9136,7 +9137,7 @@ def solution.decode_table_loop0.body
   else ok (done table)
 
 /-- [gzip::solution::decode_table]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3235:4-3259:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.decode_table_loop0
   (lens : Slice Std.U8) (codes : Slice Std.U32)
@@ -9151,7 +9152,7 @@ def solution.decode_table_loop0
     (table, n)
 
 /-- [gzip::solution::decode_table]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3229:0-3261:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.decode_table
   (lens : Slice Std.U8) (codes : Slice Std.U32)
   (sorted : Array Std.U16 512#usize) (start : Array Std.Usize 17#usize)
@@ -9166,7 +9167,7 @@ def solution.decode_table
     1#u32
 
 /-- [gzip::solution::find_long]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3269:4-3273:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.find_long_loop.body
   (lens : Slice Std.U8) (codes : Slice Std.U32) (rev : Std.U32)
@@ -9200,7 +9201,7 @@ def solution.find_long_loop.body
   else ok (done sym)
 
 /-- [gzip::solution::find_long]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3269:4-3273:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.find_long_loop
   (lens : Slice Std.U8) (codes : Slice Std.U32) (rev : Std.U32)
@@ -9212,7 +9213,7 @@ def solution.find_long_loop
     sym
 
 /-- [gzip::solution::find_long]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3266:0-3275:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.find_long
   (lens : Slice Std.U8) (codes : Slice Std.U32) (p : Std.U32) :
   Result Std.Usize
@@ -9221,7 +9222,7 @@ def solution.find_long
   solution.find_long_loop lens codes rev 0#usize
 
 /-- [gzip::solution::long_hints]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 3289:12-3292:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.long_hints_loop0_loop0.body
   (sym : Std.Usize) (step : Std.Usize) (hints : Array Std.U16 512#usize)
@@ -9239,7 +9240,7 @@ def solution.long_hints_loop0_loop0.body
   else ok (done hints)
 
 /-- [gzip::solution::long_hints]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 3289:12-3292:13 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.long_hints_loop0_loop0
   (hints : Array Std.U16 512#usize) (sym : Std.Usize) (step : Std.Usize)
@@ -9252,7 +9253,7 @@ def solution.long_hints_loop0_loop0
     (hints, k)
 
 /-- [gzip::solution::long_hints]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3283:4-3295:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.long_hints_loop0.body
   (lens : Slice Std.U8) (codes : Slice Std.U32) (r : Array Std.U8 256#usize)
@@ -9290,7 +9291,7 @@ def solution.long_hints_loop0.body
   else ok (done hints)
 
 /-- [gzip::solution::long_hints]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3283:4-3295:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.long_hints_loop0
   (lens : Slice Std.U8) (codes : Slice Std.U32) (r : Array Std.U8 256#usize)
@@ -9303,7 +9304,7 @@ def solution.long_hints_loop0
     (hints, sym)
 
 /-- [gzip::solution::long_hints]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3280:0-3297:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.long_hints
   (lens : Slice Std.U8) (codes : Slice Std.U32) (r : Array Std.U8 256#usize) :
   Result (Array Std.U16 512#usize)
@@ -9312,7 +9313,7 @@ def solution.long_hints
   solution.long_hints_loop0 lens codes r hints 0#usize
 
 /-- [gzip::solution::read_symbol_slow]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3318:0-3333:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_symbol_slow
   (s : Slice Std.U8) (r : solution.Reader) (lens : Slice Std.U8)
   (codes : Slice Std.U32) :
@@ -9349,7 +9350,7 @@ def solution.read_symbol_slow
     else solution.read_symbol_at s r lens codes 0#usize
 
 /-- [gzip::solution::read_symbol_fast]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3336:0-3348:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_symbol_fast
   (s : Slice Std.U8) (r : solution.Reader) (lens : Slice Std.U8)
   (codes : Slice Std.U32) (table : Array Std.U32 2048#usize) (mask : Std.U32) :
@@ -9377,7 +9378,7 @@ def solution.read_symbol_fast
     else solution.read_symbol_slow s r lens codes
 
 /-- [gzip::solution::read_symbol_hinted]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3299:0-3315:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_symbol_hinted
   (s : Slice Std.U8) (r : solution.Reader) (lens : Slice Std.U8)
   (codes : Slice Std.U32) (table : Array Std.U32 2048#usize)
@@ -9419,7 +9420,7 @@ def solution.read_symbol_hinted
     else solution.read_symbol_fast s r lens codes table 2047#u32
 
 /-- [gzip::solution::lengths_bounded]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3350:0-3353:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.lengths_bounded
   (lens : Slice Std.U8) (k : Std.Usize) (max : Std.U32) : Result Bool := do
   if k = 0#usize
@@ -9434,7 +9435,7 @@ def solution.lengths_bounded
 partial_fixpoint
 
 /-- [gzip::solution::valid]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3355:0-3358:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.valid (lens : Slice Std.U8) (max : Std.U32) : Result Bool := do
   let i := Slice.len lens
   let b ← solution.lengths_bounded lens i max
@@ -9448,7 +9449,7 @@ def solution.valid (lens : Slice Std.U8) (max : Std.U32) : Result Bool := do
   else ok false
 
 /-- [gzip::solution::read_length_run]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3360:0-3369:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_length_run
   (s : Slice Std.U8) (r : solution.Reader) (cl : Slice Std.U8)
   (codes : Slice Std.U32) (table : Array Std.U32 2048#usize)
@@ -9502,7 +9503,7 @@ def solution.read_length_run
           else ok (none, r1)
 
 /-- [gzip::solution::repeat_value]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3373:4-3373:48 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.repeat_value_loop.body
   (value : Std.U8) (count : Std.Usize) (all : alloc.vec.Vec Std.U8)
@@ -9518,7 +9519,7 @@ def solution.repeat_value_loop.body
   else ok (done all)
 
 /-- [gzip::solution::repeat_value]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3373:4-3373:48 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.repeat_value_loop
   (all : alloc.vec.Vec Std.U8) (value : Std.U8) (count : Std.Usize)
@@ -9530,7 +9531,7 @@ def solution.repeat_value_loop
     (all, k)
 
 /-- [gzip::solution::repeat_value]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3371:0-3374:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.repeat_value
   (all : alloc.vec.Vec Std.U8) (value : Std.U8) (count : Std.Usize) :
@@ -9539,7 +9540,7 @@ def solution.repeat_value
   solution.repeat_value_loop all value count 0#usize
 
 /-- [gzip::solution::read_lengths]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3376:0-3382:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_lengths
   (s : Slice Std.U8) (r : solution.Reader) (cl : Slice Std.U8)
   (codes : Slice Std.U32) (table : Array Std.U32 2048#usize)
@@ -9566,7 +9567,7 @@ def solution.read_lengths
 partial_fixpoint
 
 /-- [gzip::solution::run_window]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3387:0-3396:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.run_window
   (sym : Std.U32) (n : Std.U32) (q : Std.U64) (all : Slice Std.U8) :
   Result (Option (Std.U8 × Std.Usize × Std.U32))
@@ -9608,7 +9609,7 @@ def solution.run_window
         else ok none
 
 /-- [gzip::solution::load8s]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3582:0-3587:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.load8s (s : Slice Std.U8) (i : Std.Usize) : Result Std.U64 := do
   let i1 ← i + 8#usize
   let b ←
@@ -9646,7 +9647,7 @@ def solution.load8s (s : Slice Std.U8) (i : Std.Usize) : Result Std.U64 := do
   i27 + i30
 
 /-- [gzip::solution::refill]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3612:0-3620:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.refill
   (s : Slice Std.U8) (buf : Std.U64) (nbits : Std.U32) (cpos : Std.Usize) :
   Result (Std.U64 × Std.U32 × Std.Usize)
@@ -9671,7 +9672,7 @@ def solution.refill
   else ok (buf, nbits, cpos)
 
 /-- [gzip::solution::reader_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3603:0-3605:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.reader_at
   (cpos : Std.Usize) (nbits : Std.U32) : Result solution.Reader := do
   let i ← nbits + 7#u32
@@ -9684,7 +9685,7 @@ def solution.reader_at
   ok { byte := i3, bit := i6 }
 
 /-- [gzip::solution::window_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3593:0-3599:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.window_at
   (s : Slice Std.U8) (r : solution.Reader) :
   Result (Std.U64 × Std.U32 × Std.Usize)
@@ -9704,7 +9705,7 @@ def solution.window_at
   else ok (0#u64, 0#u32, r.byte)
 
 /-- [gzip::solution::read_lengths_fast]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2768:42-3425:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.read_lengths_fast_loop.body
   (s : Slice Std.U8) (r : solution.Reader) (cl : Slice Std.U8)
@@ -9760,7 +9761,7 @@ def solution.read_lengths_fast_loop.body
     ok (done (o, r2, all1))
 
 /-- [gzip::solution::read_lengths_fast]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2768:42-3425:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.read_lengths_fast_loop
   (s : Slice Std.U8) (r : solution.Reader) (cl : Slice Std.U8)
@@ -9775,7 +9776,7 @@ def solution.read_lengths_fast_loop
     (all, buf, nbits, cpos)
 
 /-- [gzip::solution::read_lengths_fast]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3402:0-3425:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_lengths_fast
   (s : Slice Std.U8) (r : solution.Reader) (cl : Slice Std.U8)
   (codes : Slice Std.U32) (table : Array Std.U32 2048#usize)
@@ -9786,7 +9787,7 @@ def solution.read_lengths_fast
   solution.read_lengths_fast_loop s r cl codes table all total w0 nb0 c0
 
 /-- [gzip::solution::cl_order]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3427:0-3430:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.cl_order (k : Std.Usize) : Result Std.Usize := do
   Array.index_usize
     (Array.make 19#usize [
@@ -9796,7 +9797,7 @@ def solution.cl_order (k : Std.Usize) : Result Std.Usize := do
       ]) k
 
 /-- [gzip::solution::read_clens]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3432:0-3437:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_clens
   (s : Slice Std.U8) (r : solution.Reader) (cl : alloc.vec.Vec Std.U8)
   (k : Std.Usize) (nc : Std.Usize) :
@@ -9820,7 +9821,7 @@ def solution.read_clens
 partial_fixpoint
 
 /-- [gzip::solution::table_slice]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3442:4-3442:57 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.table_slice_loop.body
   (all : Slice Std.U8) (start : Std.Usize) (count : Std.Usize)
@@ -9838,7 +9839,7 @@ def solution.table_slice_loop.body
   else ok (done out)
 
 /-- [gzip::solution::table_slice]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3442:4-3442:57 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.table_slice_loop
   (all : Slice Std.U8) (start : Std.Usize) (count : Std.Usize)
@@ -9850,7 +9851,7 @@ def solution.table_slice_loop
     (out, k)
 
 /-- [gzip::solution::table_slice]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3439:0-3444:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.table_slice
   (all : Slice Std.U8) (start : Std.Usize) (count : Std.Usize) :
   Result (alloc.vec.Vec Std.U8)
@@ -9859,7 +9860,7 @@ def solution.table_slice
   solution.table_slice_loop all start count out 0#usize
 
 /-- [gzip::solution::dynamic_tables]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3446:0-3461:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.dynamic_tables
   (s : Slice Std.U8) (r : solution.Reader) :
   Result ((Option ((alloc.vec.Vec Std.U8) × (alloc.vec.Vec Std.U8))) ×
@@ -9926,7 +9927,7 @@ def solution.dynamic_tables
           else ok (none, r4)
 
 /-- [gzip::solution::store8]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3466:0-3472:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.store8
   (v : alloc.vec.Vec Std.U8) (i : Std.Usize) (w : Std.U64) :
   Result (alloc.vec.Vec Std.U8)
@@ -9965,7 +9966,7 @@ def solution.store8
   ok (index_mut_back s2)
 
 /-- [gzip::solution::store8w]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3478:0-3484:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.store8w
   (b : Slice Std.U8) (i : Std.Usize) (w : Std.U64) :
   Result (Slice Std.U8)
@@ -10005,7 +10006,7 @@ def solution.store8w
   ok (index_mut_back s2)
 
 /-- [gzip::solution::copy_tail]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3491:4-3494:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.copy_tail_loop.body
   (d : Std.Usize) (len : Std.Usize) (o : Slice Std.U8) (k : Std.Usize) :
@@ -10021,7 +10022,7 @@ def solution.copy_tail_loop.body
   else ok (done o)
 
 /-- [gzip::solution::copy_tail]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3491:4-3494:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.copy_tail_loop
   (o : Slice Std.U8) (d : Std.Usize) (len : Std.Usize) (k : Std.Usize) :
@@ -10032,7 +10033,7 @@ def solution.copy_tail_loop
     (o, k)
 
 /-- [gzip::solution::copy_tail]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3489:0-3495:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.copy_tail
   (o : Slice Std.U8) (d : Std.Usize) (len : Std.Usize) :
@@ -10041,7 +10042,7 @@ def solution.copy_tail
   solution.copy_tail_loop o d len 16#usize
 
 /-- [gzip::solution::load8a]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3572:0-3578:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.load8a (s : Slice Std.U8) (i : Std.Usize) : Result Std.U64 := do
   let b := Array.repeat 8#usize 0#u8
   let (s1, to_slice_mut_back) ← lift (Array.to_slice_mut b)
@@ -10083,7 +10084,7 @@ def solution.load8a (s : Slice Std.U8) (i : Std.Usize) : Result Std.U64 := do
   i27 + i30
 
 /-- [gzip::solution::copy_at]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3515:8-3515:56 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.copy_at_loop0.body
   (n : Std.Usize) (len : Std.Usize) (w : Std.U64) (out : alloc.vec.Vec Std.U8)
@@ -10100,7 +10101,7 @@ def solution.copy_at_loop0.body
   else ok (done out)
 
 /-- [gzip::solution::copy_at]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3515:8-3515:56 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.copy_at_loop0
   (out : alloc.vec.Vec Std.U8) (n : Std.Usize) (len : Std.Usize) (w : Std.U64)
@@ -10112,7 +10113,7 @@ def solution.copy_at_loop0
     (out, k)
 
 /-- [gzip::solution::copy_at]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 3518:8-3518:62 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.copy_at_loop1.body
   (n : Std.Usize) (d : Std.Usize) (len : Std.Usize)
@@ -10135,7 +10136,7 @@ def solution.copy_at_loop1.body
   else ok (done out)
 
 /-- [gzip::solution::copy_at]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 3518:8-3518:62 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.copy_at_loop1
   (out : alloc.vec.Vec Std.U8) (n : Std.Usize) (d : Std.Usize)
@@ -10147,7 +10148,7 @@ def solution.copy_at_loop1
     (out, k)
 
 /-- [gzip::solution::copy_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3499:0-3520:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.copy_at
   (out : alloc.vec.Vec Std.U8) (start : Std.Usize) (n : Std.Usize)
   (d : Std.Usize) (len : Std.Usize) :
@@ -10202,7 +10203,7 @@ def solution.copy_at
     else solution.copy_at_loop1 out n d len 0#usize
 
 /-- [gzip::solution::read_match]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3523:0-3529:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.read_match
   (s : Slice Std.U8) (r : solution.Reader) (dist : Slice Std.U8)
   (codes : Slice Std.U32) (table : Array Std.U32 2048#usize) (lc : Std.U32) :
@@ -10234,7 +10235,7 @@ def solution.read_match
           ok (some (len, d), r3)
 
 /-- [gzip::solution::lens_array]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3537:4-3540:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.lens_array_loop.body
   (lens : Slice Std.U8) (a : Array Std.U8 512#usize) (i : Std.Usize) :
@@ -10254,7 +10255,7 @@ def solution.lens_array_loop.body
   else ok (done a)
 
 /-- [gzip::solution::lens_array]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3537:4-3540:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.lens_array_loop
   (lens : Slice Std.U8) (a : Array Std.U8 512#usize) (i : Std.Usize) :
@@ -10265,14 +10266,14 @@ def solution.lens_array_loop
     (a, i)
 
 /-- [gzip::solution::lens_array]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3534:0-3542:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.lens_array
   (lens : Slice Std.U8) : Result (Array Std.U8 512#usize) := do
   let a := Array.repeat 512#usize 0#u8
   solution.lens_array_loop lens a 0#usize
 
 /-- [gzip::solution::advance]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3695:0-3699:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.advance
   (s : Slice Std.U8) (table : Array Std.U32 2048#usize) (rest : Std.U64)
   (nrest : Std.U32) (cpos : Std.Usize) :
@@ -10285,7 +10286,7 @@ def solution.advance
   ok (e, w, nb, c)
 
 /-- [gzip::solution::peek_copy]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3633:0-3651:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.peek_copy
   (p : Std.U64) (q2 : Std.U64) (e : Std.U32) (distq : Array Std.U8 1024#usize)
   (dist_table : Array Std.U32 2048#usize) (n_out : Std.Usize)
@@ -10326,7 +10327,7 @@ def solution.peek_copy
   else ok (0#u32, 0#u32, 0#u32, 0#u32, 0#u64)
 
 /-- [gzip::solution::peek_token]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3657:0-3666:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.peek_token
   (p : Std.U64) (q : Std.U64) (nbits : Std.U32) (lo : Std.U32) (e : Std.U32)
   (distq : Array Std.U8 1024#usize) (dist_table : Array Std.U32 2048#usize)
@@ -10349,7 +10350,7 @@ def solution.peek_token
       else ok (0#u32, 0#u32, 0#u32, 0#u32, 0#u64)
 
 /-- [gzip::solution::decode_symbols_cached]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2768:42-3798:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.decode_symbols_cached_loop.body
   (s : Slice Std.U8) (lit : Slice Std.U8) (dist : Slice Std.U8)
@@ -10498,7 +10499,7 @@ def solution.decode_symbols_cached_loop.body
                       ok (cont (r3, out1, n1, w3, nb3, c3, e1))
 
 /-- [gzip::solution::decode_symbols_cached]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 2768:42-3798:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.decode_symbols_cached_loop
   (s : Slice Std.U8) (r : solution.Reader) (lit : Slice Std.U8)
@@ -10517,7 +10518,7 @@ def solution.decode_symbols_cached_loop
     (r, out, n, buf, nbits, cpos, e)
 
 /-- [gzip::solution::decode_symbols_cached]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3701:0-3798:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.decode_symbols_cached
   (s : Slice Std.U8) (r : solution.Reader) (lit : Slice Std.U8)
   (dist : Slice Std.U8) (lit_codes : Slice Std.U32)
@@ -10542,7 +10543,7 @@ def solution.decode_symbols_cached
     dist_table distq out hints n limit w1 nb1 c1 e
 
 /-- [gzip::solution::dist_lens]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3564:4-3567:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.dist_lens_loop.body
   (table : Array Std.U32 2048#usize) (distn : Array Std.U8 512#usize)
@@ -10563,7 +10564,7 @@ def solution.dist_lens_loop.body
   else ok (done a)
 
 /-- [gzip::solution::dist_lens]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3564:4-3567:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.dist_lens_loop
   (table : Array Std.U32 2048#usize) (distn : Array Std.U8 512#usize)
@@ -10575,7 +10576,7 @@ def solution.dist_lens_loop
     (a, i)
 
 /-- [gzip::solution::dist_lens]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3561:0-3569:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.dist_lens
   (table : Array Std.U32 2048#usize) (distn : Array Std.U8 512#usize) :
   Result (Array Std.U8 1024#usize)
@@ -10584,7 +10585,7 @@ def solution.dist_lens
   solution.dist_lens_loop table distn a 0#usize
 
 /-- [gzip::solution::decode_symbols]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3544:0-3555:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.decode_symbols
   (s : Slice Std.U8) (r : solution.Reader) (lit : Slice Std.U8)
   (dist : Slice Std.U8) (out : alloc.vec.Vec Std.U8) (n : Std.Usize) :
@@ -10606,7 +10607,7 @@ def solution.decode_symbols
     out n
 
 /-- [gzip::solution::align_reader]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3800:0-3802:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.align_reader (r : solution.Reader) : Result solution.Reader := do
   if r.bit != 0#u32
   then let i ← r.byte + 1#usize
@@ -10614,7 +10615,7 @@ def solution.align_reader (r : solution.Reader) : Result solution.Reader := do
   else ok r
 
 /-- [gzip::solution::decode_stored]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3813:4-3813:67 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.decode_stored_loop.body
   (s : Slice Std.U8) («end» : Std.Usize) (i : Std.Usize)
@@ -10635,7 +10636,7 @@ def solution.decode_stored_loop.body
   else ok (done (i, out, n))
 
 /-- [gzip::solution::decode_stored]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 3813:4-3813:67 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.decode_stored_loop
   (s : Slice Std.U8) (i : Std.Usize) (out : alloc.vec.Vec Std.U8)
@@ -10647,7 +10648,7 @@ def solution.decode_stored_loop
     (i, out, n)
 
 /-- [gzip::solution::decode_stored]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3804:0-3815:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.decode_stored
   (s : Slice Std.U8) (r : solution.Reader) (out : alloc.vec.Vec Std.U8)
   (n : Std.Usize) :
@@ -10689,7 +10690,7 @@ def solution.decode_stored
               ok (some n1, { r1 with byte := i9 }, out1)
 
 /-- [gzip::solution::decode_block]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3817:0-3825:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.decode_block
   (s : Slice Std.U8) (r : solution.Reader) (out : alloc.vec.Vec Std.U8)
   (n : Std.Usize) :
@@ -10723,7 +10724,7 @@ def solution.decode_block
         else ok (none, r1, out)
 
 /-- [gzip::solution::decode_blocks]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3827:0-3831:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.decode_blocks
   (s : Slice Std.U8) (r : solution.Reader) (out : alloc.vec.Vec Std.U8)
   (n : Std.Usize) :
@@ -10743,7 +10744,7 @@ def solution.decode_blocks
 partial_fixpoint
 
 /-- [gzip::solution::decompress]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3833:0-3849:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.decompress
   (s : Slice Std.U8) : Result (Option (alloc.vec.Vec Std.U8)) := do
@@ -10809,20 +10810,20 @@ def solution.decompress
                       else ok (some out2)
 
 /-- [gzip::spec::crc32]:
-    Source: 'src/spec.rs', lines 35:0-436:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.crc32 (data : Slice Std.U8) : Result Std.U32 := do
   solution.crc32 data
 
 /-- [gzip::spec::decompress]:
-    Source: 'src/spec.rs', lines 35:0-436:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.decompress
   (s : Slice Std.U8) : Result (Option (alloc.vec.Vec Std.U8)) := do
   solution.decompress s
 
 /-- [gzip::spec::compress]:
-    Source: 'src/spec.rs', lines 35:0-436:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.compress
   (data : Slice Std.U8) (level : Std.U8) : Result (alloc.vec.Vec Std.U8) := do

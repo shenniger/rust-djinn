@@ -12,6 +12,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -25,15 +26,15 @@ open StrMap
     Name pattern: [core::borrow::{core::borrow::Borrow<@T, @T>}::borrow]
     Visibility: public -/
 @[rust_fun "core::borrow::{core::borrow::Borrow<@T, @T>}::borrow"]
-axiom core.borrow.Borrow.Blanket.borrow {T : Type} : T → Result T
+axiom core.borrow.Borrow.Blanket.borrow {T : Type _} : T → Result T
 
 /-- [core::hash::impls::{impl core::hash::Hash for u32}::hash]:
-    Source: '/rustc/library/core/src/hash/mod.rs', lines 813:16-813:56
+    Source: '/rustc/library/core/src/hash/mod.rs', lines 813:16-813:56; this code is generated from a macro invocation at: '/rustc/library/core/src/hash/mod.rs', lines 831:4-844:5
     Name pattern: [core::hash::impls::{core::hash::Hash<u32>}::hash]
     Visibility: public -/
 @[rust_fun "core::hash::impls::{core::hash::Hash<u32>}::hash"]
 axiom U32.Insts.CoreHashHash.hash
-  {H : Type} (HasherInst : core.hash.Hasher H) : Std.U32 → H → Result H
+  {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U32 → H → Result H
 
 /-- [core::option::{core::option::Option<&'_0 T>}::copied]:
     Source: '/rustc/library/core/src/option.rs', lines 2135:4-2137:16
@@ -41,7 +42,7 @@ axiom U32.Insts.CoreHashHash.hash
     Visibility: public -/
 @[rust_fun "core::option::{core::option::Option<&'0 @T>}::copied"]
 axiom core.option.OptionShared0T.copied
-  {T : Type} (markerCopyInst : core.marker.Copy T) :
+  {T : Type _} (markerCopyInst : core.marker.Copy T) :
   Option T → Result (Option T)
 
 /-- [std::collections::hash::map::{std::collections::hash::map::HashMap<K, V, S, A>}::get]:
@@ -51,11 +52,11 @@ axiom core.option.OptionShared0T.copied
 @[rust_fun
   "std::collections::hash::map::{std::collections::hash::map::HashMap<@K, @V, @S, @A>}::get"]
 axiom std.collections.hash.map.HashMap.get
-  {K : Type} {V : Type} {S : Type} {A : Type} {Q : Type} {Clause2_Hasher :
-  Type} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K)
-  (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher)
-  (coreborrowBorrowInst : core.borrow.Borrow K Q) (corehashHashInst1 :
-  core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) :
+  {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Q : Type _}
+  {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst :
+  core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S
+  Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow K Q)
+  (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) :
   std.collections.hash.map.HashMap K V S A → Q → Result (Option V)
 
 /-- [std::collections::hash::map::{std::collections::hash::map::HashMap<K, V, S, A>}::contains_key]:
@@ -65,11 +66,11 @@ axiom std.collections.hash.map.HashMap.get
 @[rust_fun
   "std::collections::hash::map::{std::collections::hash::map::HashMap<@K, @V, @S, @A>}::contains_key"]
 axiom std.collections.hash.map.HashMap.contains_key
-  {K : Type} {V : Type} {S : Type} {A : Type} {Q : Type} {Clause2_Hasher :
-  Type} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K)
-  (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher)
-  (coreborrowBorrowInst : core.borrow.Borrow K Q) (corehashHashInst1 :
-  core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) :
+  {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Q : Type _}
+  {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst :
+  core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S
+  Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow K Q)
+  (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) :
   std.collections.hash.map.HashMap K V S A → Q → Result Bool
 
 /-- [std::hash::random::{impl core::hash::Hasher for std::hash::random::DefaultHasher}::finish]:

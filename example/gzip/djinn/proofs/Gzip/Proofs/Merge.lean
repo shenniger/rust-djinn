@@ -541,29 +541,8 @@ theorem merge_decision_spec (level : U8) (pstart start stop c0 c1 c2 : Usize)
     (hspace : v.val.length + s.val.length ≤ Usize.max) :
     alloc.vec.Vec.extend_from_slice core.clone.CloneU16 v s ⦃ r =>
       r.val = v.val ++ s.val ⦄ := by
-  have hclone : Slice.clone core.clone.CloneU16.clone s = ok s := by
-    have hc := Slice.clone_spec (clone := core.clone.CloneU16.clone) (s := s)
-      (by intro x hx; rfl)
-    rw [WP.spec_equiv_exists] at hc
-    obtain ⟨s1, he, hsame⟩ := hc
-    simpa only [← hsame] using he
-  unfold alloc.vec.Vec.extend_from_slice
-  simp only [alloc.vec.Vec.length, Slice.length] at *
-  rw [dif_pos hspace]
-  split
-  · rename_i s1 he
-    have hs : s1 = s := by
-      rw [hclone] at he
-      cases he
-      rfl
-    subst s1
-    step*
-  · rename_i eff k he
-    rw [hclone] at he
-    cases he
-  · rename_i he
-    rw [hclone] at he
-    cases he
+  exact Djinn.Vocab.extend_from_slice_spec core.clone.CloneU16 v s
+    (by intro x _; rfl) hspace
 
 theorem append_plan_spec (plan more : Plan)
     (hlen : more.lengths.val.length = more.distances.val.length)

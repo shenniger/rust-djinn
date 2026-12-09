@@ -11,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -21,7 +22,7 @@ set_option maxRecDepth 2048
 namespace Sudoku
 
 /-- [sudoku::solution::digitof]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-5:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.digitof (ch : Std.U8) : Result Std.U8 := do
   if ch >= 49#u8
@@ -31,7 +32,7 @@ def solution.digitof (ch : Std.U8) : Result Std.U8 := do
   else ok 0#u8
 
 /-- [sudoku::solution::digitchar]:
-    Source: 'src/../djinn/solution/mod.rs', lines 7:0-9:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.digitchar (d : Std.U8) : Result Std.U8 := do
   if d <= 9#u8
@@ -39,7 +40,7 @@ def solution.digitchar (d : Std.U8) : Result Std.U8 := do
   else ok 63#u8
 
 /-- [sudoku::solution::parsepuzzle]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 14:4-17:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.parsepuzzle_loop.body
@@ -58,7 +59,7 @@ def solution.parsepuzzle_loop.body
   else ok (done out)
 
 /-- [sudoku::solution::parsepuzzle]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 14:4-17:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.parsepuzzle_loop
@@ -70,7 +71,7 @@ def solution.parsepuzzle_loop
     (out, i)
 
 /-- [sudoku::solution::parsepuzzle]:
-    Source: 'src/../djinn/solution/mod.rs', lines 11:0-19:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[reducible]
 def solution.parsepuzzle
@@ -78,7 +79,7 @@ def solution.parsepuzzle
   solution.parsepuzzle_loop s (alloc.vec.Vec.new Std.U8) 0#usize
 
 /-- [sudoku::solution::showgrid]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 24:4-27:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.showgrid_loop.body
@@ -97,7 +98,7 @@ def solution.showgrid_loop.body
   else ok (done out)
 
 /-- [sudoku::solution::showgrid]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 24:4-27:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.showgrid_loop
@@ -109,14 +110,14 @@ def solution.showgrid_loop
     (out, i)
 
 /-- [sudoku::solution::showgrid]:
-    Source: 'src/../djinn/solution/mod.rs', lines 21:0-30:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.showgrid (c : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   let out ← solution.showgrid_loop c (alloc.vec.Vec.new Std.U8) 0#usize
   alloc.vec.Vec.push out 10#u8
 
 /-- [sudoku::solution::showanswer]:
-    Source: 'src/../djinn/solution/mod.rs', lines 32:0-52:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.showanswer
   (a : Option (alloc.vec.Vec Std.U8)) : Result (alloc.vec.Vec Std.U8) := do
@@ -138,7 +139,7 @@ def solution.showanswer
               solution.showgrid s
 
 /-- [sudoku::solution::same_unit]:
-    Source: 'src/../djinn/solution/mod.rs', lines 54:0-57:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.same_unit (i : Std.Usize) (j : Std.Usize) : Result Bool := do
   let i1 ← i / 9#usize
   let i2 ← j / 9#usize
@@ -151,7 +152,7 @@ def solution.same_unit (i : Std.Usize) (j : Std.Usize) : Result Bool := do
   ok (((i1 = i2) || (i3 = i4)) || ((i5 = i6) && (i7 = i8)))
 
 /-- [sudoku::solution::allowed]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 63:4-70:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.allowed_loop.body
   (c : Slice Std.U8) (i : Std.Usize) (d : Std.U8) (j : Std.Usize) (ok1 : Bool)
@@ -174,7 +175,7 @@ def solution.allowed_loop.body
   else ok (done ok1)
 
 /-- [sudoku::solution::allowed]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 63:4-70:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.allowed_loop
   (c : Slice Std.U8) (i : Std.Usize) (d : Std.U8) (j : Std.Usize) (ok1 : Bool)
@@ -186,14 +187,14 @@ def solution.allowed_loop
     (j, ok1)
 
 /-- [sudoku::solution::allowed]:
-    Source: 'src/../djinn/solution/mod.rs', lines 60:0-72:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[reducible]
 def solution.allowed
   (c : Slice Std.U8) (i : Std.Usize) (d : Std.U8) : Result Bool := do
   solution.allowed_loop c i d 0#usize true
 
 /-- [sudoku::solution::search]:
-    Source: 'src/../djinn/solution/mod.rs', lines 75:0-83:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.search
   (g : Slice Std.U8) (c : alloc.vec.Vec Std.U8) (i : Std.Usize) (d : Std.U8) :
   Result (Bool × (alloc.vec.Vec Std.U8))
@@ -224,7 +225,7 @@ def solution.search
 partial_fixpoint
 
 /-- [sudoku::solution::solve]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 88:4-91:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.solve_loop.body
@@ -239,7 +240,7 @@ def solution.solve_loop.body
   else ok (done c)
 
 /-- [sudoku::solution::solve]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 88:4-91:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.solve_loop
@@ -251,7 +252,7 @@ def solution.solve_loop
     (c, i)
 
 /-- [sudoku::solution::solve]:
-    Source: 'src/../djinn/solution/mod.rs', lines 85:0-93:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.solve
   (g : Slice Std.U8) : Result (Option (alloc.vec.Vec Std.U8)) := do
@@ -262,38 +263,38 @@ def solution.solve
   else ok none
 
 /-- [sudoku::spec::solve]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.solve
   (g : Slice Std.U8) : Result (Option (alloc.vec.Vec Std.U8)) := do
   solution.solve g
 
 /-- [sudoku::spec::digitof]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.digitof (ch : Std.U8) : Result Std.U8 := do
   solution.digitof ch
 
 /-- [sudoku::spec::parsepuzzle]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.parsepuzzle (s : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   solution.parsepuzzle s
 
 /-- [sudoku::spec::digitchar]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.digitchar (d : Std.U8) : Result Std.U8 := do
   solution.digitchar d
 
 /-- [sudoku::spec::showgrid]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.showgrid (c : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
   solution.showgrid c
 
 /-- [sudoku::spec::showanswer]:
-    Source: 'src/spec.rs', lines 25:0-137:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.showanswer
   (a : Option (alloc.vec.Vec Std.U8)) : Result (alloc.vec.Vec Std.U8) := do

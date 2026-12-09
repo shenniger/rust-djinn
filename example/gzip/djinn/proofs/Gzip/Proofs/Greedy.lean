@@ -204,7 +204,7 @@ theorem step_correct (data : Aeneas.Std.Slice U8) (p stop : Usize) (level : U8)
   · step as ⟨pair, head1, chain1, hl0, hl1, hmatch, ht1⟩
     rcases pair with ⟨len, dist⟩
     dsimp only at *
-    try simp only [WP.spec_ok]
+    apply (WP.spec_ok _).mpr
     exact ⟨hl0, hl1, hmatch, ht1, carried_none _ _ _, Or.inl (by scalar_tac)⟩
 
 @[step]

@@ -7,6 +7,8 @@ import Lz77.Vocab
 
 open Aeneas Std
 open Lz77.Spec
+-- as in Spec: `decide P` on a relation takes the classical instance
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 

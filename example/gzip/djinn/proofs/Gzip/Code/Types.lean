@@ -10,6 +10,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -20,20 +21,20 @@ set_option maxRecDepth 2048
 namespace Gzip
 
 /-- [gzip::solution::Writer]
-    Source: 'src/../djinn/solution/mod.rs', lines 133:0-137:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Writer where
   out : alloc.vec.Vec Std.U8
   bits : Std.U64
   count : Std.U32
 
 /-- [gzip::solution::Plan]
-    Source: 'src/../djinn/solution/mod.rs', lines 463:0-466:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Plan where
   lengths : alloc.vec.Vec Std.U16
   distances : alloc.vec.Vec Std.U16
 
 /-- [gzip::solution::Parsed]
-    Source: 'src/../djinn/solution/mod.rs', lines 656:0-663:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Parsed where
   plan : solution.Plan
   lsym : alloc.vec.Vec Std.U8
@@ -43,14 +44,14 @@ structure solution.Parsed where
   fused : Bool
 
 /-- [gzip::solution::Code]
-    Source: 'src/../djinn/solution/mod.rs', lines 1551:0-1555:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Code where
   lens : alloc.vec.Vec Std.U8
   words : alloc.vec.Vec Std.Usize
   rev : alloc.vec.Vec Std.U32
 
 /-- [gzip::solution::Tables]
-    Source: 'src/../djinn/solution/mod.rs', lines 1989:0-1996:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Tables where
   lit : solution.Code
   dist : solution.Code
@@ -60,14 +61,14 @@ structure solution.Tables where
   hclen : Std.Usize
 
 /-- [gzip::solution::Pending]
-    Source: 'src/../djinn/solution/mod.rs', lines 2502:0-2506:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Pending where
   start : Std.Usize
   parsed : solution.Parsed
   cost : Std.Usize
 
 /-- [gzip::solution::Reader]
-    Source: 'src/../djinn/solution/mod.rs', lines 2874:0-2874:39 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 structure solution.Reader where
   byte : Std.Usize
   bit : Std.U32

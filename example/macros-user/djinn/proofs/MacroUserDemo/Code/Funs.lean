@@ -43,7 +43,7 @@ def solution.clamp_u64
        else ok x
 
 /-- [macrouserdemo::spec::clamp_u64]:
-    Source: '/Users/simon/claude/djinn-minikanren/rust-djinn/example/macros/src/spec.rs'; this code is generated from a macro invocation at: 'src/spec.rs', lines 18:0-18:26
+    Source: '/Users/simon/rust-djinn/example/macros/src/spec.rs'; this code is generated from a macro invocation at: 'src/spec.rs', lines 18:0-18:26
     Visibility: public -/
 def spec.clamp_u64
   (x : Std.U64) (lo : Std.U64) (hi : Std.U64) : Result Std.U64 := do

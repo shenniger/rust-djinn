@@ -7,6 +7,8 @@ import SortProg.Vocab
 
 open Aeneas Std
 open SortProg.Spec
+-- as in Spec: `decide P` on a relation takes the classical instance
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 

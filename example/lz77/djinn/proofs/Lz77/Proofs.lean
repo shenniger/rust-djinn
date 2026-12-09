@@ -1197,6 +1197,7 @@ theorem emit_body_model (s : Aeneas.Std.Slice U8) (choices output : alloc.vec.Ve
     apply prefix_push hvalid
     simpa only [hbytes] using hbt
   · have he : pos.val = s.val.length := by scalar_tac
+    rw [Aeneas.Std.WP.spec_ok]
     refine ⟨trivial, (encoded_iff _ _).2 ?_, ?_⟩
     · omega
     · intro i hi hl
