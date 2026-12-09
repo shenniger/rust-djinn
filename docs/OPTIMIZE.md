@@ -65,6 +65,14 @@ only serves the prompt's timing.
 | `--round`, `--defer`, `--json` | one round, held for a decision, reported as JSON (see [Driving optimize from a scheduler](#driving-optimize-from-a-scheduler)) |
 | `--round --resume` | continue a round a usage limit or the time limit cut short (see [Resuming a round](#resuming-a-round)) |
 
+Numbers are parsed strictly: a value that does not parse or is out of range
+is a usage error (exit 2), never a silent default. `--rounds`,
+`--unpinned-rounds`, `--batches` and `--jobs` need at least 1,
+`--unpinned-warmup` and `--cycles` 0 or more, `--threshold` and
+`--class-slack` a non-negative percentage (`3` or `3%`). `--rounds` without
+`--paired`, and `--weights` on an unpaired `bench`, are ignored with a
+warning.
+
 ## Acceptance
 
 A round must first verify: its files are synced into the crate and the full

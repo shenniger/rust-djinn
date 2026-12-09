@@ -167,10 +167,13 @@ fn an_unreadable_record_never_wedges_the_loop() {
 #[test]
 fn the_command_line_is_checked() {
     let d = mini("cli");
-    for args in [&["optimize", "frob"][..], &["verify", "accept"], &["optimize", "--agent", "custom", "--round"], &["optimize", "--agent", "claude", "--agent-cmd", "x", "--round"], &["bench", "--round"], &["optimize", "--judge", "median", "--round"], &["optimize", "--agent-env", "not a name=1", "--round"]] {
+    for args in [&["optimize", "frob"][..], &["verify", "accept"], &["optimize", "--agent", "custom", "--round"], &["optimize", "--agent", "claude", "--agent-cmd", "x", "--round"], &["bench", "--round"], &["optimize", "--judge", "median", "--round"], &["optimize", "--agent-env", "not a name=1", "--round"], &["optimize", "--class-slack", "-1", "--round"], &["optimize", "--class-slack", "x", "--round"], &["optimize", "--rounds", "0", "--paired", "--round"], &["bench", "--rounds", "three", "--paired"], &["bench", "--paired", "--unpinned", "1", "--unpinned-rounds", "0"], &["bench", "--paired", "--unpinned", "1", "--unpinned-warmup", "-1"], &["optimize", "--threshold", "abc", "--round"], &["optimize", "--cycles", "many"], &["bench", "--batches", "0"]] {
         let (c, _, err) = run(&d, args);
         assert_eq!(c, 2, "{args:?}: {err}");
     }
+    // ignored options are said: --rounds without --paired, --weights on an unpaired bench
+    let (_, _, err) = run(&d, &["bench", "--rounds", "4", "--weights", "/nonexistent", "--min-time", "0.01", "--batches", "1"]);
+    assert!(err.contains("--rounds applies to paired") && err.contains("--weights applies"), "{err}");
     let _ = fs::remove_dir_all(&d);
 }
 

@@ -254,6 +254,18 @@ fn main() -> ExitCode {
         *i += 1;
         args.get(*i).cloned().ok_or_else(usage)
     };
+    // strict numbers: a value that does not parse, or is out of range, is a usage error (exit 2), never a default
+    fn num<T: std::str::FromStr>(flag: &str, v: &str, ok: impl Fn(&T) -> bool, want: &str) -> Result<T, ExitCode> {
+        match v.trim().parse::<T>() {
+            Ok(x) if ok(&x) => Ok(x),
+            _ => {
+                eprintln!("{flag} expects {want}, not `{v}`");
+                Err(ExitCode::from(2))
+            }
+        }
+    }
+    let pct = |flag: &str, v: &str| -> Result<f64, ExitCode> { num::<f64>(flag, v.trim().trim_end_matches('%'), |x| x.is_finite() && *x >= 0.0, "a non-negative percentage, e.g. 3 or 3%").map(|x| x / 100.0) };
+    let mut rounds_given = false;
     while i < args.len() {
         match args[i].as_str() {
             "--manifest-path" => manifest = PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
@@ -364,9 +376,12 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            "--unpinned-rounds" => unpinned_rounds = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(5).max(1), Err(c) => return c },
-            "--unpinned-warmup" => unpinned_warmup = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(1), Err(c) => return c },
-            "--rounds" => rounds = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(3).max(1), Err(c) => return c },
+            "--unpinned-rounds" => unpinned_rounds = match next(&mut i, &args).and_then(|v| num::<usize>("--unpinned-rounds", &v, |n| *n >= 1, "a number of rounds, at least 1")) { Ok(v) => v, Err(c) => return c },
+            "--unpinned-warmup" => unpinned_warmup = match next(&mut i, &args).and_then(|v| num::<usize>("--unpinned-warmup", &v, |_| true, "a number of rounds (0 or more)")) { Ok(v) => v, Err(c) => return c },
+            "--rounds" => {
+                rounds_given = true;
+                rounds = match next(&mut i, &args).and_then(|v| num::<usize>("--rounds", &v, |n| *n >= 1, "a number of rounds, at least 1")) { Ok(v) => v, Err(c) => return c }
+            }
             "--round" => round = true,
             "--defer" => defer = true,
             "--judge" => {
@@ -379,7 +394,7 @@ fn main() -> ExitCode {
                 }
             }
             "--weights" => weights = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
-            "--class-slack" => class_slack = match next(&mut i, &args) { Ok(v) => v.trim_end_matches('%').parse::<f64>().map(|x| x / 100.0).unwrap_or(cargo_djinn::stats::CLASS_SLACK), Err(c) => return c },
+            "--class-slack" => class_slack = match next(&mut i, &args).and_then(|v| pct("--class-slack", &v)) { Ok(v) => v, Err(c) => return c },
             "--prompt-extra" => prompt_extra = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
             "--bench-wrapper" => bench::set_wrapper(agent::shell_words(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
             "--background" | "--bg" => opts.background = true,
@@ -406,11 +421,11 @@ fn main() -> ExitCode {
             "--max-examples" => sb.max_examples = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(20), Err(c) => return c },
             "--timeout" => sb.timeout_ms = match next(&mut i, &args) { Ok(v) => v.parse::<u64>().unwrap_or(10) * 1000, Err(c) => return c },
             "--only" => sb.only = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
-            "--cycles" => cycles = match next(&mut i, &args) { Ok(v) => v.parse().ok(), Err(c) => return c },
-            "--min-time" => min_time = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(5.0), Err(c) => return c },
-            "--batches" => batches = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(5), Err(c) => return c },
-            "--jobs" => jobs = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(4), Err(c) => return c },
-            "--threshold" => threshold = match next(&mut i, &args) { Ok(v) => v.trim_end_matches('%').parse::<f64>().map(|x| x / 100.0).unwrap_or(0.03), Err(c) => return c },
+            "--cycles" => cycles = match next(&mut i, &args).and_then(|v| num::<usize>("--cycles", &v, |_| true, "a number of cycles")) { Ok(v) => Some(v), Err(c) => return c },
+            "--min-time" => min_time = match next(&mut i, &args).and_then(|v| num::<f64>("--min-time", &v, |x| x.is_finite() && *x >= 0.0, "a number of seconds")) { Ok(v) => v, Err(c) => return c },
+            "--batches" => batches = match next(&mut i, &args).and_then(|v| num::<usize>("--batches", &v, |n| *n >= 1, "a number of batches, at least 1")) { Ok(v) => v, Err(c) => return c },
+            "--jobs" => jobs = match next(&mut i, &args).and_then(|v| num::<usize>("--jobs", &v, |n| *n >= 1, "a number of jobs, at least 1")) { Ok(v) => v, Err(c) => return c },
+            "--threshold" => threshold = match next(&mut i, &args).and_then(|v| pct("--threshold", &v)) { Ok(v) => v, Err(c) => return c },
             "--bench" => bench_override = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
             "--heldout" => heldout = true,
             "--prompt-file" => {
@@ -455,6 +470,13 @@ fn main() -> ExitCode {
     if unpinned_points.is_some() && (!paired || !matches!(cmd.as_deref(), Some("bench" | "optimize")) || sub.is_some()) {
         eprintln!("--unpinned belongs to `cargo djinn bench --paired` and `cargo djinn optimize --paired`");
         return ExitCode::from(2);
+    }
+    // options that would be ignored: said, not silently dropped
+    if rounds_given && !paired {
+        eprintln!("warning: --rounds applies to paired measurement only (--paired): ignored");
+    }
+    if weights.is_some() && cmd.as_deref() == Some("bench") && !paired {
+        eprintln!("warning: --weights applies to the paired statistics (bench --paired) and to optimize: ignored by an unpaired bench");
     }
     let unpinned = unpinned_points.map(|points| bench::UnpinnedJob { points, rounds: unpinned_rounds, warmup: unpinned_warmup });
     let mut cfg = match load_config_with_features(&manifest, backend, no_default_features, &features_cli) {
