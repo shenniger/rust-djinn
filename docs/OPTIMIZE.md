@@ -173,6 +173,11 @@ yardstick runner instead of on its own:
 - In `bench --paired --against checkpoint|DIR`, it is the checkpoint's
   solution, or DIR (a solution directory, or a crate or jail holding one).
 
+`bench --points 3,7` (paired or not) measures only those of the crate's
+`bench_points`, for a quick look; `optimize` always measures every point.
+Unpaired, the list is the runner's fourth argument (a bench wrapper receives
+it after `<jobs>`); paired, it is the job's `points`.
+
 Both runners are built from one build slot (`.djinnscratch/bench/slot`) with
 their paths remapped, so the same code gives the same binary. The slot holds
 the whole crate as the unpaired build sees it, `build.rs` and data files read

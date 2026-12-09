@@ -1394,7 +1394,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         // `--paired`: the checkpoint against itself, through the same backend as the rounds (a paired-only bench
         // wrapper serves no unpaired run), and its yardstick side kept
         None => match if opts.paired {
-            let paired = bench::PairedOpts { min_time: opts.min_time, batches: opts.batches, rounds: opts.rounds, jobs: opts.jobs, unpinned: None };
+            let paired = bench::PairedOpts { min_time: opts.min_time, batches: opts.batches, rounds: opts.rounds, jobs: opts.jobs, unpinned: None, points: None };
             bench::measure_paired(cfg, &checkpoint_dir(cfg).join("solution"), &paired, &mut say).map(|m| m.side(true))
         } else {
             bench::measure(cfg, opts.min_time, opts.batches, opts.jobs, &mut say)
@@ -1692,7 +1692,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             let yard_solution = checkpoint_dir(cfg).join("solution");
             let mut measure_round = |scale: usize| -> Result<Measurement, String> {
                 if opts.paired {
-                    bench::measure_paired(cfg, &yard_solution, &bench::PairedOpts { min_time: opts.min_time, batches: opts.batches, rounds: opts.rounds * scale, jobs: opts.jobs, unpinned: opts.unpinned.clone() }, &mut say)
+                    bench::measure_paired(cfg, &yard_solution, &bench::PairedOpts { min_time: opts.min_time, batches: opts.batches, rounds: opts.rounds * scale, jobs: opts.jobs, unpinned: opts.unpinned.clone(), points: None }, &mut say)
                 } else {
                     bench::measure(cfg, opts.min_time * scale as f64, opts.batches * scale, opts.jobs, &mut say)
                 }

@@ -912,6 +912,12 @@ pub const QUALITY_HOW: &str = "each runner run once more on this machine with DJ
 
 /// Build the runner in release mode and run it: `jobs` points at a time.
 pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &mut dyn FnMut(&str)) -> Result<Measurement, String> {
+    measure_points(cfg, min_time, batches, jobs, None, log)
+}
+
+/// `measure` at only some of the crate's points (`bench --points`): the runner's fourth argument, so a bench
+/// wrapper receives the list after `<jobs>`.
+pub fn measure_points(cfg: &Config, min_time: f64, batches: usize, jobs: usize, only: Option<&[u64]>, log: &mut dyn FnMut(&str)) -> Result<Measurement, String> {
     // no batches would make a batch infinitely long (the runner calibrates to
     // min_time / batches)
     let batches = batches.max(1);
@@ -919,7 +925,7 @@ pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &m
     write_runner(cfg, &dir, &cfg.crate_dir)?;
     log("== bench: building the workload runner (release)");
     cargo_build_release(&dir, &[])?;
-    let npoints = cfg.bench_points.as_ref().map(|p| p.len()).unwrap_or(1);
+    let npoints = only.map(|o| o.len()).or(cfg.bench_points.as_ref().map(|p| p.len())).unwrap_or(1);
     log(&format!(
         "== bench: running the workload for at least {min_time} s ({batches} batches){}",
         if npoints > 1 { format!(" at each of {npoints} points, {} at a time", jobs.min(npoints)) } else { String::new() }
@@ -935,6 +941,9 @@ pub fn measure(cfg: &Config, min_time: f64, batches: usize, jobs: usize, log: &m
         None => Command::new(&exe),
     };
     cmd.arg(format!("{min_time}")).arg(format!("{batches}")).arg(format!("{jobs}"));
+    if let Some(o) = only {
+        cmd.arg(o.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","));
+    }
     let text = run_logged(cmd, &dir, "runner")?;
     let (raw, total) = parse_runner(&last_json(&text)?)?;
     let mut points: Vec<Point> = raw
@@ -1589,6 +1598,8 @@ pub struct PairedOpts {
     pub jobs: usize,
     /// points also run unpinned (`--unpinned`)
     pub unpinned: Option<UnpinnedJob>,
+    /// only these of the crate's points (`bench --points`); `None`: every point
+    pub points: Option<Vec<u64>>,
 }
 
 /// The crate's solution against the yardstick built from `yard_solution`: built in the build slot, run here
@@ -1599,8 +1610,9 @@ pub fn measure_paired(cfg: &Config, yard_solution: &Path, opts: &PairedOpts, log
     let yard = yardstick_exe(cfg, yard_solution, log)?;
     log("== bench: building the candidate runner (release)");
     let cand = build_slot_runner(cfg, &cfg.solution_dir(), &dir.join("candidate").join("djinn-bench-runner"), log)?;
-    let points = match &cfg.bench_points {
-        Some(p) if !p.is_empty() => p.clone(),
+    let points = match (&opts.points, &cfg.bench_points) {
+        (Some(o), _) => o.clone(),
+        (None, Some(p)) if !p.is_empty() => p.clone(),
         _ => vec![0],
     };
     let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: yard.clone(), candidate: cand.clone(), min_time: opts.min_time, batches: opts.batches.max(1), rounds: opts.rounds.max(1), jobs: opts.jobs.max(1), points, unpinned: opts.unpinned.clone() };

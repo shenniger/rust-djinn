@@ -63,6 +63,7 @@ fn usage() -> ExitCode {
                                                quality: a workload with points whose module defines
                                                `pub fn quality(id: usize) -> f64`, or prints `djinn-metric POINT NAME
                                                VALUE [size BYTES]` lines under DJINN_BENCH_METRICS (docs/OPTIMIZE.md)
+  bench --points LIST                          only these of the crate's bench_points (a,b,...), paired or not
   bench --paired [--against checkpoint|DIR] [--rounds N] [--json]
                                                the solution against a yardstick runner (the optimize checkpoint's
                                                solution, or DIR: a solution directory or a crate/jail holding one),
@@ -111,10 +112,17 @@ const BENCH_SCHEMA: &str = "cargo-djinn.bench/1";
 
 /// `cargo djinn bench [--paired [--against checkpoint|DIR] [--rounds N]] [--json]`.
 #[allow(clippy::too_many_arguments)]
-fn bench_command(cfg: &cargo_djinn::config::Config, min_time: f64, batches: usize, jobs: usize, paired: Option<(Option<&str>, usize)>, unpinned: Option<bench::UnpinnedJob>, weights: Option<&std::path::Path>, json: bool) -> Result<(), String> {
+fn bench_command(cfg: &cargo_djinn::config::Config, min_time: f64, batches: usize, jobs: usize, paired: Option<(Option<&str>, usize)>, unpinned: Option<bench::UnpinnedJob>, weights: Option<&std::path::Path>, only: Option<Vec<u64>>, json: bool) -> Result<(), String> {
+    if let Some(o) = &only {
+        let all = cfg.bench_points.as_deref().filter(|p| !p.is_empty()).ok_or("--points needs a workload with points (bench_points in [package.metadata.djinn])")?;
+        let unknown: Vec<String> = o.iter().filter(|p| !all.contains(p)).map(|p| p.to_string()).collect();
+        if !unknown.is_empty() {
+            return Err(format!("--points: not among the crate's bench_points: {}", unknown.join(",")));
+        }
+    }
     let mut say = |s: &str| eprintln!("{s}");
     let Some((against, rounds)) = paired else {
-        let m = bench::measure(cfg, min_time, batches, jobs, &mut say)?;
+        let m = bench::measure_points(cfg, min_time, batches, jobs, only.as_deref(), &mut say)?;
         if json {
             println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "schema": BENCH_SCHEMA, "ok": true, "paired": false, "line": m.line(), "measurement": m })).unwrap_or_default());
         } else {
@@ -146,7 +154,7 @@ fn bench_command(cfg: &cargo_djinn::config::Config, min_time: f64, batches: usiz
             }
         }
     };
-    let m = bench::measure_paired(cfg, &yard, &bench::PairedOpts { min_time, batches, rounds, jobs, unpinned }, &mut say)?;
+    let m = bench::measure_paired(cfg, &yard, &bench::PairedOpts { min_time, batches, rounds, jobs, unpinned, points: only }, &mut say)?;
     let st = cargo_djinn::stats::compare_paired(&m, optimize::load_weights_from(cfg, weights)?.as_ref());
     if json {
         println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "schema": BENCH_SCHEMA, "ok": true, "paired": true, "against": yard, "line": m.line(), "measurement": m, "stats": st })).unwrap_or_default());
@@ -221,6 +229,7 @@ fn main() -> ExitCode {
     let mut prompt_template: Option<PathBuf> = None;
     let mut no_history = false;
     let mut unpinned_points: Option<Vec<u64>> = None;
+    let mut bench_only: Option<Vec<u64>> = None;
     let mut unpinned_rounds = 5usize;
     let mut unpinned_warmup = 1usize;
     let mut job_id: Option<String> = None;
@@ -376,6 +385,21 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            "--points" => {
+                let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                let pts: Result<Vec<u64>, _> = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::parse::<u64>).collect();
+                match pts {
+                    Ok(mut p) if !p.is_empty() => {
+                        p.sort_unstable();
+                        p.dedup();
+                        bench_only = Some(p)
+                    }
+                    _ => {
+                        eprintln!("--points expects point ids, e.g. --points 3,7");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             "--unpinned-rounds" => unpinned_rounds = match next(&mut i, &args).and_then(|v| num::<usize>("--unpinned-rounds", &v, |n| *n >= 1, "a number of rounds, at least 1")) { Ok(v) => v, Err(c) => return c },
             "--unpinned-warmup" => unpinned_warmup = match next(&mut i, &args).and_then(|v| num::<usize>("--unpinned-warmup", &v, |_| true, "a number of rounds (0 or more)")) { Ok(v) => v, Err(c) => return c },
             "--rounds" => {
@@ -469,6 +493,10 @@ fn main() -> ExitCode {
     }
     if unpinned_points.is_some() && (!paired || !matches!(cmd.as_deref(), Some("bench" | "optimize")) || sub.is_some()) {
         eprintln!("--unpinned belongs to `cargo djinn bench --paired` and `cargo djinn optimize --paired`");
+        return ExitCode::from(2);
+    }
+    if bench_only.is_some() && cmd.as_deref() != Some("bench") {
+        eprintln!("--points belongs to `cargo djinn bench` (optimize always measures every point)");
         return ExitCode::from(2);
     }
     // options that would be ignored: said, not silently dropped
@@ -590,7 +618,7 @@ fn main() -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(e) => Err(e),
         },
-        Some("bench") => match bench_command(&cfg, min_time, batches, jobs, paired.then_some((against.as_deref(), rounds)), unpinned.clone(), weights.as_deref(), json) {
+        Some("bench") => match bench_command(&cfg, min_time, batches, jobs, paired.then_some((against.as_deref(), rounds)), unpinned.clone(), weights.as_deref(), bench_only.clone(), json) {
             Ok(()) => Ok(true),
             Err(e) if json => {
                 eprintln!("{e}");

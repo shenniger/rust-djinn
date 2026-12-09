@@ -377,7 +377,8 @@ Nothing of yours runs on this machine: no `cargo run`/`test`/`bench`, no built b
 `python3`, `timeout`, `perf`, samplers or other programs you write; the permission list blocks them (and \
 `newtools/` is not adopted). This machine edits, compiles (`cargo build`/`check`/`rustc`, `objdump`), verifies \
 (`./verify`, the MCP `verify` tool, `./status`, `lake build`) and sends work to the benchmark fleet:\n\n\
-- `./bench --points LIST --rounds 1`: paired timing against HEAD on the fleet.\n\
+- `./bench --points LIST`: a quick timing of your code at those points on the fleet; \
+`./bench --paired --rounds 1 [--points LIST]`: paired timing against the round's starting code.\n\
 - `./tools/profile --points LIST [--asm FUNC]`: perf record + perf stat of your code on a whole Intel and AMD \
 instance: hottest functions, source lines, instructions, counters (`--help`).\n\
 - `./tools/request-tool \"what you need and why\"`: when a tool you need is missing, ask for it there instead \
