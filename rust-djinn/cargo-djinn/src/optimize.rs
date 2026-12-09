@@ -188,6 +188,34 @@ const FULL_POSTMORTEMS: usize = 8;
 /// The verdict of a cycle whose agent stopped on an API error.
 const API_ERROR_VERDICT: &str = "agent stopped on an API error";
 
+/// The session a resumed round continues, and why it continues none when it has one: the recorded session only
+/// when the agent now is the one that ran the round and can resume sessions (`agent::can_resume_session`: claude
+/// and custom; a Codex thread id or an omp session is not continued, and another agent's session means nothing).
+pub fn resume_session(r: &crate::held::Resumable, agent: Agent) -> (Option<String>, Option<String>) {
+    match &r.session_id {
+        None => (None, None),
+        Some(_) if r.agent != agent.name() => (None, Some(format!("round {} ran under {}, not {}: its session is not continued", r.cycle, r.agent, agent.name()))),
+        Some(_) if !agent::can_resume_session(agent) => (None, Some(format!("{} sessions cannot be continued (claude and custom agents can)", agent.name()))),
+        Some(s) => (Some(s.clone()), None),
+    }
+}
+
+/// The time limit of a resumed run: `--max-minutes` is the round's total over every run, so what is left of it
+/// after `elapsed_secs`; an error when nothing is.
+pub fn resume_minutes(cap: Option<f64>, elapsed_secs: u64) -> Result<Option<f64>, String> {
+    match cap {
+        None => Ok(None),
+        Some(m) => {
+            let left = m - elapsed_secs as f64 / 60.0;
+            if left <= 0.0 {
+                Err(format!("it already ran {}m{:02}s, its whole --max-minutes {m}: give a larger --max-minutes to continue it, or run a new round", elapsed_secs / 60, elapsed_secs % 60))
+            } else {
+                Ok(Some(left))
+            }
+        }
+    }
+}
+
 /// The verdict of a round Ctrl-C cut short while its files were verified.
 pub const INTERRUPTED_VERIFY: &str = "interrupted (during the verify)";
 
@@ -1128,8 +1156,9 @@ fn prune_jail_builds(cfg: &Config) {
         .filter(|j| matches!(status::job_state(j), status::JobState::Running))
         .filter_map(|j| j.jail.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
-    // a held round's jail: `optimize accept` takes its files
+    // a held round's jail: `optimize accept` takes its files; a resumable round's: `--resume` continues in it
     protected.extend(crate::held::pending_jail_name(cfg));
+    protected.extend(crate::held::load_resumable(cfg).and_then(|r| r.jail.file_name().map(|n| n.to_string_lossy().into_owned())));
     let (k, bytes) = crate::jail::prune_build_outputs(cfg, &protected, crate::jail::keep_jail_builds());
     if k > 0 {
         eprintln!("== pruned the build output of {k} finished jail(s): {:.1} GB freed", bytes as f64 / 1e9);
@@ -1228,12 +1257,19 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     if opts.resume {
         match held::load_resumable(cfg) {
             None => return refuse(&opts, held::EXIT_NOTHING_HELD, "nothing to resume: no round was cut short by an API error or its time limit".into()),
-            Some(r) => {
+            Some(mut r) => {
                 if !r.jail.is_dir() {
                     return Err(format!("the round to resume lost its jail {}", r.jail.display()));
                 }
-                if r.session_id.is_some() && !agent::can_resume_session(opts.agent.agent) {
-                    return Err(format!("round {} has a session to resume, which {} cannot continue (claude and custom agents can)", r.cycle, opts.agent.agent.name()));
+                let (session, why) = resume_session(&r, opts.agent.agent);
+                if let Some(why) = why {
+                    eprintln!("== resume: {why}; continuing in a fresh session in the same jail");
+                }
+                r.session_id = session;
+                // `--max-minutes` caps the round's agent time over every run
+                match resume_minutes(opts.max_minutes, r.elapsed_secs) {
+                    Ok(m) => opts.max_minutes = m,
+                    Err(e) => return refuse(&opts, held::EXIT_ERROR, format!("round {}: {e}", r.cycle)),
                 }
                 resuming = Some(r);
             }
@@ -1576,6 +1612,16 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         if run.interrupted {
             attempt.verdict = "interrupted".into();
             rec.verdict = attempt.verdict.clone();
+            // a resumed round stays resumable, its record brought up to date (this run's cost, tokens, time and
+            // session), so a later resume neither loses them nor starts from a stale record
+            // (reason `interrupted`, so that a driver that resumes time-limited rounds by itself does not resume one
+            // a person stopped)
+            if let Some(r) = &resuming_now {
+                let first = if r.reason == "interrupted" { r.detail.clone() } else { format!("Ctrl-C during resume {resumes}; first cut short by {}: {}", r.reason, r.detail) };
+                let upd = resumable("interrupted", first);
+                held::save_resumable(cfg, &upd)?;
+                rec.resume = Some(upd);
+            }
             rebank(&mut log, idea_id);
             log.attempts.push(attempt);
             log.interrupted = true;
@@ -1961,6 +2007,29 @@ mod resume_tests {
         assert_eq!(r.cycles_done(), 3);
         assert!(interrupted_by_user(INTERRUPTED_VERIFY) && !interrupted_by_user("interrupted (round time limit: 1 min)"));
         assert_eq!(OptimizeLog::default().next_cycle(), 1);
+    }
+
+    #[test]
+    fn a_resume_continues_only_a_session_the_agent_can() {
+        let r = |agent: &str, s: Option<&str>| crate::held::Resumable { cycle: 4, agent: agent.into(), session_id: s.map(String::from), ..Default::default() };
+        assert_eq!(resume_session(&r("claude", Some("S1")), Agent::Claude), (Some("S1".into()), None));
+        assert_eq!(resume_session(&r("custom", Some("S1")), Agent::Custom).0.as_deref(), Some("S1"));
+        // a Codex round cut short: its thread id is not a session to continue; a fresh one in the same jail
+        let (s, why) = resume_session(&r("codex", Some("thread-9")), Agent::Codex);
+        assert!(s.is_none() && why.unwrap().contains("codex"));
+        let (s, why) = resume_session(&r("omp", Some("x")), Agent::Omp);
+        assert!(s.is_none() && why.is_some());
+        // another agent than the one that ran the round
+        let (s, why) = resume_session(&r("codex", Some("thread-9")), Agent::Claude);
+        assert!(s.is_none() && why.unwrap().contains("ran under codex"));
+        assert_eq!(resume_session(&r("codex", None), Agent::Codex), (None, None));
+    }
+
+    #[test]
+    fn max_minutes_caps_a_round_over_its_resumes() {
+        assert_eq!(resume_minutes(None, 10_000), Ok(None));
+        assert_eq!(resume_minutes(Some(10.0), 120), Ok(Some(8.0)));
+        assert!(resume_minutes(Some(2.0), 120).unwrap_err().contains("--max-minutes"));
     }
 
     #[test]

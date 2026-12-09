@@ -362,7 +362,7 @@ pub struct Resumable {
     pub model: Option<String>,
     /// the agent's session (`None`: none was reported; a resume starts a fresh session in the same jail)
     pub session_id: Option<String>,
-    /// `api_error` or `time_limit`
+    /// `api_error`, `time_limit`, or `interrupted` (Ctrl-C during a resumed run)
     pub reason: String,
     /// the API error's text, or the time limit
     pub detail: String,

@@ -379,11 +379,24 @@ implies `--round`):
   with a `session_id` field.
 - Without a session, a fresh session gets the round's prompt again.
 - The credentials and other options given now apply, for example another
-  `--agent-env-file` after a usage limit.
+  `--agent-env-file` after a usage limit. Claude Code keeps a session's
+  transcript in its configuration directory, so a resume whose
+  `--agent-env-file` sets another `CLAUDE_CONFIG_DIR` than the round's
+  probably cannot `--resume` the session there. Give the new account the same
+  configuration directory, or expect a fresh session.
+- `--max-minutes` on a resume caps the round's agent time over all its runs:
+  the run gets what is left after `elapsed_secs` in `resumable.json`. A round
+  that has used all of it is refused (exit 1); give a larger `--max-minutes`
+  or run a new round. Without `--max-minutes` the resumed run has no limit.
 
 The resumed round then ends like any other: accepted, rejected, held with
 `--defer`, or cut short again. Its record counts `resumes`, and its cost and
-tokens cover every run.
+tokens cover every run. Ctrl-C during a resumed run (while its agent runs)
+keeps the round resumable: `resumable.json` is updated with that run's cost,
+tokens, time and session, so a later resume loses none of them. Its
+`reason` is then `interrupted` (the detail names the first cause), so a
+driver that resumes time-limited rounds by itself leaves it alone. The
+resumable round's jail is not pruned.
 
 Two conditions refuse or discard a resume:
 
@@ -392,7 +405,9 @@ Two conditions refuse or discard a resume:
 - A new round without `--resume` discards the resumable round.
 
 Resuming a session works for `claude` and custom agents. Codex and omp
-rounds can only be continued in a fresh session.
+rounds are continued in a fresh session in the same jail: the recorded
+`session_id` (for Codex, its thread id) is dropped, and so is any session
+when the resume runs another agent than the round did. The start says so.
 
 ## Driving optimize from a scheduler
 
@@ -544,7 +559,8 @@ so a reader of the first version can ignore them.
 
 - `round.resume`, for a round cut short (exit 5 or 14):
   `{ "cycle", "job", "jail", "agent", "model", "session_id", "reason"
-  ("api_error" | "time_limit"), "detail", "cost_usd", "tokens_in",
+  ("api_error" | "time_limit" | "interrupted", the last for Ctrl-C during a
+  resumed run), "detail", "cost_usd", "tokens_in",
   "tokens_out", "elapsed_secs", "resumes", "idea_id", "checkpoint",
   "suspended_at" }`.
 - `round.resumes`: how often the round was continued.
