@@ -131,6 +131,10 @@ pub struct Point {
     /// never part of `ratios` or the statistics
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unpinned: BTreeMap<String, TypeRounds>,
+    /// a runner reported different sizes or hashes for this point across its runs (the output is not a function of
+    /// the input: a bug, or a time-dependent workload); `size` and `hash` are then the first run's
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unstable_output: bool,
 }
 
 /// How a measurement's `quality` figures were obtained.
@@ -375,6 +379,45 @@ impl Measurement {
             unpinned: None,
         }
     }
+}
+
+/// Two measurements of the same code as one: per point, the samples of both (unpaired: the batches; paired: the
+/// rounds, per machine type too), so that a re-measurement adds to the evidence instead of replacing it. Points in
+/// one of them only are dropped; sizes, hashes and quality are the first's (`unstable_output` when they differ).
+pub fn pool(a: &Measurement, b: &Measurement) -> Measurement {
+    let cat = |x: &[f64], y: &[f64]| -> Vec<f64> { x.iter().chain(y).copied().collect() };
+    let cat_types = |x: &BTreeMap<String, TypeRounds>, y: &BTreeMap<String, TypeRounds>| -> BTreeMap<String, TypeRounds> {
+        let mut out = x.clone();
+        for (t, r) in y {
+            let e = out.entry(t.clone()).or_default();
+            e.yard_ns.extend(&r.yard_ns);
+            e.cand_ns.extend(&r.cand_ns);
+        }
+        out
+    };
+    let single = a.points.is_empty() && b.points.is_empty();
+    let mut points = Vec::new();
+    for p in &a.points {
+        let Some(q) = b.points.iter().find(|q| q.id == p.id) else { continue };
+        let ns = cat(&p.ns_per_iter, &q.ns_per_iter);
+        let (lo, med, hi) = min_med_max(&ns);
+        points.push(Point {
+            id: p.id,
+            median_ns: med,
+            min_ns: lo,
+            max_ns: hi,
+            ns_per_iter: ns,
+            yard_ns: cat(&p.yard_ns, &q.yard_ns),
+            ratios: cat(&p.ratios, &q.ratios),
+            types: cat_types(&p.types, &q.types),
+            unpinned: cat_types(&p.unpinned, &q.unpinned),
+            unstable_output: p.unstable_output || q.unstable_output || p.size != q.size || p.hash != q.hash || p.yard_size != q.yard_size || p.yard_hash != q.yard_hash,
+            ..p.clone()
+        });
+    }
+    let ns_per_iter = if single { cat(&a.ns_per_iter, &b.ns_per_iter) } else { Vec::new() };
+    let (lo, med, hi) = if single { min_med_max(&ns_per_iter) } else { (points.iter().map(|p| p.min_ns).sum(), points.iter().map(|p| p.median_ns).sum(), points.iter().map(|p| p.max_ns).sum()) };
+    Measurement { ns_per_iter, median_ns: med, min_ns: lo, max_ns: hi, total_secs: a.total_secs + b.total_secs, points, ..a.clone() }
 }
 
 pub fn fmt_ns(ns: f64) -> String {
@@ -1103,6 +1146,7 @@ pub fn paired_measurement(r: &PairedResult, total_secs: f64) -> Result<Measureme
             quality: pp.quality,
             yard_quality: pp.yard_quality,
             unpinned: pp.unpinned.clone(),
+            unstable_output: false,
         });
     }
     if points.is_empty() {
@@ -1373,6 +1417,20 @@ mod tests {
         let j: PairedResult = serde_json::from_str(r#"{"points":[{"id":0,"yard_ns":[10,11],"cand_ns":[9,10],"hash":"00000000000000ff","yard_hash":null}]}"#).unwrap();
         assert_eq!(j.points[0].hash, Some(255));
         assert_eq!(paired_measurement(&j, 0.0).unwrap().points[0].ratios.len(), 2);
+    }
+
+    #[test]
+    fn a_re_measurement_is_pooled_with_the_first() {
+        let r = |y: Vec<f64>, c: Vec<f64>| paired_measurement(&PairedResult { points: vec![PairedPoint { id: 1, yard_ns: y, cand_ns: c, size: Some(5), yard_size: Some(5), ..Default::default() }] }, 1.0).unwrap();
+        let p = pool(&r(vec![10.0, 10.0], vec![9.0, 9.0]), &r(vec![10.0; 4], vec![9.5; 4]));
+        assert!(p.paired);
+        assert_eq!((p.points[0].ratios.len(), p.points[0].yard_ns.len(), p.points[0].ns_per_iter.len()), (6, 6, 6));
+        assert!(!p.points[0].unstable_output);
+        assert_eq!(p.total_secs, 2.0);
+        // unpaired, a plain workload: the batches of both
+        let single = |ns: Vec<f64>| Measurement { ns_per_iter: ns, iters_per_batch: 1, ..Default::default() };
+        let p = pool(&single(vec![1.0, 2.0]), &single(vec![3.0]));
+        assert_eq!((p.ns_per_iter.len(), p.median_ns, p.min_ns, p.max_ns), (3, 2.0, 1.0, 3.0));
     }
 
     #[test]

@@ -256,6 +256,13 @@ pub struct Advice {
     /// `default` (the frontier / summed-time rule) or `weighted` (the bootstrap rule, `stats::weighted_verdict`)
     pub judge: String,
     pub threshold: f64,
+    /// the verdict is advisory only: `--judge weighted` without `--paired`, whose old side was measured at another
+    /// time (drift between the two is not in the interval)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub advisory: bool,
+    /// why the verdict is advisory, or how it was reached (a borderline result re-measured and pooled)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -692,7 +699,7 @@ mod tests {
         // NaN and ±∞ are written as null; reading them back must not fail
         let mut pt = crate::stats::blank_stat(1);
         (pt.weight, pt.new_ns, pt.gain, pt.lo, pt.new_spread, pt.old_q) = (f64::NAN, f64::INFINITY, f64::NAN, f64::NEG_INFINITY, f64::NAN, Some([1.0, 2.0, f64::NAN, 3.0, 4.0]));
-        let st = Stats { method: "weighted".into(), paired: true, gain: f64::NAN, lo: f64::NEG_INFINITY, hi: f64::INFINITY, confidence: 0.95, resamples: 10, points: vec![pt], classes: vec![ClassStat { class: "c".into(), weight: 0.0, gain: f64::NAN, lo: f64::NAN, hi: f64::NAN }] };
+        let st = Stats { method: "weighted".into(), paired: true, gain: f64::NAN, lo: f64::NEG_INFINITY, hi: f64::INFINITY, confidence: 0.95, resamples: 10, points: vec![pt], classes: vec![ClassStat { class: "c".into(), weight: 0.0, gain: f64::NAN, lo: f64::NAN, hi: f64::NAN }], interval: "t".into(), samples: 0 };
         let m = Measurement { ns_per_iter: vec![f64::NAN, 1.0], median_ns: f64::NAN, min_ns: f64::INFINITY, max_ns: 0.0, iters_per_batch: 1, total_secs: f64::NAN, ..Default::default() };
         let r = RoundRecord { cycle: 3, held: true, stats: Some(st), baseline: Some(m.clone()), candidate: Some(m), advice: Some(Advice { gain: Some(f64::NAN), ..Default::default() }), ..Default::default() };
         let text = serde_json::to_string_pretty(&r).unwrap();
@@ -728,7 +735,7 @@ mod tests {
             agent: "custom".into(),
             verdict: "held (advice: accept)".into(),
             held: true,
-            advice: Some(Advice { accept: true, verdict: "accepted (5.0% better)".into(), gain: Some(0.05), judge: "default".into(), threshold: 0.03 }),
+            advice: Some(Advice { accept: true, verdict: "accepted (5.0% better)".into(), gain: Some(0.05), judge: "default".into(), threshold: 0.03, ..Default::default() }),
             fingerprints: Some(Fingerprints { checkpoint: "a".into(), solution: "a".into(), candidate: "b".into(), toolchain: "c".into(), toolchain_parts: BTreeMap::new() }),
             ..Default::default()
         };

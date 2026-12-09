@@ -14,16 +14,25 @@
 //!   point's own weight (in the same units: one class = 1) overrides its
 //!   share; weights are normalised to sum 1.
 //!
-//! Intervals come from a bootstrap: the batches of every point and side are
-//! resampled with replacement, `RESAMPLES` times, from a fixed seed, and the
-//! statistic recomputed; the bounds are the one-sided `CONFIDENCE` quantiles
-//! (5% and 95%). Batches are independent here (the runner times the two
-//! sides apart), so the interval reflects the batch-to-batch noise of both.
+//! Intervals are Student-t intervals on a bootstrap standard error: the
+//! samples of every point and side (batches; paired: rounds) are resampled
+//! with replacement, `RESAMPLES` times, from a fixed seed, and the statistic
+//! (in ln ratio) recomputed. Its standard deviation, times `sqrt(n / (n - 1))`
+//! (the bootstrap's small-sample shrinkage of a mean's spread), is the
+//! standard error; the bounds are the estimate ∓ the one-sided `CONFIDENCE`
+//! quantile of Student's t with `n - 1` degrees of freedom, `n` the fewest
+//! samples of any part of the statistic (`Stats::samples`). A percentile
+//! bootstrap of a few samples is far too narrow (3 rounds: the bar is cleared
+//! about 15% of the time at a true gain exactly at it); the t interval keeps
+//! the nominal level for paired rounds whose ln ratios are near normal.
 //!
-//! `weighted_verdict` is the acceptance rule `--judge weighted` uses: the
-//! lower bound of the overall gain must clear the bar, and no class may be
-//! slower with confidence by more than the class slack. Sizes, where the
-//! workload reports them, may not grow at any point.
+//! `weighted_verdict` is the acceptance rule `--judge weighted` uses: at least
+//! `MIN_SAMPLES` samples, the lower bound of the overall gain must clear the
+//! bar, and no class may be slower with confidence by more than the class
+//! slack. Sizes, where the workload reports them, may not grow at any point.
+//! Unpaired, the old side is a measurement taken at another time (the run's
+//! baseline): drift between the two is not in the interval, so the verdict is
+//! advisory there.
 
 use crate::bench::{Measurement, Point};
 use serde::{Deserialize, Serialize};
@@ -33,6 +42,34 @@ pub const RESAMPLES: usize = 2000;
 pub const SEED: u64 = 0x6a09_e667_f3bc_c908;
 /// One-sided.
 pub const CONFIDENCE: f64 = 0.95;
+/// `weighted_verdict` accepts nothing on fewer samples per side (batches; paired: rounds) than this.
+pub const MIN_SAMPLES: usize = 3;
+/// `Stats::interval` of these statistics: Student's t on the bootstrap standard error.
+pub const INTERVAL: &str = "t";
+
+/// The confidence of the second look at a borderline result (re-measured and pooled with the first): stricter than
+/// `CONFIDENCE`, so that the two looks together keep a false accept at a gain exactly at the bar near 5% (two
+/// looks at 95% each come to about 8.5%; 95% then 97.5% to about 6%, by simulation).
+pub const REMEASURE_CONFIDENCE: f64 = 0.975;
+
+/// The one-sided 95% quantile of Student's t with `df` degrees of freedom (`df` ≥ 1).
+pub fn t95(df: usize) -> f64 {
+    t_quantile(CONFIDENCE, df)
+}
+
+/// The one-sided `conf` quantile of Student's t with `df` degrees of freedom, for `conf` 0.95 or 0.975.
+pub fn t_quantile(conf: f64, df: usize) -> f64 {
+    const T95: [f64; 30] = [6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812, 1.796, 1.782, 1.771, 1.761, 1.753, 1.746, 1.740, 1.734, 1.729, 1.725, 1.721, 1.717, 1.714, 1.711, 1.708, 1.706, 1.703, 1.701, 1.699, 1.697];
+    const T975: [f64; 30] = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042];
+    let strict = conf > 0.96;
+    let (table, z) = if strict { (&T975, 1.959_964) } else { (&T95, 1.644_854) };
+    match df {
+        0 => f64::INFINITY,
+        1..=30 => table[df - 1],
+        // Cornish-Fisher: z + (z³ + z) / 4df
+        _ => z + (z * z * z + z) / (4.0 * df as f64),
+    }
+}
 /// `--class-slack`: a class slower with confidence by more than this rejects (`--judge weighted`).
 pub const CLASS_SLACK: f64 = 0.01;
 /// The crate's weights file, in the crate directory.
@@ -239,6 +276,14 @@ pub struct Stats {
     pub resamples: usize,
     pub points: Vec<PointStat>,
     pub classes: Vec<ClassStat>,
+    /// how the bounds were formed: `t` (Student's t on the bootstrap standard error, `n - 1` degrees of freedom);
+    /// absent in records of older versions (a percentile bootstrap)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub interval: String,
+    /// the fewest samples of any part of the overall statistic (unpaired: batches per side; paired: rounds per
+    /// machine type); `weighted_verdict` needs `MIN_SAMPLES`
+    #[serde(default)]
+    pub samples: usize,
 }
 
 /// SplitMix64.
@@ -289,6 +334,13 @@ enum Samples {
 }
 
 impl Samples {
+    /// The fewest samples of any part: the degrees of freedom are one less.
+    fn n(&self) -> usize {
+        match self {
+            Samples::Unpaired { old, new } => old.len().min(new.len()),
+            Samples::Paired { cells, .. } => cells.iter().map(|c| c.len()).min().unwrap_or(0),
+        }
+    }
     /// (base time, ln ratio) from the samples, resampled with `rng` (or as they are)
     fn eval(&self, rng: Option<&mut Rng>, buf: &mut Vec<f64>) -> (f64, f64) {
         let draw = |v: &[f64], rng: &mut Option<&mut Rng>, buf: &mut Vec<f64>| -> Vec<f64> {
@@ -396,7 +448,7 @@ fn finish(mut ins: Vec<PointIn>, weights: Option<&BTreeMap<u64, Row>>, resamples
     let weighted = weights.is_some();
     if ins.is_empty() {
         // nothing to compare: no estimate (`weighted_verdict` rejects), and no NaN in the record
-        return Stats { method: if weighted { "weighted" } else { "summed" }.into(), paired, gain: 0.0, lo: 0.0, hi: 0.0, confidence: CONFIDENCE, resamples, points: Vec::new(), classes: Vec::new() };
+        return Stats { method: if weighted { "weighted" } else { "summed" }.into(), paired, gain: 0.0, lo: 0.0, hi: 0.0, confidence: CONFIDENCE, resamples, points: Vec::new(), classes: Vec::new(), interval: INTERVAL.into(), samples: 0 };
     }
     let mut buf = Vec::new();
     let base: Vec<(f64, f64)> = ins.iter().map(|p| p.samples.eval(None, &mut buf)).collect();
@@ -469,21 +521,30 @@ fn finish(mut ins: Vec<PointIn>, weights: Option<&BTreeMap<u64, Row>>, resamples
             }
         }
     }
-    // gain bounds (lo, hi) from a ln-ratio statistic's resamples
-    let bounds = |mut v: Vec<f64>, x0: f64| -> (f64, f64) {
+    // gain bounds (lo, hi) from a ln-ratio statistic's resamples, `n` the fewest samples of its parts: the estimate
+    // ∓ t(n - 1) × the bootstrap's standard deviation, corrected by sqrt(n / (n - 1)) for its shrinkage (the
+    // bootstrap variance of a mean of n is (n - 1) / n of the textbook one). One sample: no spread, zero width
+    // (`weighted_verdict` needs `MIN_SAMPLES` anyway).
+    let bounds = |mut v: Vec<f64>, x0: f64, n: usize| -> (f64, f64) {
         v.retain(|x| x.is_finite());
-        v.sort_by(|a, b| a.total_cmp(b));
-        if v.is_empty() {
+        if v.len() < 2 || n < 2 || !x0.is_finite() {
             return (1.0 - x0.exp(), 1.0 - x0.exp());
         }
-        let (llo, lhi) = (quantile(&v, 1.0 - CONFIDENCE).min(x0), quantile(&v, CONFIDENCE).max(x0));
-        (1.0 - lhi.exp(), 1.0 - llo.exp())
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        let sd = (v.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (v.len() - 1) as f64).sqrt();
+        let half = t95(n - 1) * sd * (n as f64 / (n - 1) as f64).sqrt();
+        (1.0 - (x0 + half).exp(), 1.0 - (x0 - half).exp())
     };
-    let (lo, hi) = bounds(lb, l0);
+    let pn: Vec<usize> = ins.iter().map(|p| p.samples.n()).collect();
+    // the fewest samples among the points that count (weighted: weight above 0)
+    let npts = ins.len();
+    let fewest = |pick: &dyn Fn(usize) -> bool| -> usize { (0..npts).filter(|&i| pick(i) && (!weighted || w[i] > 0.0)).map(|i| pn[i]).min().unwrap_or(0) };
+    let samples = fewest(&|_| true);
+    let (lo, hi) = bounds(lb, l0, samples);
     let mut points = Vec::new();
     for (k, p) in ins.iter_mut().enumerate() {
         let x0 = base[k].1;
-        let (plo, phi) = bounds(std::mem::take(&mut pb[k]), x0);
+        let (plo, phi) = bounds(std::mem::take(&mut pb[k]), x0, pn[k]);
         let mut st = p.stat.clone();
         st.class = class[k].clone();
         st.weight = w[k];
@@ -492,7 +553,7 @@ fn finish(mut ins: Vec<PointIn>, weights: Option<&BTreeMap<u64, Row>>, resamples
         (st.gain, st.lo, st.hi) = (1.0 - x0.exp(), plo, phi);
         for (j, t) in p.types.iter().enumerate() {
             let t0 = t.1.iter().sum::<f64>() / t.1.len() as f64;
-            let (tlo, thi) = bounds(std::mem::take(&mut tb[k][j]), t0);
+            let (tlo, thi) = bounds(std::mem::take(&mut tb[k][j]), t0, t.1.len());
             st.types.push(TypeStat { machine_type: t.0.clone(), rounds: t.1.len(), gain: 1.0 - t0.exp(), lo: tlo, hi: thi, yard_q: quantiles(&t.2), cand_q: quantiles(&t.3) });
         }
         points.push(st);
@@ -502,14 +563,14 @@ fn finish(mut ins: Vec<PointIn>, weights: Option<&BTreeMap<u64, Row>>, resamples
             .iter()
             .enumerate()
             .map(|(k, c)| {
-                let (clo, chi) = bounds(cb[k].clone(), c0[k]);
+                let (clo, chi) = bounds(cb[k].clone(), c0[k], fewest(&|i| &class[i] == c));
                 ClassStat { class: c.clone(), weight: (0..ids.len()).filter(|&i| &class[i] == c).map(|i| w[i]).sum(), gain: 1.0 - c0[k].exp(), lo: clo, hi: chi }
             })
             .collect()
     } else {
         Vec::new()
     };
-    Stats { method: if weighted { "weighted" } else { "summed" }.into(), paired, gain: 1.0 - l0.exp(), lo, hi, confidence: CONFIDENCE, resamples, points, classes: classes_out }
+    Stats { method: if weighted { "weighted" } else { "summed" }.into(), paired, gain: 1.0 - l0.exp(), lo, hi, confidence: CONFIDENCE, resamples, points, classes: classes_out, interval: INTERVAL.into(), samples }
 }
 
 fn pct(x: f64) -> String {
@@ -543,6 +604,11 @@ impl Stats {
     pub fn straddles(&self, bar: f64) -> bool {
         self.lo < bar && self.hi >= bar
     }
+    /// Could more samples turn a rejection on `bar` into an acceptance: the interval contains it, or there were too
+    /// few samples to decide and the estimate clears it.
+    pub fn more_samples_could_pass(&self, bar: f64) -> bool {
+        self.straddles(bar) || (self.samples < MIN_SAMPLES && self.gain >= bar)
+    }
 }
 
 /// `--judge weighted`: accepted iff no point's size grew, no class is slower with
@@ -550,8 +616,19 @@ impl Stats {
 /// `-class_slack`), and the overall gain's lower bound is at least `threshold`.
 /// `Ok(gain)` or `Err(why)`.
 pub fn weighted_verdict(s: &Stats, threshold: f64, class_slack: f64) -> Result<f64, String> {
+    weighted_verdict_at(s, threshold, class_slack, CONFIDENCE)
+}
+
+/// `weighted_verdict` with the overall gain's lower bound at `confidence` (0.95 or 0.975; the class guard stays at
+/// `CONFIDENCE`): `REMEASURE_CONFIDENCE` for the second look at a borderline result.
+pub fn weighted_verdict_at(s: &Stats, threshold: f64, class_slack: f64, confidence: f64) -> Result<f64, String> {
     if s.points.is_empty() {
         return Err("no points to compare".into());
+    }
+    // records of older versions carry no count: their samples are in the points
+    let samples = if s.interval.is_empty() { s.points.iter().map(|p| if p.rounds > 0 { p.rounds } else { p.old_batches.min(p.new_batches) }).min().unwrap_or(0) } else { s.samples };
+    if samples < MIN_SAMPLES {
+        return Err(format!("too few samples to decide: {samples} per side (at least {MIN_SAMPLES}: more --batches, or paired more --rounds); {}", s.line()));
     }
     for p in &s.points {
         if let (Some(o), Some(n)) = (p.old_size, p.new_size) {
@@ -571,8 +648,18 @@ pub fn weighted_verdict(s: &Stats, threshold: f64, class_slack: f64) -> Result<f
             return Err(format!("{name} slower: {} (upper bound {}, allowed -{:.1}%)", pct(*gain), pct(*hi), class_slack * 100.0));
         }
     }
-    if s.lo >= threshold {
+    // the lower bound at `confidence`: the t interval's half-width scales with the quantile
+    let lo = if confidence > s.confidence && s.interval == INTERVAL && samples >= 2 {
+        let x0 = (1.0 - s.gain).ln();
+        let half = ((1.0 - s.lo).ln() - x0) * t_quantile(confidence, samples - 1) / t_quantile(s.confidence, samples - 1);
+        1.0 - (x0 + half).exp()
+    } else {
+        s.lo
+    };
+    if lo >= threshold {
         Ok(s.gain)
+    } else if confidence > s.confidence {
+        Err(format!("not faster with confidence: {} (lower bound {} at {:.1}%, the re-measure's level), bar {:.2}%", s.line(), pct(lo), confidence * 100.0, threshold * 100.0))
     } else {
         Err(format!("not faster with confidence: {}, bar {:.2}%", s.line(), threshold * 100.0))
     }
@@ -713,6 +800,68 @@ mod tests {
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["points"][0]["types"][0]["machine_type"], "fast");
         assert!(v["points"][0]["types"][0]["yard_q"].is_array());
+    }
+
+    /// A paired measurement of one point whose candidate's ln ratio per round is N(ln(1 - gain), sd²).
+    fn sim_paired(rng: &mut Rng, rounds: usize, gain: f64, sd: f64) -> Measurement {
+        use crate::bench::{PairedPoint, PairedResult};
+        let normal = |rng: &mut Rng| {
+            // Box-Muller
+            let (u, v) = (((rng.next() >> 11) as f64 + 0.5) / (1u64 << 53) as f64, ((rng.next() >> 11) as f64) / (1u64 << 53) as f64);
+            (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
+        };
+        let yard: Vec<f64> = (0..rounds).map(|_| 1000.0 * (1.0 + 0.3 * normal(rng)).abs().max(0.1)).collect();
+        let cand: Vec<f64> = yard.iter().map(|y| y * ((1.0 - gain).ln() + sd * normal(rng)).exp()).collect();
+        crate::bench::paired_measurement(&PairedResult { points: vec![PairedPoint { id: 1, yard_ns: yard, cand_ns: cand, ..Default::default() }] }, 0.0).unwrap()
+    }
+
+    #[test]
+    fn the_weighted_judge_keeps_its_nominal_level_at_the_bar() {
+        // a true gain exactly at the bar must be accepted at most ~5% of the time: once at the default 3 rounds,
+        // and over the whole protocol (a borderline result re-measured with twice the rounds and pooled)
+        let (bar, trials) = (0.03, 600);
+        let mut rng = Rng(0x5eed);
+        let (mut once, mut protocol) = (0, 0);
+        for _ in 0..trials {
+            let m = sim_paired(&mut rng, 3, bar, 0.02);
+            let s = compare_paired_with(&m, None, 500, rng.next());
+            let first = weighted_verdict(&s, bar, CLASS_SLACK);
+            once += first.is_ok() as usize;
+            let accepted = match first {
+                Ok(_) => true,
+                Err(_) if s.more_samples_could_pass(bar) => {
+                    let pooled = crate::bench::pool(&m, &sim_paired(&mut rng, 6, bar, 0.02));
+                    weighted_verdict_at(&compare_paired_with(&pooled, None, 500, rng.next()), bar, CLASS_SLACK, REMEASURE_CONFIDENCE).is_ok()
+                }
+                Err(_) => false,
+            };
+            protocol += accepted as usize;
+        }
+        let (r1, r2) = (once as f64 / trials as f64, protocol as f64 / trials as f64);
+        eprintln!("false accepts at the bar: {r1:.3} once, {r2:.3} with the re-measure");
+        assert!(r1 <= 0.07, "one look: {r1}");
+        assert!(r2 <= 0.07, "with the pooled re-measure: {r2}");
+        // and a real gain well above the bar is still found
+        let mut found = 0;
+        for _ in 0..100 {
+            let s = compare_paired_with(&sim_paired(&mut rng, 3, 0.10, 0.02), None, 500, rng.next());
+            found += weighted_verdict(&s, bar, CLASS_SLACK).is_ok() as usize;
+        }
+        assert!(found >= 80, "power at a 10% gain: {found}/100");
+    }
+
+    #[test]
+    fn too_few_samples_never_accept() {
+        // one batch per side: no spread to speak of, so no verdict on it, however large the gain looks
+        let old = m(vec![pt(1, None, &[100.0])]);
+        let new = m(vec![pt(1, None, &[96.0])]);
+        let s = compare(&old, &new, None);
+        assert_eq!(s.samples, 1);
+        let e = weighted_verdict(&s, 0.03, CLASS_SLACK).unwrap_err();
+        assert!(e.contains("too few samples"), "{e}");
+        assert!(s.more_samples_could_pass(0.03));
+        assert_eq!(t95(2), 2.920);
+        assert!((t95(1000) - 1.646).abs() < 0.001);
     }
 
     #[test]

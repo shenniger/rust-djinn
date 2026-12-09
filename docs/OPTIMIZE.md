@@ -79,17 +79,29 @@ measurement against the current one.
   one, and must be better at some point: faster at a matched size, or
   smaller at a matched time.
 
-**`--judge weighted`** decides on the statistics below. The lower bound of the
-overall gain must be at least `--threshold`. No class may be slower with
-confidence by more than `--class-slack`, meaning even the upper bound of its
-gain is below minus the slack. Without weights, every point is its own class.
-Sizes may not grow at any point.
+**`--judge weighted`** decides on the statistics below. It needs at least 3
+samples per side (batches; paired: rounds), so a single batch never decides.
+The lower bound of the overall gain must be at least `--threshold`. No class
+may be slower with confidence by more than `--class-slack`, meaning even the
+upper bound of its gain is below minus the slack. Without weights, every
+point is its own class. Sizes may not grow at any point.
+
+Use `--judge weighted` with `--paired`. Without it, the old side is the
+run's baseline, measured at another time, and drift of the machine between
+the two measurements is not in the interval. The verdict is then advisory:
+the round's `advice` carries `"advisory": true` and a `note`, and the run
+warns at its start.
 
 With either judge, a result that might clear the bar on a longer measurement
 is measured again with twice the batches (paired: twice the rounds) before
-the verdict. Under the
-default judge that means it beats the threshold but not the noise. Under the
-weighted judge it means the interval contains the bar.
+the verdict. Under the default judge that means it beats the threshold but
+not the noise. Under the weighted judge it means the interval contains the
+bar, or there were too few samples and the estimate clears it. The second
+measurement is pooled with the first (their samples together), not put in
+its place. Under the weighted judge the pooled result is judged at 97.5%
+instead of 95%, so that the two looks together keep a false accept near 5%
+(about 6% by simulation for a true gain exactly at the bar, against 8.5% for
+two looks at 95%). The advice's `note` says when a result was pooled.
 
 ## Statistics
 
@@ -110,9 +122,19 @@ The weights file has one line per point:
 starting with `point`, are ignored. Points the file does not name are classes
 of their own.
 
-The intervals come from a bootstrap. Each point's batches are resampled per
-side, 2000 times, from a fixed seed, so the same measurements always give the
-same interval. The two sides are timed separately. The interval therefore
+The intervals are Student-t intervals on a bootstrap standard error. Each
+point's samples (batches; paired: rounds) are resampled per side, 2000 times,
+from a fixed seed, so the same measurements always give the same interval.
+The standard deviation of the resampled statistic (in ln ratio), times
+`sqrt(n / (n - 1))` to undo the bootstrap's shrinkage of a small sample's
+spread, is the standard error. The bounds are the estimate minus and plus the
+95% quantile of Student's t with `n - 1` degrees of freedom, where `n` is the
+fewest samples of any part of the statistic (`stats.samples`). A plain
+percentile bootstrap of 3 rounds is far too narrow: at a true gain exactly
+at the bar it cleared the bar about 15% of the time. `stats.interval` is
+`"t"` for these intervals.
+
+Unpaired, the two sides are timed separately. The interval therefore
 reflects batch-to-batch noise, not drift of the machine between the two
 measurements. On a loaded machine, use [paired measurement](#paired-measurement).
 
@@ -528,6 +550,14 @@ so a reader of the first version can ignore them.
     "cand_q" }`;
   - `old_quality` and `new_quality`, when the workload reports quality.
 - `round.stats.paired`.
+- `round.stats.interval` (`"t"`: Student's t on the bootstrap standard
+  error) and `round.stats.samples` (the fewest samples of any part of the
+  statistic).
+- `round.advice.advisory` (`true` for `--judge weighted` without `--paired`)
+  and `round.advice.note` (why it is advisory, or that a borderline result
+  was re-measured and pooled).
+- On measured points, `unstable_output: true` when a runner reported
+  different sizes or hashes for the point across its runs.
 - `status --json`: `resumable`.
 
 **`cargo djinn bench --json`** prints

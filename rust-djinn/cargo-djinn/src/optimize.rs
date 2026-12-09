@@ -188,6 +188,9 @@ const FULL_POSTMORTEMS: usize = 8;
 /// The verdict of a cycle whose agent stopped on an API error.
 const API_ERROR_VERDICT: &str = "agent stopped on an API error";
 
+/// `held::Advice::note` of a `--judge weighted` verdict without `--paired`.
+pub const WEIGHTED_UNPAIRED_NOTE: &str = "advisory: --judge weighted without --paired compares against the run's baseline, measured at another time; drift between the two is not in the interval";
+
 /// Exit status of `optimize` when the agent stopped on an API error.
 pub const EXIT_API_ERROR: u8 = 5;
 
@@ -1208,6 +1211,9 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         check_template(&t).map_err(|e| format!("--prompt-template {}: {e}", f.display()))?;
     }
     let weights = load_weights(cfg, &opts)?;
+    if opts.judge == Judge::Weighted && !opts.paired {
+        eprintln!("warning: --judge weighted without --paired: {WEIGHTED_UNPAIRED_NOTE}");
+    }
     let mut prev = OptimizeLog::load(cfg).map(OptimizeLog::resumed);
     // no round is held (refused above otherwise): a round the history still calls held lost its record (a run
     // that ended between the two writes); it can never be accepted
@@ -1608,7 +1614,8 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 Ok(m) => m,
             };
             // (verdict, borderline: more batches could change it, statistics)
-            let decide = |m: &Measurement| -> (Result<f64, String>, bool, crate::stats::Stats) {
+            // `second`: the pooled re-measurement of a borderline result, judged (weighted) at the stricter level
+            let decide = |m: &Measurement, second: bool| -> (Result<f64, String>, bool, crate::stats::Stats) {
                 // paired: the yardstick's side is the current state, measured in the same rounds
                 let (st, old, new) = if m.paired {
                     let (o, n) = m.paired_sides();
@@ -1623,17 +1630,20 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                         (v, borderline, st)
                     }
                     Judge::Weighted => {
-                        let v = crate::stats::weighted_verdict(&st, opts.threshold, opts.class_slack);
-                        let borderline = v.is_err() && st.straddles(opts.threshold);
+                        let v = crate::stats::weighted_verdict_at(&st, opts.threshold, opts.class_slack, if second { crate::stats::REMEASURE_CONFIDENCE } else { crate::stats::CONFIDENCE });
+                        let borderline = v.is_err() && st.more_samples_could_pass(opts.threshold);
                         (v, borderline, st)
                     }
                 }
             };
-            let (mut verdict, borderline, mut st) = decide(&m);
+            let (mut verdict, borderline, mut st) = decide(&m, false);
+            let mut pooled_note: Option<String> = None;
             if borderline {
                 // better than the threshold, not than the noise: measure again,
-                // longer, instead of rejecting a gain that load blurred
-                eprintln!("cycle {cycle}: borderline ({}) — re-measuring with twice the {}", verdict.as_ref().unwrap_err(), if opts.paired { "rounds" } else { "batches" });
+                // longer, instead of rejecting a gain that load blurred. The two
+                // measurements are POOLED (not the second alone), so the second look
+                // adds evidence rather than a second chance at the same level
+                eprintln!("cycle {cycle}: borderline ({}) — re-measuring with twice the {}, pooled with the first", verdict.as_ref().unwrap_err(), if opts.paired { "rounds" } else { "batches" });
                 // past the time limit, the first measurement's verdict stands
                 match measure_round(2) {
                     Err(e) if e.starts_with(bench::TIMED_OUT) => eprintln!("cycle {cycle}: the re-measurement {e}; keeping the first"),
@@ -1647,8 +1657,9 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                     }
                     Err(e) => eprintln!("cycle {cycle}: the re-measurement failed ({e}); keeping the first"),
                     Ok(r) => {
-                        m = r;
-                        (verdict, _, st) = decide(&m);
+                        m = bench::pool(&m, &r);
+                        (verdict, _, st) = decide(&m, true);
+                        pooled_note = Some(format!("borderline: re-measured and pooled with the first measurement ({} samples per side)", st.samples));
                     }
                 }
             }
@@ -1674,6 +1685,12 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 },
                 judge: opts.judge.name().into(),
                 threshold: opts.threshold,
+                advisory: opts.judge == Judge::Weighted && !m.paired,
+                note: match (opts.judge == Judge::Weighted && !m.paired, &pooled_note) {
+                    (true, Some(p)) => Some(format!("{WEIGHTED_UNPAIRED_NOTE}; {p}")),
+                    (true, None) => Some(WEIGHTED_UNPAIRED_NOTE.into()),
+                    (false, p) => p.clone(),
+                },
             });
             rec.stats = Some(st);
             // paired: the yardstick's side as the baseline, the full paired measurement as the candidate
