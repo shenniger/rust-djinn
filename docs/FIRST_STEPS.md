@@ -107,7 +107,7 @@ nvim -u ../../editors/nvim/djinn.lua src/spec.rs             # the demo configur
 
 ### The status at every function
 
-After each `fn` and `rel`, you'll see the proof status, taken from the last
+After each `fn`, `rel` and `lemma`, you'll see the proof status, taken from the last
 verification and kept current: green `✓ ok`, grey `unverified`,
 `changed since verification` once you edit a function, and red when the
 smoke-test found something. In VS Code it is drawn after the line; in Neovim
@@ -348,6 +348,7 @@ The ones you will use:
 ```
   func clamp            unambiguous ✓   impl drafted   impl_correct ✓   [exists ✓]   → ok
   func abs              unambiguous ✓?  impl drafted   impl_correct ✓?  [exists ✓?]   → CHANGED since verification — re-run verify
+  lemma min_commutes     [holds ✓]   → ok
   funcs implemented and fully verified: 4/5
 ```
 

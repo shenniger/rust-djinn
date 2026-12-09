@@ -73,7 +73,7 @@ djinn/verus/report.toml         the verifier's report
 
 **Relations.** Every `fn` and `rel` becomes two `open spec fn`s over the
 mathematical views of its Rust values: `f_pre(inputs)` and `f_spec(inputs,
-outputs)`. A `&[T]`, `Vec<T>` or `[T; N]` is a `Seq<T>`, machine integers are
+outputs)` (a `lemma` too, with no inputs: `l_pre()` and `l_spec()`). A `&[T]`, `Vec<T>` or `[T; N]` is a `Seq<T>`, machine integers are
 compared through `as int`, `int` is `int`, an `Option<Vec<u8>>` is an
 `Option<Seq<u8>>`, a user `struct`/`enum` is itself. `for` is `forall` (over
 a sequence, a range or a type), `exists` is `exists` (as is `some`, its old
