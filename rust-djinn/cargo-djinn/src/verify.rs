@@ -3198,6 +3198,9 @@ namespace = "Demo"
 "#,
         )
         .unwrap();
+        // the specification tests `a`, so `--no-default-features` names a profile
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/spec.rs"), "djinn! {}\n// #[cfg(feature = \"a\")]\n").unwrap();
         let manifest = dir.join("Cargo.toml");
         let mut log = super::Log::new(false);
         let full = crate::config::load_config_with_features(&manifest, Some(crate::config::Backend::Lean), false, &[]).unwrap();

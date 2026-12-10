@@ -298,7 +298,15 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
     }
     let default_features = cfg::resolve_features(&ftable, false, &[]);
     // `std` names no profile when it is the `no_std` opt-in (`cfg::verified_features`)
-    let active_features = cfg::verified_features(&ftable, &default_features, cfg::resolve_features(&ftable, no_default, &cli_feats));
+    // and a feature the verified files do not test selects none (`cfg::profile_features`: the
+    // build gate decides the same way)
+    let spec_manual_t: Option<Vec<String>> = match meta.get("spec") {
+        Some(toml::Value::String(p)) => Some(vec![p.clone()]),
+        Some(toml::Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()),
+        _ => None,
+    };
+    let tested = cfg::tested_features(&crate_dir, spec_manual_t.as_deref(), &crate_dir.join(get("work_dir").unwrap_or_else(|| "djinn".into())));
+    let active_features = cfg::profile_features(&ftable, &default_features, cfg::resolve_features(&ftable, no_default, &cli_feats), &tested);
     let profile_subdir = cfg::profile_subdir(&active_features, &default_features);
     // the build gate derives it the same way, to find the proofs it fingerprints
     let ns = djinn_syntax::project::namespace(get("namespace").as_deref(), &crate_name);
@@ -451,6 +459,10 @@ aeneas_lean = "../../tools/aeneas/backends/lean"
 "#,
         )
         .unwrap();
+        // the specification tests `a` and `b`, so they name profiles (an untested feature names
+        // none: `cfg::profile_features`)
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/spec.rs"), "djinn! {}\n// #[cfg(feature = \"a\")] #[cfg(feature = \"b\")]\n").unwrap();
         let manifest = dir.join("Cargo.toml");
 
         // Default features: standard layout, unchanged relative aeneas_lean.
@@ -556,6 +568,8 @@ namespace = "ImplicitDemo"
 "#,
         )
         .unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/spec.rs"), "djinn! {}\n// #[cfg(feature = \"serde\")]\n").unwrap();
         let manifest = dir.join("Cargo.toml");
         // the default build is `{serde}` here, as `build.rs` reports it to the
         // macro (`CARGO_FEATURE_SERDE`): the standard layout, not `profiles/serde`

@@ -70,7 +70,15 @@ fn project_with(with_deps: bool) -> Option<Project> {
     // Before `cargo djinn translate` writes `build.rs` (or if a crate has its
     // own build script without the `DJINN_ACTIVE_FEATURES` line), assume
     // default features.
-    let active_features = cfg::verified_features(&ftable, &default_features, cfg::features_from_cargo_env(&declared).unwrap_or_else(|| default_features.clone()));
+    // a feature the verified files do not test selects no profile (`cfg::profile_features`)
+    let spec_manual: Option<Vec<String>> = match toml.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")).and_then(|d| d.get("spec")) {
+        Some(toml::Value::String(p)) => Some(vec![p.clone()]),
+        Some(toml::Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()),
+        _ => None,
+    };
+    let base_work_for_tests = dir.join(toml.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")).and_then(|d| d.get("work_dir")).and_then(|v| v.as_str()).unwrap_or("djinn"));
+    let tested = cfg::tested_features(&dir, spec_manual.as_deref(), &base_work_for_tests);
+    let active_features = cfg::profile_features(&ftable, &default_features, cfg::features_from_cargo_env(&declared).unwrap_or_else(|| default_features.clone()), &tested);
     let profile_sub = cfg::profile_subdir(&active_features, &default_features);
 
     let meta = toml.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")).cloned().unwrap_or(toml::Value::Table(Default::default()));
