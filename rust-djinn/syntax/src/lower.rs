@@ -327,6 +327,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     for t in &l.seen_types {
         named_closure(t, types, &mut seen, &mut named_types);
     }
+    let named_types = inhabited_order(named_types, types);
     let mut ensures = Vec::new();
     for e in &d.ensures {
         ensures.push(l.constraint(e)?);
@@ -426,6 +427,56 @@ fn implicit_facts(term: &str, t: &RType, view: bool, types: &TypeDefs, stack: &m
 /// Does a value of type `t` carry implicit preconditions (`implicit_facts`)?
 fn has_implicit_facts(t: &RType, types: &TypeDefs) -> bool {
     implicit_facts("x", t, true, types, &mut Vec::new(), 0, proc_macro2::Span::call_site()).map(|f| !f.is_empty()).unwrap_or(true)
+}
+
+/// The order of `Spec.lean`'s `deriving instance Inhabited` lines for the
+/// user types `named` (a `named_closure`): each type after the instances its
+/// own derivation needs. Lean derives `Inhabited` for a structure from its
+/// fields' instances, and for an inductive from the first constructor whose
+/// arguments all have one. `Option`, `Vec`, slices and maps are inhabited
+/// whatever their element; an array `[T; N]` needs `T`'s instance.
+///
+/// The post-order of `named_closure` is such an order when no type's
+/// derivation depends, through other types, on itself. On a cycle that does
+/// (`enum E { Node(P), Leaf }`, `struct P { e: E }`) it is not: entered at
+/// `E`, the walk finishes `P` first, and deriving `Inhabited` for `P` then
+/// fails because `E` has no instance yet. Here a type is emitted once its
+/// derivation can succeed; among those that can, the closure's order is
+/// kept, so for types without such a cycle nothing changes. A type that
+/// never can (each of its constructors has a field of a type without an
+/// instance) keeps its place at the end, and Lean reports it as before.
+fn inhabited_order(named: Vec<String>, types: &TypeDefs) -> Vec<String> {
+    fn has(t: &RType, named: &[String], done: &[String]) -> bool {
+        match t {
+            RType::Named(n) => done.contains(n) || !named.contains(n),
+            RType::Seq(e, SeqKind::Array(_)) => has(e, named, done),
+            RType::Result(a, b) => has(a, named, done) || has(b, named, done),
+            _ => true,
+        }
+    }
+    let derivable = |n: &String, done: &[String]| {
+        if let Some(s) = types.structs.get(n) {
+            s.fields.iter().all(|(_, t)| has(t, &named, done))
+        } else if let Some(e) = types.enums.get(n) {
+            e.variants.iter().any(|v| v.fields.iter().all(|(_, t)| has(t, &named, done)))
+        } else {
+            true
+        }
+    };
+    let mut done: Vec<String> = Vec::new();
+    loop {
+        let next = named.iter().find(|n| !done.contains(n) && derivable(n, &done));
+        match next {
+            Some(n) => done.push(n.clone()),
+            None => break,
+        }
+    }
+    for n in &named {
+        if !done.contains(n) {
+            done.push(n.clone());
+        }
+    }
+    done
 }
 
 /// `t`'s user types and, first, those their fields mention (post-order).
@@ -2512,6 +2563,23 @@ mod bit_tests {
         let p = crate::parse_program("pub struct O { pub i: I, pub n: u32 }\npub struct I { pub v: Vec<u8> }\ndjinn! { pub rel f(o: &[O]) -> r: int { r == o.len(); } }").unwrap();
         let l = crate::lower_program(&p).unwrap();
         assert_eq!(l[0].named_types, vec!["I".to_string(), "O".to_string()]);
+    }
+
+    #[test]
+    fn inhabited_in_dependency_order_through_mutual_recursion() {
+        // entered at `E`, the post-order walk finishes `P` before `E`, though
+        // deriving `Inhabited` for `P` needs `E`'s instance
+        let src = "pub enum E { Node(P), Leaf }\npub struct P { pub e: E, pub l: L }\npub enum L { Cons(P, L), Nil }\n";
+        let p = crate::parse_program(&format!("{src}djinn! {{ pub rel f(e: E) -> r: int {{ r == 0; }} }}")).unwrap();
+        let l = crate::lower_program(&p).unwrap();
+        let at = |n: &str| l[0].named_types.iter().position(|x| x == n).unwrap();
+        assert!(at("E") < at("P") && at("L") < at("P"), "{:?}", l[0].named_types);
+        // an array needs its element's instance; a `Vec` does not
+        let src = |seq: &str| format!("pub enum A {{ Node(B), Leaf }}\npub struct B {{ pub xs: {seq} }}\ndjinn! {{ pub rel f(a: A) -> r: int {{ r == 0; }} }}");
+        let l = crate::lower_program(&crate::parse_program(&src("[A; 2]")).unwrap()).unwrap();
+        assert_eq!(l[0].named_types, vec!["A".to_string(), "B".to_string()]);
+        let l = crate::lower_program(&crate::parse_program(&src("Vec<A>")).unwrap()).unwrap();
+        assert_eq!(l[0].named_types, vec!["B".to_string(), "A".to_string()]);
     }
 
     #[test]
