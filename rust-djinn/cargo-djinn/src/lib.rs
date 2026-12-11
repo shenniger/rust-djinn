@@ -9,6 +9,7 @@ pub mod guide;
 pub mod guide_verus;
 pub mod held;
 pub mod jail;
+pub mod layout;
 pub mod leancheck;
 pub mod mcp;
 pub mod models;

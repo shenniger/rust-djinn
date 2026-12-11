@@ -209,6 +209,10 @@ fn main() -> ExitCode {
     if args.first().map(|s| s == "paired-job").unwrap_or(false) {
         return paired_job(args.get(1).map(PathBuf::from));
     }
+    // `djinn-link ARGS`: the runner builds' linker under layout variants (`layout.rs`): link, keep the link kit
+    if args.first().map(|s| s == "djinn-link").unwrap_or(false) {
+        return ExitCode::from(cargo_djinn::layout::link_main(&args[1..]).clamp(0, 255) as u8);
+    }
     let mut manifest = PathBuf::from("Cargo.toml");
     let mut cmd: Option<String> = None;
     let mut jail: Option<PathBuf> = None;

@@ -215,3 +215,43 @@ fn unpinned_points_are_reported_apart() {
     assert_eq!(out.status.code(), Some(2));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// DJINN_LAYOUT_VARIANTS: each side linked under K shuffled section orders (one seed per variant, both sides), the
+/// variants' rounds pooled; through a wrapper, one job per variant with DJINN_BENCH_VARIANT=i/K.
+#[test]
+fn layout_variants_relink_both_sides_and_pool_their_rounds() {
+    let d = crate_dir("layout");
+    let slow = d.join("slow");
+    let args = ["bench", "--paired", "--against", slow.to_str().unwrap(), "--rounds", "3", "--min-time", "0.05", "--batches", "1", "--json"];
+    let (c, v, err) = run(&d, &args, &[("DJINN_LAYOUT_VARIANTS", "3"), ("DJINN_LAYOUT_SEEDS", "11,22,33")]);
+    assert_eq!(c, 0, "{err}");
+    let m = &v["measurement"];
+    assert_eq!(m["layout"]["variants"], 3, "{m}");
+    assert_eq!(m["layout"]["seeds"], serde_json::json!([11, 22, 33]));
+    assert_eq!(m["layout"]["rounds_per_variant"], 1);
+    // three variants of one round each, pooled
+    assert_eq!(m["points"][0]["ratios"].as_array().unwrap().len(), 3, "{m}");
+    assert!(err.contains("layout randomised: 3 variant(s)"), "{err}");
+    // the variants' runners: the same code under other layouts (other files), the kits beside the built runners
+    let bench = d.join(".djinnscratch").join("bench");
+    let h = |i: usize, side: &str| fs::read(bench.join("variants").join(i.to_string()).join(side).join("djinn-bench-runner")).unwrap();
+    assert_ne!(h(0, "candidate"), h(1, "candidate"));
+    assert_ne!(h(0, "yardstick"), h(2, "yardstick"));
+    assert!(bench.join("candidate").join("linkkit").join("kit.json").is_file());
+
+    // through a wrapper: three calls, each told its variant
+    let w = d.join("wrap-v.sh");
+    fs::write(&w, format!("#!/bin/sh\necho \"$DJINN_BENCH_VARIANT\" >> {log}\nexec {bin} paired-job \"$2\"\n", log = d.join("variants.log").display(), bin = bin())).unwrap();
+    Command::new("chmod").arg("+x").arg(&w).status().unwrap();
+    let mut a: Vec<&str> = args.to_vec();
+    a.extend(["--bench-wrapper", w.to_str().unwrap()]);
+    let (c, v, err) = run(&d, &a, &[("DJINN_LAYOUT_VARIANTS", "3")]);
+    assert_eq!(c, 0, "{err}");
+    let mut seen: Vec<String> = fs::read_to_string(d.join("variants.log")).unwrap().lines().map(String::from).collect();
+    seen.sort();
+    assert_eq!(seen, vec!["1/3", "2/3", "3/3"]);
+    let seeds = v["measurement"]["layout"]["seeds"].as_array().unwrap().clone();
+    assert_eq!(seeds.len(), 3);
+    assert!(seeds.iter().all(|s| s.as_u64().unwrap() != 0 && s.as_u64().unwrap() != 11), "fresh random seeds: {seeds:?}");
+    let _ = fs::remove_dir_all(&d);
+}
