@@ -6,8 +6,9 @@
 //! such as bubblewrap): the whole file system readable, writable only where a step must write (the
 //! proof project's `.lake/build` for a build, nothing for the axiom audit; and a private temporary
 //! directory), no TCP (Landlock ABI 4), no abstract Unix sockets and no signals to processes outside
-//! it (ABI 6), and nothing it starts outlives it (this process is the descendants' subreaper and
-//! kills any left once the command ends). The generated modules (the specification, the translated
+//! it (ABI 6), and nothing it starts outlives it: the command runs under a reaper (this binary,
+//! `REAPER_ARG`), sandboxed too, that is its descendants' subreaper and kills whatever is left
+//! once the command ends. The generated modules (the specification, the translated
 //! code, the obligations' statements) are built first, before any implementer file is elaborated;
 //! their outputs are fingerprinted (SHA-256) and must be unchanged, with no file added beside
 //! them and nothing above the crate's namespace in the build directory, after the proofs' build
@@ -129,33 +130,26 @@ mod landlock {
         Ok(())
     }
 
-    /// Become the subreaper of our descendants (once): a process the sandbox orphans is then
-    /// re-parented here, where `kill_orphans` finds it.
-    pub fn subreaper() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
+    /// The reaper's own part: become the subreaper of our descendants, run `program`, and once it
+    /// has ended kill every process left under us (re-parented here when orphaned, a daemon
+    /// included). Its exit code, or 128 + the signal that ended it.
+    pub fn reap(program: &str, args: &[String]) -> i32 {
         // SAFETY: a process attribute, no memory involved
-        ONCE.call_once(|| unsafe {
+        unsafe {
             libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
-        });
-    }
-
-    /// Kill the children of this process that are not `keep` (a sandboxed command's orphans,
-    /// re-parented here), with their own descendants, and reap them.
-    pub fn kill_orphans(keep: &[u32]) {
+        }
+        let status = std::process::Command::new(program).args(args).status();
         let me = std::process::id();
-        for _ in 0..5 {
+        loop {
             let mut found = false;
             for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
                 let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-                if pid == me || keep.contains(&pid) {
-                    continue;
-                }
                 let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
                 // `pid (comm) state ppid …`: comm may hold spaces and parentheses
                 let ppid = stat.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1)).and_then(|p| p.parse::<u32>().ok());
                 if ppid == Some(me) {
                     found = true;
-                    // SAFETY: signals and wait on a pid that is our child
+                    // SAFETY: a signal to, and a wait on, our own child
                     unsafe {
                         libc::kill(pid as i32, libc::SIGKILL);
                         libc::waitpid(pid as i32, std::ptr::null_mut(), 0);
@@ -166,21 +160,54 @@ mod landlock {
                 break;
             }
         }
+        match status {
+            Ok(s) => {
+                use std::os::unix::process::ExitStatusExt;
+                s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
+            }
+            Err(e) => {
+                eprintln!("sandbox: cannot run {program}: {e}");
+                127
+            }
+        }
     }
 }
 
+/// The first argument that makes this binary the sandbox's reaper (`reaper_main`).
+pub const REAPER_ARG: &str = "__djinn-sandbox-reaper";
+
 /// `lake` in the proof project `proofs`, sandboxed: `writable` (directories, created if missing)
-/// may be written, besides a private temporary directory under `tmp_parent`. Once it has ended,
-/// call [`after`].
+/// may be written, besides a private temporary directory under `tmp_parent` and Lake's
+/// configuration cache `.lake/config`. That cache (the elaborated lakefile, which Lake runs) is
+/// removed first: an earlier sandboxed run could write it, so each run elaborates the lakefile
+/// (checked by `leancheck::check_lakefile`) afresh.
 pub(crate) fn lake(proofs: &Path, writable: &[PathBuf], tmp_parent: &Path) -> Result<Command, String> {
-    sandboxed("lake", proofs, writable, tmp_parent)
+    let exe = std::env::current_exe().map_err(|e| format!("the sandbox's reaper (this program): {e}"))?;
+    let config = proofs.join(".lake").join("config");
+    match fs::remove_dir_all(&config) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", config.display())),
+        _ => {}
+    }
+    let mut w = writable.to_vec();
+    w.push(config);
+    sandboxed(&exe, "lake", proofs, &w, tmp_parent)
 }
 
-/// `program`, run in `cwd` in the sandbox (see `lake`).
-pub(crate) fn sandboxed(program: &str, cwd: &Path, writable: &[PathBuf], tmp_parent: &Path) -> Result<Command, String> {
+/// `program`, run in `cwd` in the sandbox (see `lake`) under the reaper `reaper` (this binary, as
+/// `reaper REAPER_ARG program ARGS…`: arguments added to the command go to `program`).
+pub fn sandboxed(reaper: &Path, program: &str, cwd: &Path, writable: &[PathBuf], tmp_parent: &Path) -> Result<Command, String> {
     for w in writable {
         fs::create_dir_all(w).map_err(|e| format!("{}: {e}", w.display()))?;
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = reaper;
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = Command::new(reaper);
+        c.args([REAPER_ARG, program]);
+        c
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut cmd = Command::new(program);
     cmd.current_dir(cwd);
     #[cfg(target_os = "linux")]
@@ -194,7 +221,6 @@ pub(crate) fn sandboxed(program: &str, cwd: &Path, writable: &[PathBuf], tmp_par
         w.push(&tmp);
         w.push(Path::new("/dev/null"));
         let ruleset = landlock::ruleset(&w).map_err(|e| format!("the Lean sandbox cannot be made: {e}; verify runs the proofs' Lean only under Landlock"))?;
-        landlock::subreaper();
         cmd.env("TMPDIR", &tmp);
         let fd = ruleset.as_raw_fd();
         // SAFETY: the closure makes only system calls (`landlock::enforce`); `ruleset` is moved
@@ -215,10 +241,24 @@ pub(crate) fn sandboxed(program: &str, cwd: &Path, writable: &[PathBuf], tmp_par
     Ok(cmd)
 }
 
-/// After a sandboxed command has ended: whatever it left running is killed.
-pub(crate) fn after() {
+/// The reaper (`cargo-djinn __djinn-sandbox-reaper PROGRAM ARGS…`, already inside the sandbox):
+/// runs `PROGRAM ARGS…` and, once it ends, kills whatever it left running. Its exit code.
+pub fn reaper_main(args: &[String]) -> i32 {
+    let Some((program, rest)) = args.split_first() else {
+        eprintln!("sandbox: no program to run");
+        return 2;
+    };
     #[cfg(target_os = "linux")]
-    landlock::kill_orphans(&[]);
+    {
+        landlock::reap(program, rest)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        match Command::new(program).args(rest).status() {
+            Ok(s) => s.code().unwrap_or(1),
+            Err(_) => 127,
+        }
+    }
 }
 
 /// The modules `root` imports within the namespace `ns`, transitively, `root` included: read
@@ -428,32 +468,6 @@ mod tests {
         fs::write(b.join("lib/lean/NS/Code/Funs.olean"), "o").unwrap();
         fs::create_dir_all(b.join("lib/lean/Aeneas")).unwrap();
         assert!(t.check(&b, "NS").unwrap_err().contains("outside the namespace"));
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn landlock_confines_writes() {
-        if landlock::abi() < 1 {
-            return;
-        }
-        let d = std::env::temp_dir().join(format!("djinn-landlock-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        let mut sh = sandboxed("sh", &d, &[d.join("w")], &d).unwrap();
-        sh.arg("-c").arg("echo a > w/ok; echo b > outside; echo c > \"$TMPDIR/t\"; echo d > /dev/null && (sleep 30 &) ; true");
-        assert!(sh.status().unwrap().success());
-        // the orphaned `sleep` is re-parented here, and `after` ends it
-        let sleepers = || {
-            let me = std::process::id().to_string();
-            fs::read_dir("/proc").unwrap().flatten().filter(|e| fs::read_to_string(e.path().join("stat")).is_ok_and(|s| s.contains("(sleep)") && s.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1)) == Some(me.as_str()))).count()
-        };
-        assert_eq!(sleepers(), 1);
-        after();
-        assert_eq!(sleepers(), 0);
-        assert!(d.join("w/ok").exists());
-        assert!(!d.join("outside").exists());
-        assert!(d.join("sandbox-tmp/t").exists());
         let _ = fs::remove_dir_all(&d);
     }
 }

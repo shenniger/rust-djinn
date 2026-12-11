@@ -197,6 +197,10 @@ fn paired_job(file: Option<PathBuf>) -> ExitCode {
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // the Lean sandbox's reaper (`sandbox::reaper_main`): run a program, then end what it left behind
+    if args.first().map(|s| s == cargo_djinn::sandbox::REAPER_ARG).unwrap_or(false) {
+        return ExitCode::from(cargo_djinn::sandbox::reaper_main(&args[1..]).clamp(0, 255) as u8);
+    }
     if args.first().map(|s| s == "djinn").unwrap_or(false) {
         args.remove(0);
     }

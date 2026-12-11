@@ -572,12 +572,10 @@ pub fn local_states(ns: &str, proofs: &Path, timeout_secs: u64) -> Option<std::c
             kill_descendants(child.id());
             let _ = child.kill();
             let _ = child.wait();
-            crate::sandbox::after();
             return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     };
-    crate::sandbox::after();
     let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let mut bad_lines: Vec<usize> = Vec::new();
     for l in output.lines() {

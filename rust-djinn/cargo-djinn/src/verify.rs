@@ -1709,10 +1709,16 @@ pub(crate) fn lake_knobs() -> Vec<(&'static str, String)> {
 
 /// Apply [`lean_threads`] to a `lake` command; the note for the log, when a limit was set.
 pub(crate) fn limit_lake(cmd: &mut Command) -> Option<String> {
-    if cmd.get_program() != "lake" {
+    // `lake ARGS`, or the sandbox's `REAPER REAPER_ARG lake ARGS` (`crate::sandbox`)
+    let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+    let lake_args: &[&std::ffi::OsStr] = if cmd.get_program() == "lake" {
+        &args
+    } else if args.len() >= 2 && args[0] == crate::sandbox::REAPER_ARG && args[1] == "lake" {
+        &args[2..]
+    } else {
         return None;
-    }
-    let build = matches!(cmd.get_args().next().and_then(|a| a.to_str()), Some("build" | "exe"));
+    };
+    let build = matches!(lake_args.first().and_then(|a| a.to_str()), Some("build" | "exe"));
     let (n, from) = lean_threads(build)?;
     cmd.env("LEAN_NUM_THREADS", n.to_string());
     Some(format!("LEAN_NUM_THREADS={n} from {from}"))
@@ -1849,13 +1855,13 @@ pub(crate) fn run_capture(cmd: &mut Command, what: &str, log: &mut Log) -> Resul
     Ok((status.success(), text))
 }
 
-/// Step 6 of the gate: the library (the proofs) and `<NS>.Statements` (the obligations' statements
-/// without the proofs; it imports only Spec, Code and Vocab) in ONE `lake build <NS>
-/// <NS>.Statements`, not two runs one after the other: Lake schedules both module graphs in one job
-/// pool, so Statements elaborates while the proofs build. Same targets as before: `<NS>` is the
-/// lakefile's only (default) `lean_lib`. A failure names what failed, from Lake's closing list of failed
-/// targets: `FAIL: lake build (statements)` when only Statements failed, `FAIL: lake build`
-/// otherwise (a module both import, or the proofs), with every `error:` block of the run.
+/// Step 6 of the gate, in the sandbox (`crate::sandbox`): first `<NS>.Statements` alone (the
+/// obligations' statements without the proofs; it imports only the generated Spec, Code and Vocab,
+/// so no implementer file is elaborated), whose build outputs are then fingerprinted; then the
+/// library (the proofs) in `lake build <NS> <NS>.Statements`, after which those outputs must be
+/// unchanged. `<NS>` is the lakefile's only (default) `lean_lib`. A failure names what failed:
+/// `FAIL: lake build (statements)` when the first build failed, otherwise from Lake's closing list
+/// of failed targets (`FAIL: lake build`), with every `error:` block of the run.
 pub(crate) fn lake_build_with_statements(cfg: &Config, log: &mut Log) -> Result<String, String> {
     let st = format!("{}.Statements", cfg.ns);
     // the kernel audit (`audit_kernel`): the proofs module instead of the library, whose root
@@ -1867,9 +1873,7 @@ pub(crate) fn lake_build_with_statements(cfg: &Config, log: &mut Log) -> Result<
     let build = cfg.proofs.join(".lake").join("build");
     let modules = crate::sandbox::import_closure(&cfg.proofs, &cfg.ns, &st)?;
     let mut a = crate::sandbox::lake(&cfg.proofs, std::slice::from_ref(&build), &cfg.state_dir())?;
-    let r = run_capture(a.args(["build", &st]), &format!("lake build {st} (the statements and the generated modules, before any proof)"), log);
-    crate::sandbox::after();
-    let (ok, text_a) = r?;
+    let (ok, text_a) = run_capture(a.args(["build", &st]), &format!("lake build {st} (the statements and the generated modules, before any proof)"), log)?;
     if !ok {
         let msg = lake_failure(&text_a, &cfg.ns);
         let body = msg.split_once('\n').map(|(_, b)| b).unwrap_or("");
@@ -1877,9 +1881,7 @@ pub(crate) fn lake_build_with_statements(cfg: &Config, log: &mut Log) -> Result<
     }
     let trusted = crate::sandbox::TrustedOutputs::take(&build, modules)?;
     let mut b = crate::sandbox::lake(&cfg.proofs, std::slice::from_ref(&build), &cfg.state_dir())?;
-    let r = run_capture(b.args(["build", &main, &st]), &format!("lake build {main} {st} (the proofs and, alongside, the statements)"), log);
-    crate::sandbox::after();
-    let (ok, text) = r?;
+    let (ok, text) = run_capture(b.args(["build", &main, &st]), &format!("lake build {main} {st} (the proofs and, alongside, the statements)"), log)?;
     trusted.check(&build, &cfg.ns)?;
     if ok {
         return Ok(text);
@@ -2184,9 +2186,7 @@ fn quick_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Result<bool,
         let lowered = translate_names(cfg).map_err(|e| stage("specification", e))?;
         let audit_rel = format!("{}/Audit.lean", cfg.ns);
         let mut cmd = audit_command(cfg, &audit_rel, "statements").map_err(|e| stage("axiom audit", e))?;
-        let out = run(&mut cmd, "axiom audit (statements)", log);
-        crate::sandbox::after();
-        let out = out.map_err(|e| stage("axiom audit", e))?;
+        let out = run(&mut cmd, "axiom audit (statements)", log).map_err(|e| stage("axiom audit", e))?;
         let bad: Vec<String> = out
             .lines()
             .filter_map(|l| l.strip_prefix("djinn-audit "))
@@ -2821,9 +2821,7 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let phases: &[&str] = if replay { &["statements", "replay"] } else { &["statements"] };
     for phase in phases {
         let mut cmd = audit_command(cfg, &audit_rel, phase).map_err(|e| stage("axiom audit", e))?;
-        let out = run(&mut cmd, &format!("axiom audit ({phase})"), log);
-        crate::sandbox::after();
-        let out = out.map_err(|e| stage("axiom audit", e))?;
+        let out = run(&mut cmd, &format!("axiom audit ({phase})"), log).map_err(|e| stage("axiom audit", e))?;
         audit.push_str(&out);
         if !audit.ends_with('\n') {
             audit.push('\n');

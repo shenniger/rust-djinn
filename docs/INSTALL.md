@@ -148,6 +148,16 @@ cp -R tools/aeneas/backends/lean/.lake/packages ~/.cache/djinn/lake-packages
 A different location can be given as `lake_packages` in the crate metadata
 or as `DJINN_LAKE_PACKAGES`.
 
+`verify` builds the proofs in a sandbox: elaborating Lean runs code (the
+proofs' tactics), so `lake` may write only the project's `.lake/build` (the
+audit nothing), reach no network, and leave no process behind. On Linux this
+is Landlock (kernel 5.13 or later, with `landlock` in the kernel's `lsm=`
+list, as on current Ubuntu, Debian and Fedora kernels; no privileges needed,
+and it works inside a container or bubblewrap); without it `verify` fails.
+Elsewhere (macOS) the proofs build unconfined, with a warning. The package
+cache is only read during `verify`, so it must be complete beforehand (the
+`cp` above, or a `lake exe cache get` in the backend).
+
 ### Z3
 
 `cargo djinn smoke-test` and the editor's as-you-type lint run bounded checks
