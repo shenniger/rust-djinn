@@ -1431,10 +1431,16 @@ fn slot_dir(cfg: &Config) -> PathBuf {
 /// depth), the manifest (the jail's is written instead), `bench-data` (linked, not copied) and the solution (the
 /// runner's own is put there). Everything else, `build.rs` and files read by `include_bytes!` / `include_str!`
 /// outside `src/` among them, is what the crate builds from, as the unpaired runner (built in place) sees it.
+/// Also left out: hand backups beside the sources (`bench.rs.before-...`, never compiled) and, unless this is the
+/// held-out build (`bench --heldout`), the crate's `heldout_paths`: the slot lies in the crate's state directory,
+/// which an optimize jail can reach.
 pub(crate) fn slot_skip(cfg: &Config, rel: &Path) -> bool {
     let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let top = rel.components().count() == 1;
-    (top && matches!(name.as_str(), "target" | ".djinnscratch" | "Cargo.toml" | "bench-data")) || matches!(name.as_str(), ".git" | ".lake" | "node_modules") || rel == Path::new(&cfg.sol_rel()) || cfg.crate_dir.join(rel) == cfg.state_dir()
+    let backup = rel.starts_with("src") && (name.contains(".before-") || name.ends_with(".bak") || name.ends_with(".orig") || name.ends_with('~'));
+    let heldout_build = cfg.bench.is_some() && cfg.bench == cfg.bench_heldout;
+    let held = !heldout_build && cfg.heldout_paths.iter().any(|h| rel.starts_with(h));
+    (top && matches!(name.as_str(), "target" | ".djinnscratch" | "Cargo.toml" | "bench-data")) || matches!(name.as_str(), ".git" | ".lake" | "node_modules") || rel == Path::new(&cfg.sol_rel()) || cfg.crate_dir.join(rel) == cfg.state_dir() || backup || held
 }
 
 /// Make the file `dst` a copy of `src`, unless it holds the same bytes already (cargo's fingerprints go by
