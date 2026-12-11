@@ -372,45 +372,41 @@ fn hash_models() -> Vec<(String, String)> {
 pub fn check_hashing(files: &[(String, String)]) -> Result<(), String> {
     const PREFIX: &str = "std.collections.hash.map.HashMap";
     let scalar = |t: &str| HASH_SCALARS.iter().map(|(_, l)| *l).find(|l| *l == t);
-    // whitespace-separated terms, a parenthesized group being one term
-    fn terms(text: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut cur = String::new();
-        let mut depth = 0usize;
-        for c in text.chars() {
-            match c {
-                '(' => {
-                    if depth == 0 && !cur.is_empty() {
-                        out.push(std::mem::take(&mut cur));
+    // the term at byte `i` of `text` (after blanks): a parenthesized group, whitespace inside it
+    // collapsed, or a run of characters up to a blank or a bracket; `None` where no argument
+    // follows (a closing bracket, a `,`, the end): the operation is not applied to it
+    fn term_at(text: &str, mut i: usize) -> Option<(String, usize)> {
+        let b = text.as_bytes();
+        while i < b.len() && (b[i] as char).is_ascii_whitespace() {
+            i += 1;
+        }
+        let rest = &text[i..];
+        let c = rest.chars().next()?;
+        if c == '(' {
+            let mut depth = 0usize;
+            for (k, ch) in rest.char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            let g = rest[..=k].split_whitespace().collect::<Vec<_>>().join(" ");
+                            return Some((g, i + k + 1));
+                        }
                     }
-                    depth += 1;
-                    cur.push(c);
+                    _ => {}
                 }
-                ')' => {
-                    cur.push(c);
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                }
-                c if c.is_whitespace() && depth == 0 => {
-                    if !cur.is_empty() {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                }
-                c if c.is_whitespace() => {
-                    if !cur.ends_with(' ') {
-                        cur.push(' ');
-                    }
-                }
-                _ => cur.push(c),
             }
+            return None;
         }
-        if !cur.is_empty() {
-            out.push(cur);
+        let stop = |ch: char| ch.is_whitespace() || "()[]{}⟨⟩,;".contains(ch);
+        if stop(c) {
+            return None;
         }
-        out
+        let len = rest.find(stop).unwrap_or(rest.len());
+        Some((rest[..len].to_string(), i + len))
     }
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == '\'' || ch == '!' || ch == '?' || ch == '@';
     let mut bad = Vec::new();
     for (name, text) in files {
         for (what, allowed) in [("{impl core::hash::Hasher for ", "std::hash::random::DefaultHasher}"), ("{impl core::hash::BuildHasher<", "std::hash::random::DefaultHasher> for std::hash::random::RandomState}")] {
@@ -421,14 +417,32 @@ pub fn check_hashing(files: &[(String, String)]) -> Result<(), String> {
                 }
             }
         }
-        let ts = terms(text);
-        for (k, t) in ts.iter().enumerate() {
-            let Some(op) = t.trim_start_matches('@').strip_prefix(PREFIX) else { continue };
-            let arg = |n: usize| ts.get(k + n).map(|s| s.as_str()).unwrap_or("");
-            let ok = if t.starts_with('@') {
-                false
-            } else {
-                match op {
+        // every mention of the map's names, wherever it stands (inside parentheses, an
+        // anonymous constructor, a `fun`), with the arguments that follow it
+        for (i, _) in text.match_indices(PREFIX) {
+            // a longer name ending in these letters is another name; `@` makes the instances
+            // explicit arguments: refused below
+            let before = text[..i].chars().next_back();
+            if before.is_some_and(|c| ident(c) && c != '@') {
+                continue;
+            }
+            let explicit = before == Some('@');
+            let name_end = i + text[i..].find(|c: char| !ident(c)).unwrap_or(text.len() - i);
+            let op = &text[i + PREFIX.len()..name_end];
+            let mut args: Vec<String> = Vec::new();
+            let mut at = name_end;
+            for _ in 0..6 {
+                match term_at(text, at) {
+                    Some((t, next)) => {
+                        args.push(t);
+                        at = next;
+                    }
+                    None => break,
+                }
+            }
+            let arg = |n: usize| args.get(n - 1).map(|s| s.as_str()).unwrap_or("");
+            let ok = !explicit
+                && match op {
                     // the type itself, and the operations without the key's instances
                     "" | ".len" | ".is_empty" => true,
                     "KVRandomStateGlobal.new" => arg(1).strip_prefix("Std.").and_then(scalar).is_some(),
@@ -437,25 +451,23 @@ pub fn check_hashing(files: &[(String, String)]) -> Result<(), String> {
                         match arg(1).strip_prefix("core.cmp.Eq").and_then(scalar) {
                             None => false,
                             Some(k_) => {
-                                let want: Vec<String> = [
+                                let want = [
                                     format!("core.cmp.Eq{k_}"),
                                     format!("{k_}.Insts.CoreHashHash"),
                                     "std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher".to_string(),
                                     format!("(core.borrow.Borrow.Blanket Std.{k_})"),
                                     format!("{k_}.Insts.CoreHashHash"),
                                     format!("core.cmp.Eq{k_}"),
-                                ]
-                                .to_vec();
+                                ];
                                 (1..=n).all(|i| arg(i) == want[i - 1])
                             }
                         }
                     }
                     _ => false,
-                }
-            };
+                };
             if !ok {
-                let shown: Vec<&str> = (0..4).map(|i| arg(i)).collect();
-                bad.push(format!("{name}: `{}`: a `HashMap` is modeled only with keys of a scalar type and the standard library's `Eq`, `Hash` and `RandomState` (the association list agrees with Rust's map only for those)", shown.join(" ").trim()));
+                let shown = format!("{}{} {}", if explicit { "@" } else { "" }, &text[i..name_end], args.iter().take(3).cloned().collect::<Vec<_>>().join(" "));
+                bad.push(format!("{name}: `{}`: a `HashMap` is modeled only with keys of a scalar type and the standard library's `Eq`, `Hash` and `RandomState` (the association list agrees with Rust's map only for those)", shown.trim()));
             }
         }
     }
@@ -593,6 +605,11 @@ mod tests {
         }
         let ok = "let b ← std.collections.hash.map.HashMap.contains_key core.cmp.EqU64\n  U64.Insts.CoreHashHash\n  std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher\n  (core.borrow.Borrow.Blanket Std.U64) U64.Insts.CoreHashHash\n  core.cmp.EqU64 seen k\nlet (_, m) ← std.collections.hash.map.HashMap.insert core.cmp.EqU64 U64.Insts.CoreHashHash std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher seen k true\nlet m ← std.collections.hash.map.HashMapKVRandomStateGlobal.new Std.U64 Bool\nlet n ← std.collections.hash.map.HashMap.len m\n/-- [std::hash::random::{impl core::hash::Hasher for std::hash::random::DefaultHasher}] -/";
         assert_eq!(super::check_hashing(&[("Funs.lean".into(), ok.into())]), Ok(()));
+        // the lawful call parenthesized, as Aeneas prints a call in argument position
+        let paren = "let (_, m) ← (std.collections.hash.map.HashMap.insert core.cmp.EqU64 U64.Insts.CoreHashHash\n    std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher seen k true)\nlet b ← f (std.collections.hash.map.HashMap.contains_key core.cmp.EqU32 U32.Insts.CoreHashHash std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher (core.borrow.Borrow.Blanket\n Std.U32) U32.Insts.CoreHashHash core.cmp.EqU32 m k)";
+        assert_eq!(super::check_hashing(&[("Funs.lean".into(), paren.into())]), Ok(()));
+        // a name that merely ends in the map's is another name
+        assert_eq!(super::check_hashing(&[("Funs.lean".into(), "def my.std.collections.hash.map.HashMap.insert := 0".into())]), Ok(()));
         for bad in [
             "std.collections.hash.map.HashMap.insert K.Insts.CoreCmpEq K.Insts.CoreHashHash std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher m k v",
             "std.collections.hash.map.HashMapKVRandomStateGlobal.new solution.K I32",
@@ -601,6 +618,13 @@ mod tests {
             "@std.collections.hash.map.HashMap.insert U64 Bool S A H core.cmp.EqU64 U64.Insts.CoreHashHash i m k v",
             "/-- [clampdemo::solution::{impl core::hash::Hasher for clampdemo::solution::Probe}::write] -/",
             "/-- [x::{impl core::hash::BuildHasher<x::P> for x::S}] -/",
+            // a call inside parentheses, an anonymous constructor or a lambda is still a call
+            "let r ← (std.collections.hash.map.HashMap.insert K.Insts.CoreCmpEq K.Insts.CoreHashHash std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher m k v)",
+            "ok ⟨std.collections.hash.map.HashMap.insert K.Insts.CoreCmpEq K.Insts.CoreHashHash std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher m k v, 0⟩",
+            "let f := (fun m => std.collections.hash.map.HashMap.get corecmpEqInst h b br h2 e m q)",
+            // partially applied: the instances come from elsewhere
+            "let ins := (std.collections.hash.map.HashMap.insert core.cmp.EqU64)",
+            "(@std.collections.hash.map.HashMap.insert U64 Bool)",
         ] {
             assert!(super::check_hashing(&[("Funs.lean".into(), bad.into())]).is_err(), "{bad}");
         }
