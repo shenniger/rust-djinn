@@ -2,11 +2,17 @@
 //! implementer's Lean files, and elaboration runs code (tactics, elaborators, `#eval`), so that code
 //! must not reach anything the verdict rests on.
 //!
-//! The sandbox is Landlock (Linux 5.13 and later, unprivileged, and usable inside another sandbox
-//! such as bubblewrap): the whole file system readable, writable only where a step must write (the
-//! proof project's `.lake/build` for a build, nothing for the axiom audit; and a private temporary
-//! directory), no TCP (Landlock ABI 4), no abstract Unix sockets and no signals to processes outside
-//! it (ABI 6), and nothing it starts outlives it: the command runs under a reaper (this binary,
+//! The sandbox is Landlock and a seccomp filter (Linux 5.13 and later, unprivileged, usable inside
+//! another sandbox such as bubblewrap). Files: readable only the system's directories (`/usr`,
+//! `/etc`, `/proc`, ...), the Lean toolchain (`~/.elan`), git's configuration, the proof project,
+//! its package cache and the Aeneas backend (`lean_reads`, `system_reads`): not the crate's sources,
+//! its benchmark data or anything else in the home directory; writable only where a step must write
+//! (the proof project's `.lake/build` and `.lake/config` for a build, `.lake/config` for the axiom
+//! audit; and a private temporary directory). Network: no TCP connect or bind (Landlock ABI 4), and
+//! no socket of any family but `AF_UNIX` (the seccomp filter: no UDP, so no DNS, no ICMP, raw,
+//! packet or netlink sockets, no `io_uring`); Unix-domain sockets stay usable, abstract ones only
+//! within the sandbox (ABI 6). No signals to processes outside it (ABI 6), and nothing it starts
+//! outlives it: the command runs under a reaper (this binary,
 //! `REAPER_ARG`), sandboxed too, that is its descendants' subreaper and kills whatever is left
 //! once the command ends. The generated modules (the specification, the translated
 //! code, the obligations' statements) are built first, before any implementer file is elaborated;
@@ -67,7 +73,7 @@ mod landlock {
     /// A ruleset: everything readable and executable, `writable` writable (directories, or single
     /// files such as `/dev/null`), TCP and (ABI 6) abstract sockets and signals out of reach. Built in
     /// the parent; the child only enforces it (`enforce`).
-    pub fn ruleset(writable: &[&Path]) -> Result<OwnedFd, String> {
+    pub fn ruleset(readable: &[&Path], writable: &[&Path]) -> Result<OwnedFd, String> {
         let abi = abi();
         if abi < 1 {
             return Err("Landlock is not available (Linux 5.13 or later with Landlock enabled in the kernel's `lsm=` list)".into());
@@ -108,19 +114,65 @@ mod landlock {
             }
             Ok(())
         };
-        add(Path::new("/"), FS_EXECUTE | FS_READ_FILE | FS_READ_DIR)?;
+        for r in readable {
+            // a directory the host lacks (`/lib32`, say) is simply not there to read
+            if r.exists() {
+                add(r, FS_EXECUTE | FS_READ_FILE | FS_READ_DIR)?;
+            }
+        }
         for w in writable {
             add(w, fs_all)?;
         }
         Ok(ruleset)
     }
 
-    /// In the child, between fork and exec: no new privileges, then the ruleset. Only system
-    /// calls (async-signal-safe).
-    pub fn enforce(ruleset: i32) -> std::io::Result<()> {
-        // SAFETY: plain system calls on integers
+    /// The seccomp filter (classic BPF): `socket` and `socketpair` only for `AF_UNIX`, no
+    /// `io_uring` (whose operations open sockets past the filter), no x32 system calls, nothing
+    /// for another architecture; everything else allowed. A refused call fails with `EACCES`.
+    /// Landlock (ABI 4) refuses TCP; this refuses every other network socket: UDP (DNS),
+    /// ICMP, raw and packet sockets, netlink.
+    pub fn socket_filter() -> Vec<libc::sock_filter> {
+        #[cfg(target_arch = "x86_64")]
+        const ARCH: u32 = 0xc000_003e; // AUDIT_ARCH_X86_64
+        #[cfg(target_arch = "aarch64")]
+        const ARCH: u32 = 0xc000_00b7; // AUDIT_ARCH_AARCH64
+        const LD_W_ABS: u16 = 0x20;
+        const JEQ_K: u16 = 0x15;
+        const JGE_K: u16 = 0x35;
+        const RET_K: u16 = 0x06;
+        const ALLOW: u32 = 0x7fff_0000;
+        const KILL_PROCESS: u32 = 0x8000_0000;
+        const ERRNO: u32 = 0x0005_0000 | libc::EACCES as u32;
+        // `struct seccomp_data`: nr at 0, arch at 4, args[0] (low half, little-endian) at 16
+        let f = |code: u16, jt: u8, jf: u8, k: u32| libc::sock_filter { code, jt, jf, k };
+        vec![
+            f(LD_W_ABS, 0, 0, 4),                                // 0: arch
+            f(JEQ_K, 1, 0, ARCH),                                // 1
+            f(RET_K, 0, 0, KILL_PROCESS),                        // 2: another architecture's calls
+            f(LD_W_ABS, 0, 0, 0),                                // 3: nr
+            f(JGE_K, 6, 0, 0x4000_0000),                         // 4: x32 -> 11
+            f(JEQ_K, 5, 0, libc::SYS_io_uring_setup as u32),     // 5: -> 11
+            f(JEQ_K, 2, 0, libc::SYS_socket as u32),             // 6: -> 9
+            f(JEQ_K, 1, 0, libc::SYS_socketpair as u32),         // 7: -> 9
+            f(RET_K, 0, 0, ALLOW),                               // 8
+            f(LD_W_ABS, 0, 0, 16),                               // 9: the domain
+            f(JEQ_K, 1, 0, libc::AF_UNIX as u32),                // 10: -> 12
+            f(RET_K, 0, 0, ERRNO),                               // 11
+            f(RET_K, 0, 0, ALLOW),                               // 12
+        ]
+    }
+
+    /// In the child, between fork and exec: no new privileges, the seccomp filter `filter`, then
+    /// the ruleset. Only system calls (async-signal-safe).
+    pub fn enforce(ruleset: i32, filter: &libc::sock_fprog) -> std::io::Result<()> {
+        const PR_SET_SECCOMP: libc::c_int = 22;
+        const SECCOMP_MODE_FILTER: libc::c_ulong = 2;
+        // SAFETY: plain system calls; `filter` points at a program that outlives the call
         unsafe {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, filter as *const libc::sock_fprog) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             if libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32) != 0 {
@@ -190,12 +242,52 @@ pub(crate) fn lake(proofs: &Path, writable: &[PathBuf], tmp_parent: &Path) -> Re
     }
     let mut w = writable.to_vec();
     w.push(config);
-    sandboxed(&exe, "lake", proofs, &w, tmp_parent)
+    sandboxed(&exe, "lake", proofs, &lean_reads(proofs), &w, tmp_parent)
+}
+
+/// What a Lean build of the project `proofs` reads besides the system: the project itself, its
+/// package cache (`.lake/packages`, a link to the shared cache) and the Aeneas backend its
+/// lakefile requires, each as the real directories behind any link (and the links among their
+/// packages), and git's configuration (Lake asks git about the packages).
+fn lean_reads(proofs: &Path) -> Vec<PathBuf> {
+    let mut out = vec![proofs.to_path_buf()];
+    let mut roots = vec![proofs.join(".lake").join("packages")];
+    if let Some(req) = fs::read_to_string(proofs.join("lakefile.lean")).ok().and_then(|t| {
+        t.lines().find_map(|l| l.trim_start().strip_prefix("require aeneas from \"").and_then(|r| r.split('"').next()).map(|r| r.to_string()))
+    }) {
+        let backend = proofs.join(req);
+        roots.push(backend.join(".lake").join("packages"));
+        roots.push(backend);
+    }
+    for r in roots {
+        let Ok(c) = r.canonicalize() else { continue };
+        for e in fs::read_dir(&c).into_iter().flatten().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_symlink()) {
+                out.extend(e.path().canonicalize().ok());
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The system's directories and the toolchain, readable by every sandboxed program.
+fn system_reads(reaper: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/proc", "/sys", "/dev", "/opt"].iter().map(PathBuf::from).collect();
+    out.extend(reaper.canonicalize().ok());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let elan = std::env::var_os("ELAN_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".elan")));
+    out.extend(elan.and_then(|e| e.canonicalize().ok()));
+    if let Some(h) = home {
+        out.extend([h.join(".gitconfig"), h.join(".config").join("git")].into_iter().filter(|p| p.exists()));
+    }
+    out
 }
 
 /// `program`, run in `cwd` in the sandbox (see `lake`) under the reaper `reaper` (this binary, as
-/// `reaper REAPER_ARG program ARGS…`: arguments added to the command go to `program`).
-pub fn sandboxed(reaper: &Path, program: &str, cwd: &Path, writable: &[PathBuf], tmp_parent: &Path) -> Result<Command, String> {
+/// `reaper REAPER_ARG program ARGS…`: arguments added to the command go to `program`). It may
+/// read the system's directories (`system_reads`) and `readable`, and write `writable`.
+pub fn sandboxed(reaper: &Path, program: &str, cwd: &Path, readable: &[PathBuf], writable: &[PathBuf], tmp_parent: &Path) -> Result<Command, String> {
     for w in writable {
         fs::create_dir_all(w).map_err(|e| format!("{}: {e}", w.display()))?;
     }
@@ -220,15 +312,21 @@ pub fn sandboxed(reaper: &Path, program: &str, cwd: &Path, writable: &[PathBuf],
         let mut w: Vec<&Path> = writable.iter().map(|p| p.as_path()).collect();
         w.push(&tmp);
         w.push(Path::new("/dev/null"));
-        let ruleset = landlock::ruleset(&w).map_err(|e| format!("the Lean sandbox cannot be made: {e}; verify runs the proofs' Lean only under Landlock"))?;
+        let mut r = system_reads(reaper);
+        r.extend(readable.iter().cloned());
+        let r: Vec<&Path> = r.iter().map(|p| p.as_path()).collect();
+        let ruleset = landlock::ruleset(&r, &w).map_err(|e| format!("the Lean sandbox cannot be made: {e}; verify runs the proofs' Lean only under Landlock"))?;
         cmd.env("TMPDIR", &tmp);
         let fd = ruleset.as_raw_fd();
-        // SAFETY: the closure makes only system calls (`landlock::enforce`); `ruleset` is moved
-        // into it, so the descriptor stays open until the command is dropped
+        let filter = landlock::socket_filter();
+        // SAFETY: the closure makes only system calls (`landlock::enforce`); `ruleset` and the
+        // filter are moved into it, so the descriptor and the program stay alive until the
+        // command is dropped
         unsafe {
             cmd.pre_exec(move || {
                 let _keep = &ruleset;
-                landlock::enforce(fd)
+                let prog = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_ptr() as *mut libc::sock_filter };
+                landlock::enforce(fd, &prog)
             });
         }
     }

@@ -149,11 +149,16 @@ A different location can be given as `lake_packages` in the crate metadata
 or as `DJINN_LAKE_PACKAGES`.
 
 `verify` builds the proofs in a sandbox: elaborating Lean runs code (the
-proofs' tactics), so `lake` may write only the project's `.lake/build` (the
-audit nothing), reach no network, and leave no process behind. On Linux this
-is Landlock (kernel 5.13 or later, with `landlock` in the kernel's `lsm=`
-list, as on current Ubuntu, Debian and Fedora kernels; no privileges needed,
-and it works inside a container or bubblewrap); without it `verify` fails.
+proofs' tactics), so `lake` may read only the system's directories, the Lean
+toolchain, git's configuration, the proof project, its package cache and the
+Aeneas backend; may write only the project's `.lake/build` and `.lake/config`
+(the audit only `.lake/config`) and a private temporary directory; may open
+no socket but a Unix-domain one (no TCP, UDP or DNS, ICMP, raw or netlink
+socket); and leaves no process behind. On Linux this is Landlock and a seccomp
+filter (kernel 5.13 or later, with `landlock` in the kernel's `lsm=` list, as
+on current Ubuntu, Debian and Fedora kernels; TCP is refused from Landlock ABI
+4, kernel 6.7, and by the filter on any kernel; no privileges needed, and it
+works inside a container or bubblewrap); without Landlock `verify` fails.
 Elsewhere (macOS) the proofs build unconfined, with a warning. The package
 cache is only read during `verify`, so it must be complete beforehand (the
 `cp` above, or a `lake exe cache get` in the backend).
