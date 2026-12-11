@@ -14,6 +14,21 @@ use crate::config::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Set (to the jail's directory) in the environment of an agent and of the jail's scripts: a
+/// command run there is jailed whatever manifest it is given (`jailed`).
+pub const JAIL_ENV: &str = "DJINN_JAIL";
+
+/// Does this process run for a jail: an agent's environment (`JAIL_ENV`), a jail's manifest
+/// (`in_jail`), or a manifest or working directory inside a crate's jails?
+pub fn jailed(cfg_in_jail: bool, manifest: &Path) -> bool {
+    let in_jails = |p: &Path| {
+        let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let c: Vec<_> = p.components().map(|c| c.as_os_str().to_owned()).collect();
+        c.iter().position(|x| x == ".djinnscratch").is_some_and(|i| c[i + 1..].iter().any(|x| x == "jails"))
+    };
+    cfg_in_jail || std::env::var_os(JAIL_ENV).is_some_and(|v| !v.is_empty()) || in_jails(manifest) || std::env::current_dir().is_ok_and(|d| in_jails(&d))
+}
+
 pub fn jails_dir(cfg: &Config) -> PathBuf {
     cfg.state_dir().join("jails")
 }
@@ -275,7 +290,9 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     if let Some(d) = crate::expand::driver(cfg) {
         env_defaults.push(("DJINN_EXPAND".into(), d.to_string_lossy().into_owned()));
     }
-    let knobs: String = env_defaults.iter().map(|(k, v)| format!("{k}=\"${{{k}:-{v}}}\" ")).collect();
+    let mut knobs: String = env_defaults.iter().map(|(k, v)| format!("{k}=\"${{{k}:-{v}}}\" ")).collect();
+    // the jail's scripts run jailed, whatever `--manifest-path` they are given (`jailed`)
+    knobs.push_str(&format!("{JAIL_ENV}='{}' ", dir.display().to_string().replace('\'', "'\\''")));
     let script = |cmd: &str| {
         if cmd == "expand" {
             return format!(
@@ -310,7 +327,7 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     // `./bench` times the jail's own copy (its Cargo.toml has absolute paths)
     // the optimizer's DJINN_BENCH_TIMEOUT holds for the agent's runs too
     let limit = crate::bench::timeout().map(|l| format!("DJINN_BENCH_TIMEOUT={l} ")).unwrap_or_default();
-    let bench = format!("#!/bin/sh\n# time the performance workload of this jail's copy of the crate\n{limit}exec '{}' bench --backend {}{} --manifest-path '{}/Cargo.toml' \"$@\"\n", bin.display(), cfg.backend.name(), feat_sh, dir.display());
+    let bench = format!("#!/bin/sh\n# time the performance workload of this jail's copy of the crate\n{limit}{JAIL_ENV}='{}' exec '{}' bench --backend {}{} --manifest-path '{}/Cargo.toml' \"$@\"\n", dir.display().to_string().replace('\'', "'\\''"), bin.display(), cfg.backend.name(), feat_sh, dir.display());
     fs::write(dir.join("bench"), bench).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {

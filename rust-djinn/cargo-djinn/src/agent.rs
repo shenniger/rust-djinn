@@ -842,6 +842,9 @@ Option instead), then continue. The failure:\n{e}", x.map(|x| format!("{x}\n\n")
         cmd.env("LEAN_NUM_THREADS", n.to_string());
     }
     cmd.envs(opts.agent_env.iter().map(|(k, v)| (k, v)));
+    // set last (no agent environment overrides it): everything the agent runs knows it runs in a
+    // jail, whatever manifest it names (`cargo djinn bench --heldout` refuses there)
+    cmd.env(crate::jail::JAIL_ENV, &jail);
     if opts.background {
         use std::os::unix::process::CommandExt;
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -1164,6 +1167,9 @@ pub fn run_foreground_with(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, 
         cmd.env("LEAN_NUM_THREADS", n.to_string());
     }
     cmd.envs(opts.agent_env.iter().map(|(k, v)| (k, v)));
+    // set last (no agent environment overrides it): everything the agent runs knows it runs in a
+    // jail, whatever manifest it names (`cargo djinn bench --heldout` refuses there)
+    cmd.env(crate::jail::JAIL_ENV, &jail);
     cmd.process_group(0);
     cmd.env("DJINN_DRIVER_PID", std::process::id().to_string());
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

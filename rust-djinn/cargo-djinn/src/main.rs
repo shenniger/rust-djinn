@@ -522,14 +522,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // a jail, decided by where the command runs (an agent's environment, a path inside a crate's
+    // jails), not only by the manifest named: `./bench --manifest-path <real crate> --heldout`
+    // from a jail is still a jail
+    let jailed = cargo_djinn::jail::jailed(cfg.in_jail, &manifest);
+    if jailed && (heldout || bench_override.is_some()) {
+        eprintln!("error: {} from a jail: the held-out set (and any workload but the crate's own) is measured from the real crate only, never from a jail: `optimize` must not see it", if heldout { "--heldout" } else { "--bench" });
+        return ExitCode::from(2);
+    }
     if let Some(b) = bench_override {
         cfg.bench = Some(b);
     }
     if heldout {
-        if cfg.in_jail {
-            eprintln!("error: the held-out set is measured from the real crate only, never from a jail: `optimize` must not see it");
-            return ExitCode::from(2);
-        }
         match cfg.bench_heldout.clone() {
             Some(h) => {
                 cfg.bench = Some(h);
