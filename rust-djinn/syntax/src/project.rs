@@ -583,7 +583,8 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
     // the crate's own build inputs: the manifest, the lock file, the build script and everything under `src/`
     // (the specification, the drivers, the module that includes the solution): any of them can change what
     // the gate-checked build compiles, so a change to any is a change to what was verified
-    crate_inputs(crate_dir, &mut files)?;
+    let mut included_names = std::collections::HashMap::new();
+    crate_inputs(crate_dir, &mut files, &mut included_names)?;
     walk(solution, &|_| false, &mut files)?;
     // the solution may lie inside the proof project (a `proofs` setting): not twice
     walk(proofs, &|p: &Path| p == solution || backend.is_generated(proofs, ns, p), &mut files)?;
@@ -592,11 +593,11 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
     let proof_src = proofs.join("src");
     let mut rel: Vec<(String, std::path::PathBuf)> = Vec::new();
     for f in files {
-        // a file outside the crate (one `src/` includes) by its absolute path
-        let canon_crate = crate_dir.canonicalize().ok();
-        let r = match f.strip_prefix(crate_dir).ok().or_else(|| canon_crate.as_deref().and_then(|c| f.strip_prefix(c).ok())).ok_or(()) {
-            Ok(r) => rel_slash(r),
-            Err(_) => f.to_str().filter(|s| !s.contains('\n') && !s.contains('\r')).map(|s| s.to_string()),
+        // a file `src/` includes from outside it: by the path the source names it with
+        // (`crate_inputs`), so that a copy of the crate with the same layout records the same
+        let r = match included_names.get(&f) {
+            Some(n) => Some(n.clone()),
+            None => rel_slash(f.strip_prefix(crate_dir).unwrap_or(&f)),
         }
         .ok_or_else(|| format!("{}: the path is not UTF-8 or holds a newline", f.display()))?;
         rel.push((r, f));
@@ -635,7 +636,7 @@ pub const EVIDENCE_VERSION: &str = "sha256v1";
 /// in from outside `src/` by a literal path (`#[path = "…"]`, `include!`, `include_str!`, `include_bytes!`;
 /// `included_files`). A link under `src/` (shared glue, say) counts with the bytes it leads to, as rustc
 /// reads them; a directory reached twice through links is walked once.
-fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>, names: &mut std::collections::HashMap<std::path::PathBuf, String>) -> Result<(), String> {
     for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
         let p = crate_dir.join(f);
         match fs::metadata(&p) {
@@ -673,21 +674,31 @@ fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(
     if src.exists() {
         let first = out.len();
         walk(&src, &mut std::collections::HashSet::new(), out)?;
-        // and what those pull in from elsewhere, transitively
-        let canon_src = src.canonicalize().map_err(|e| format!("{}: {e}", src.display()))?;
+        // and what those pull in from elsewhere, transitively. A file is named as the source
+        // names it, resolved without following links (as rustc does): relative to the crate when
+        // the source's path is relative (`../other/src/shared.rs`, `heldout/workload.rs`),
+        // absolute when it is absolute; one under `src/` is already counted (through a link
+        // there too: `src/common.rs` leading into another crate)
         let mut todo: Vec<std::path::PathBuf> = out[first..].iter().filter(|f| f.extension().is_some_and(|x| x == "rs")).cloned().collect();
         let mut seen: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
         while let Some(f) = todo.pop() {
             let Ok(text) = fs::read_to_string(&f) else { continue };
-            for t in included_files(&f, &text) {
-                let Ok(c) = t.canonicalize() else { continue };
-                if c.starts_with(&canon_src) || !c.is_file() || !seen.insert(c.clone()) {
+            for (t, absolute) in included_files_as_written(&f, &text) {
+                let t = lexical(&t);
+                if t.starts_with(&src) || !t.is_file() {
                     continue;
                 }
-                if c.extension().is_some_and(|x| x == "rs") {
-                    todo.push(c.clone());
+                let Ok(c) = t.canonicalize() else { continue };
+                if !seen.insert(c) {
+                    continue;
                 }
-                out.push(c);
+                let name = if absolute { t.to_str().map(|s| s.to_string()) } else { rel_slash(&relative_to(crate_dir, &t)) };
+                let Some(name) = name else { return Err(format!("{}: the path is not UTF-8 or holds a newline", t.display())) };
+                if t.extension().is_some_and(|x| x == "rs") {
+                    todo.push(t.clone());
+                }
+                names.insert(t.clone(), name);
+                out.push(t);
             }
         }
     }
@@ -698,6 +709,46 @@ fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(
 /// "…"]` (in any attribute, `cfg_attr` included) and `include!`, `include_str!`, `include_bytes!`
 /// (raw identifiers too). A path built otherwise (`concat!`, `env!`) is not followed.
 pub fn included_files(file: &Path, text: &str) -> Vec<std::path::PathBuf> {
+    included_files_as_written(file, text).into_iter().map(|(p, _)| p).collect()
+}
+
+/// `p` with `.` dropped and each `..` taken against the component before it, without touching
+/// the file system (links are not followed: rustc resolves module paths the same way).
+fn lexical(p: &Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+/// `p` relative to `base` (both lexical): `..` for each component of `base` past their common
+/// prefix.
+fn relative_to(base: &Path, p: &Path) -> std::path::PathBuf {
+    let (b, q) = (lexical(base), lexical(p));
+    let bc: Vec<_> = b.components().collect();
+    let qc: Vec<_> = q.components().collect();
+    let common = bc.iter().zip(&qc).take_while(|(x, y)| x == y).count();
+    let mut out = std::path::PathBuf::new();
+    for _ in common..bc.len() {
+        out.push("..");
+    }
+    for c in &qc[common..] {
+        out.push(c.as_os_str());
+    }
+    out
+}
+
+/// `included_files`, each with whether the source wrote it as an absolute path.
+fn included_files_as_written(file: &Path, text: &str) -> Vec<(std::path::PathBuf, bool)> {
     let Ok(ts) = text.parse::<TokenStream>() else { return Vec::new() };
     let dir = file.parent().unwrap_or(Path::new("."));
     let lit = |t: Option<&TokenTree>| -> Option<String> {
@@ -733,7 +784,7 @@ pub fn included_files(file: &Path, text: &str) -> Vec<std::path::PathBuf> {
     }
     let mut names = Vec::new();
     scan(ts, false, &lit, &mut names);
-    names.into_iter().map(|n| dir.join(n)).collect()
+    names.into_iter().map(|n| (dir.join(&n), Path::new(&n).is_absolute())).collect()
 }
 
 /// `evidence`'s record, or `invalid: <why>` (which no recomputation matches).
@@ -989,6 +1040,33 @@ mod evidence_tests {
         // a report of the previous definition asks for a new verify
         assert_eq!(check_evidence("fnv1a64v2:0123456789abcdef:1\n0123456789abcdef djinn/solution/mod.rs", &ev(&d)), EvidenceCheck::Outdated);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn included_files_are_named_by_the_crates_layout() {
+        // two copies of a crate and its neighbour, at different places, same layout
+        let mk = |root: &Path| {
+            let _ = fs::remove_dir_all(root);
+            let c = root.join("impl").join("a");
+            fs::create_dir_all(c.join("djinn/solution")).unwrap();
+            fs::create_dir_all(c.join("src")).unwrap();
+            fs::create_dir_all(root.join("impl").join("b").join("src")).unwrap();
+            fs::write(c.join("djinn/solution/mod.rs"), "pub fn f() {}\n").unwrap();
+            fs::write(c.join("Cargo.toml"), "[package]\n").unwrap();
+            fs::write(c.join("src/lib.rs"), "#[path = \"../../b/src/shared.rs\"] mod shared;\n#[path = \"common.rs\"] mod common;\n").unwrap();
+            fs::write(root.join("impl/b/src/shared.rs"), "pub fn g() {}\n").unwrap();
+            fs::write(root.join("impl/b/src/common.rs"), "pub fn h() {}\n").unwrap();
+            // shared glue linked into src/: counted once, as src/common.rs
+            std::os::unix::fs::symlink(root.join("impl/b/src/common.rs"), c.join("src/common.rs")).unwrap();
+            c
+        };
+        let base = std::env::temp_dir().join(format!("djinn-evidence-layout-{}", std::process::id()));
+        let (c1, c2) = (mk(&base.join("one")), mk(&base.join("two/deeper")));
+        let e = |c: &Path| evidence(c, &c.join("djinn/solution"), &c.join("djinn/proofs"), "NS", Backend::Lean).unwrap();
+        let (e1, e2) = (e(&c1), e(&c2));
+        assert_eq!(rels(&e1), ["../b/src/shared.rs", "Cargo.toml", "djinn/solution/mod.rs", "src/common.rs", "src/lib.rs"]);
+        assert_eq!(e1.record, e2.record, "a byte-identical copy with the same layout records the same");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

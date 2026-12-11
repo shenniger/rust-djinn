@@ -251,6 +251,12 @@ pub(crate) fn lake(proofs: &Path, writable: &[PathBuf], tmp_parent: &Path) -> Re
 /// packages), and git's configuration (Lake asks git about the packages).
 fn lean_reads(proofs: &Path) -> Vec<PathBuf> {
     let mut out = vec![proofs.to_path_buf()];
+    // the project's Lake directory and its build output may be links to another volume:
+    // Landlock judges the real directory, so the real ones are named too
+    let lake = proofs.join(".lake");
+    for p in [lake.clone(), lake.join("build"), lake.join("config")] {
+        out.extend(p.canonicalize().ok());
+    }
     let mut roots = vec![proofs.join(".lake").join("packages")];
     if let Some(req) = fs::read_to_string(proofs.join("lakefile.lean")).ok().and_then(|t| {
         t.lines().find_map(|l| l.trim_start().strip_prefix("require aeneas from \"").and_then(|r| r.split('"').next()).map(|r| r.to_string()))
@@ -468,6 +474,19 @@ impl TrustedOutputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linked_lake_directory_is_readable() {
+        let d = std::env::temp_dir().join(format!("djinn-sandbox-lake-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("proofs")).unwrap();
+        fs::create_dir_all(d.join("elsewhere/lake/build")).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere/lake"), d.join("proofs/.lake")).unwrap();
+        let r = lean_reads(&d.join("proofs"));
+        let real = d.join("elsewhere/lake").canonicalize().unwrap();
+        assert!(r.contains(&real) && r.contains(&real.join("build")), "{r:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn closure_and_outputs() {
