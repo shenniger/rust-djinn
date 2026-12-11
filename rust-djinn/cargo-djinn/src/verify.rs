@@ -1848,11 +1848,46 @@ pub(crate) fn lake_build_with_statements(cfg: &Config, log: &mut Log) -> Result<
     // the kernel audit (`audit_kernel`): the proofs module instead of the library, whose root
     // imports `Obligations.lean` (Spec, Code and Vocab are imported by both targets)
     let main = if audit_kernel() { format!("{}.Proofs", cfg.ns) } else { cfg.ns.clone() };
-    let (ok, text) = run_capture(Command::new("lake").args(["build", &main, &st]).current_dir(&cfg.proofs), &format!("lake build {main} {st} (the proofs and, alongside, the statements)"), log)?;
+    // both in the sandbox (`crate::sandbox`), writing only the build output: first the generated
+    // modules alone (Statements and what it imports: no implementer file is elaborated), whose
+    // outputs are then fingerprinted; then the proofs, after which those outputs must be unchanged
+    let build = cfg.proofs.join(".lake").join("build");
+    let modules = crate::sandbox::import_closure(&cfg.proofs, &cfg.ns, &st)?;
+    let mut a = crate::sandbox::lake(&cfg.proofs, std::slice::from_ref(&build), &cfg.state_dir())?;
+    let r = run_capture(a.args(["build", &st]), &format!("lake build {st} (the statements and the generated modules, before any proof)"), log);
+    crate::sandbox::after();
+    let (ok, text_a) = r?;
+    if !ok {
+        let msg = lake_failure(&text_a, &cfg.ns);
+        let body = msg.split_once('\n').map(|(_, b)| b).unwrap_or("");
+        return Err(format!("FAIL: lake build (statements): `{st}` (the obligations' statements, with the specification and the translated code they import) did not build\n{body}"));
+    }
+    let trusted = crate::sandbox::TrustedOutputs::take(&build, modules)?;
+    let mut b = crate::sandbox::lake(&cfg.proofs, std::slice::from_ref(&build), &cfg.state_dir())?;
+    let r = run_capture(b.args(["build", &main, &st]), &format!("lake build {main} {st} (the proofs and, alongside, the statements)"), log);
+    crate::sandbox::after();
+    let (ok, text) = r?;
+    trusted.check(&build, &cfg.ns)?;
     if ok {
         return Ok(text);
     }
     Err(lake_failure(&text, &cfg.ns))
+}
+
+/// Before any `lake build`: the lakefile is the one `translate` writes (requiring the configured
+/// Aeneas backend), and no implementer Lean file uses what `crate::leancheck` refuses.
+fn check_lean_inputs(cfg: &Config) -> Result<(), String> {
+    crate::leancheck::check_lakefile(&cfg.proofs, &cfg.ns, cfg.aeneas_lean.as_deref().map(Path::new))?;
+    let ev = djinn_syntax::project::evidence(&cfg.crate_dir, &cfg.solution_dir(), &cfg.proof_root(), &cfg.ns, cfg.backend).map_err(|e| format!("FAIL: the proof files cannot be fingerprinted: {e}"))?;
+    let files: Vec<std::path::PathBuf> = ev.files.into_iter().filter(|f| f.starts_with(&cfg.proofs)).collect();
+    crate::leancheck::check_files(&files, &|f| cfg.rel(f))
+}
+
+/// The axiom audit's `phase` in the sandbox (nothing writable: it reads the built modules).
+fn audit_command(cfg: &Config, audit_rel: &str, phase: &str) -> Result<Command, String> {
+    let mut c = crate::sandbox::lake(&cfg.proofs, &[], &cfg.state_dir())?;
+    c.args(["env", "lean", AUDIT_TSTACK, "--run"]).arg(audit_rel).arg(phase);
+    Ok(c)
 }
 
 /// The message of a failed `lake build <NS> <NS>.Statements`: which part failed, the `error:`
@@ -2123,6 +2158,7 @@ fn quick_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Result<bool,
             let _ = fs::write(&key_path, quick_key(cfg, &sources));
         }
     }
+    check_lean_inputs(cfg).map_err(|e| stage("lean check", e))?;
     let text = lake_build_with_statements(cfg, log).map_err(|e| stage("lake build", e))?;
     let sorries: Vec<&str> = text.lines().filter(|l| l.contains("declaration uses 'sorry'") || l.contains("declaration uses `sorry`")).collect();
     if !sorries.is_empty() {
@@ -2134,7 +2170,10 @@ fn quick_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Result<bool,
     if audit_kernel() {
         let lowered = translate_names(cfg).map_err(|e| stage("specification", e))?;
         let audit_rel = format!("{}/Audit.lean", cfg.ns);
-        let out = run(Command::new("lake").args(["env", "lean", AUDIT_TSTACK, "--run"]).arg(&audit_rel).arg("statements").current_dir(&cfg.proofs), "axiom audit (statements)", log).map_err(|e| stage("axiom audit", e))?;
+        let mut cmd = audit_command(cfg, &audit_rel, "statements").map_err(|e| stage("axiom audit", e))?;
+        let out = run(&mut cmd, "axiom audit (statements)", log);
+        crate::sandbox::after();
+        let out = out.map_err(|e| stage("axiom audit", e))?;
         let bad: Vec<String> = out
             .lines()
             .filter_map(|l| l.strip_prefix("djinn-audit "))
@@ -2739,6 +2778,8 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let cx = emit_cx(cfg, &lowered, &names, &tn);
     let audit_text = emit::audit_lean(&cx, &lowered);
     let short: Vec<String> = lowered.iter().flat_map(|d| emit::obligations(&cx, d)).map(|o| o.name).collect();
+    // 5b. the lakefile is the generated one, and the implementer's Lean runs nothing beyond elaboration
+    check_lean_inputs(cfg).map_err(|e| stage("lean check", e))?;
     // 6. lake build, and the statements elaborated without the proofs
     let built = lake_build_with_statements(cfg, log);
     match built {
@@ -2764,7 +2805,10 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let mut audit = String::new();
     let phases: &[&str] = if replay { &["statements", "replay"] } else { &["statements"] };
     for phase in phases {
-        let out = run(Command::new("lake").args(["env", "lean", AUDIT_TSTACK, "--run"]).arg(&audit_rel).arg(phase).current_dir(&cfg.proofs), &format!("axiom audit ({phase})"), log).map_err(|e| stage("axiom audit", e))?;
+        let mut cmd = audit_command(cfg, &audit_rel, phase).map_err(|e| stage("axiom audit", e))?;
+        let out = run(&mut cmd, &format!("axiom audit ({phase})"), log);
+        crate::sandbox::after();
+        let out = out.map_err(|e| stage("axiom audit", e))?;
         audit.push_str(&out);
         if !audit.ends_with('\n') {
             audit.push('\n');

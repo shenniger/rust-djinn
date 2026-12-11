@@ -549,7 +549,9 @@ pub fn local_states(ns: &str, proofs: &Path, timeout_secs: u64) -> Option<std::c
             spans.push((name, i + 1, end));
         }
     }
-    let mut lake = Command::new("lake");
+    // the implementer's file is elaborated, so in the sandbox, writing nothing (`crate::sandbox`)
+    let tmp_parent = proofs.join(".lake");
+    let mut lake = crate::sandbox::lake(proofs, &[], &tmp_parent).ok()?;
     lake.args(["env", "lean"]);
     crate::verify::limit_lake(&mut lake);
     let mut child = lake
@@ -569,10 +571,13 @@ pub fn local_states(ns: &str, proofs: &Path, timeout_secs: u64) -> Option<std::c
             // nobody to read it (and holding its memory). The descendants go first.
             kill_descendants(child.id());
             let _ = child.kill();
+            let _ = child.wait();
+            crate::sandbox::after();
             return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     };
+    crate::sandbox::after();
     let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let mut bad_lines: Vec<usize> = Vec::new();
     for l in output.lines() {
