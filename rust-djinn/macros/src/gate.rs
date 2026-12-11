@@ -170,8 +170,36 @@ impl Project {
 }
 
 fn gate_off(p: &Project) -> bool {
+    p.in_jail || env_off()
+}
+
+/// The gate's environment switches (`DJINN_GATE=off`, the verifier's own build, Clippy).
+fn env_off() -> bool {
     let off = |k: &str| std::env::var(k).map(|v| matches!(v.as_str(), "off" | "0" | "false")).unwrap_or(false);
-    p.in_jail || off("DJINN_GATE") || std::env::var_os("DJINN_VERIFYING").is_some() || std::env::var_os("CLIPPY_ARGS").is_some()
+    off("DJINN_GATE") || std::env::var_os("DJINN_VERIFYING").is_some() || std::env::var_os("CLIPPY_ARGS").is_some()
+}
+
+/// Without a readable manifest the gate cannot know the crate or its report: it refuses (fail
+/// closed), unless switched off.
+fn no_project() -> proc_macro2::TokenStream {
+    if env_off() {
+        return proc_macro2::TokenStream::new();
+    }
+    let msg = "djinn: the build gate cannot read the crate's manifest (CARGO_MANIFEST_DIR/Cargo.toml), so it cannot check the crate against its verification; build with cargo (or DJINN_GATE=off for tooling that needs no verified build)";
+    quote! { compile_error!(#msg); }
+}
+
+/// The fingerprint of the crate's verified files (`project::evidence`), computed once per compiler
+/// process (every `djinn!` block of the crate asks for it; SHA-256 over large proof trees is not
+/// free in an unoptimised proc macro).
+fn evidence_cached(p: &Project) -> Result<djinn_syntax::project::Evidence, String> {
+    use std::sync::{Mutex, OnceLock};
+    type Key = (PathBuf, PathBuf, PathBuf, String, Backend);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Result<djinn_syntax::project::Evidence, String>>>> = OnceLock::new();
+    let key: Key = (p.dir.clone(), p.solution.clone(), p.proofs.clone(), p.ns.clone(), p.backend);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.entry(key).or_insert_with(|| djinn_syntax::project::evidence(&p.dir, &p.solution, &p.proofs, &p.ns, p.backend)).clone()
 }
 
 /// The last verify's report.
@@ -201,7 +229,12 @@ fn read_report(p: &Project) -> Option<Report> {
         let kind = d.get("kind").and_then(|x| x.as_str()).unwrap_or("func").to_string();
         // as the macro sees the declaration: the macro calls it hoists unexpanded
         let tokens = d.get("written").or_else(|| d.get("tokens")).and_then(|x| x.as_str()).unwrap_or("").to_string();
-        pieces.extend(d.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())));
+        // a piece counts only as the expansion of a declaration the report accepts: a `fn` that
+        // failed (or was never implemented) lends its pieces to no other declaration
+        let lends = kind != "func" || (d.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) && d.get("implemented").and_then(|x| x.as_bool()).unwrap_or(false));
+        if lends {
+            pieces.extend(d.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())));
+        }
         if d.get("generated").and_then(|x| x.as_bool()).unwrap_or(false) {
             generated.insert(name.clone());
         }
@@ -259,7 +292,7 @@ pub fn check_piece(kind: &str, canonical: &str) -> proc_macro2::TokenStream {
     if under_charon() {
         return out;
     }
-    let Some(p) = project_lite() else { return out };
+    let Some(p) = project_lite() else { return no_project() };
     if gate_off(&p) {
         return out;
     }
@@ -289,7 +322,10 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     if under_charon() {
         return out;
     }
-    let Some(p) = project else { return out };
+    let Some(p) = project else {
+        out.extend(no_project());
+        return out;
+    };
     // cargo re-expands when these change: the report, and the gate's environment
     if p.report.exists() {
         let path = p.report.to_string_lossy().into_owned();
@@ -302,7 +338,7 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     // covers, not only the modules rustc reads (a stray or backup file counts
     // too). A file added without any tracked file changing is seen at the
     // next rebuild; `cargo djinn status` and the editor see it at once.
-    let evidence = djinn_syntax::project::evidence(&p.dir, &p.solution, &p.proofs, &p.ns, p.backend);
+    let evidence = evidence_cached(p);
     for f in evidence.iter().flat_map(|e| e.files.iter()) {
         let path = f.to_string_lossy().into_owned();
         out.extend(quote! { const _: &[u8] = include_bytes!(#path); });

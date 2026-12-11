@@ -12,6 +12,7 @@ pub mod lower_verus;
 pub mod parse;
 pub mod pre;
 pub mod project;
+pub mod sha256;
 pub mod types;
 
 pub use ast::*;

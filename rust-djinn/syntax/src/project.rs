@@ -424,8 +424,9 @@ pub struct Evidence {
     /// The files, sorted by `rel`.
     pub files: Vec<std::path::PathBuf>,
     /// What `report.toml` records as `run.evidence`: the line
-    /// `fnv1a64v3:<hash of everything>:<count>`, then one line per file,
-    /// `<hash of its bytes> <path relative to the crate, with '/'>`.
+    /// `sha256v1:<hash of the lines below>:<count>`, then one line per file,
+    /// `<SHA-256 of its bytes> <path relative to the crate, with '/'>` (a file outside the crate
+    /// that `src/` includes: its absolute path).
     pub record: String,
 }
 
@@ -435,7 +436,7 @@ pub const GENERATED_LEAN: &[&str] = &["Spec.lean", "Obligations.lean", "Statemen
 /// The verifier a crate's proofs are written for. `cargo djinn` and the build
 /// gate must agree on it: `report.toml` records it (`run.backend`), and the
 /// gate fingerprints the proof project of that backend.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Backend {
     /// Lean 4 over the Aeneas model of the Rust (Charon, Aeneas, Lake): the
     /// proof project is `<work_dir>/proofs`.
@@ -591,13 +592,18 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
     let proof_src = proofs.join("src");
     let mut rel: Vec<(String, std::path::PathBuf)> = Vec::new();
     for f in files {
-        let r = rel_slash(f.strip_prefix(crate_dir).unwrap_or(&f)).ok_or_else(|| format!("{}: the path is not UTF-8 or holds a newline", f.display()))?;
+        // a file outside the crate (one `src/` includes) by its absolute path
+        let canon_crate = crate_dir.canonicalize().ok();
+        let r = match f.strip_prefix(crate_dir).ok().or_else(|| canon_crate.as_deref().and_then(|c| f.strip_prefix(c).ok())).ok_or(()) {
+            Ok(r) => rel_slash(r),
+            Err(_) => f.to_str().filter(|s| !s.contains('\n') && !s.contains('\r')).map(|s| s.to_string()),
+        }
+        .ok_or_else(|| format!("{}: the path is not UTF-8 or holds a newline", f.display()))?;
         rel.push((r, f));
     }
     rel.sort();
     rel.dedup();
     let mut record_lines = Vec::new();
-    let mut h = Fnv::new();
     for (r, f) in &rel {
         let bytes = fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
         // every file, whatever its name: rustc compiles a `#[path = "impl.txt"]`
@@ -607,29 +613,28 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
         } else if backend == Backend::Verus && f.starts_with(&proof_src) {
             solution_escapes(&proof_src, f, &bytes)?;
         }
-        h.eat(r.as_bytes());
-        h.eat(&[0]);
-        h.eat(&bytes);
-        h.eat(&[0xff]);
-        let mut one = Fnv::new();
-        one.eat(&bytes);
-        record_lines.push(format!("{:016x} {r}", one.0));
+        record_lines.push(format!("{} {r}", crate::sha256::hex(&crate::sha256::sha256(&bytes))));
     }
-    let mut record = format!("{EVIDENCE_VERSION}:{:016x}:{}", h.0, rel.len());
-    for l in record_lines {
+    // the whole: the per-file lines (each file's SHA-256 and path), hashed together
+    let body = record_lines.join("\n");
+    let mut record = format!("{EVIDENCE_VERSION}:{}:{}", crate::sha256::hex(&crate::sha256::sha256(body.as_bytes())), rel.len());
+    if !body.is_empty() {
         record.push('\n');
-        record.push_str(&l);
+        record.push_str(&body);
     }
     Ok(Evidence { files: rel.into_iter().map(|(_, f)| f).collect(), record })
 }
 
-/// The prefix of the current fingerprint definition: `fnv1a64v3` adds the crate's build inputs
-/// (`crate_inputs`) to `fnv1a64v2`'s solution and proof files.
-pub const EVIDENCE_VERSION: &str = "fnv1a64v3";
+/// The prefix of the current fingerprint definition: `sha256v1` covers the solution and proof files
+/// and the crate's build inputs (`crate_inputs`), each by its SHA-256 (the earlier `fnv1a64v2` and
+/// `fnv1a64v3`, FNV-1a 64, left a file with a chosen second preimage within reach).
+pub const EVIDENCE_VERSION: &str = "sha256v1";
 
 /// The crate's build inputs outside the solution and the proofs: `Cargo.toml`, `Cargo.lock` and `build.rs`
-/// when present, and every file under `src/`. A link under `src/` (shared glue, say) counts with the bytes it
-/// leads to, as rustc reads them; a directory reached twice through links is walked once.
+/// when present, every file under `src/`, and every file a Rust file there (or one of those, in turn) pulls
+/// in from outside `src/` by a literal path (`#[path = "…"]`, `include!`, `include_str!`, `include_bytes!`;
+/// `included_files`). A link under `src/` (shared glue, say) counts with the bytes it leads to, as rustc
+/// reads them; a directory reached twice through links is walked once.
 fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
     for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
         let p = crate_dir.join(f);
@@ -666,9 +671,69 @@ fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(
     }
     let src = crate_dir.join("src");
     if src.exists() {
+        let first = out.len();
         walk(&src, &mut std::collections::HashSet::new(), out)?;
+        // and what those pull in from elsewhere, transitively
+        let canon_src = src.canonicalize().map_err(|e| format!("{}: {e}", src.display()))?;
+        let mut todo: Vec<std::path::PathBuf> = out[first..].iter().filter(|f| f.extension().is_some_and(|x| x == "rs")).cloned().collect();
+        let mut seen: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+        while let Some(f) = todo.pop() {
+            let Ok(text) = fs::read_to_string(&f) else { continue };
+            for t in included_files(&f, &text) {
+                let Ok(c) = t.canonicalize() else { continue };
+                if c.starts_with(&canon_src) || !c.is_file() || !seen.insert(c.clone()) {
+                    continue;
+                }
+                if c.extension().is_some_and(|x| x == "rs") {
+                    todo.push(c.clone());
+                }
+                out.push(c);
+            }
+        }
     }
     Ok(())
+}
+
+/// The files a Rust source names by a string literal, resolved against its directory: `#[path =
+/// "…"]` (in any attribute, `cfg_attr` included) and `include!`, `include_str!`, `include_bytes!`
+/// (raw identifiers too). A path built otherwise (`concat!`, `env!`) is not followed.
+pub fn included_files(file: &Path, text: &str) -> Vec<std::path::PathBuf> {
+    let Ok(ts) = text.parse::<TokenStream>() else { return Vec::new() };
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let lit = |t: Option<&TokenTree>| -> Option<String> {
+        match t {
+            Some(TokenTree::Literal(l)) => syn::parse_str::<syn::LitStr>(&l.to_string()).ok().map(|s| s.value()),
+            _ => None,
+        }
+    };
+    fn scan(ts: TokenStream, in_attr: bool, lit: &dyn Fn(Option<&TokenTree>) -> Option<String>, out: &mut Vec<String>) {
+        let trees: Vec<TokenTree> = ts.into_iter().collect();
+        for (i, t) in trees.iter().enumerate() {
+            let is_punct = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
+            match t {
+                TokenTree::Ident(id) => {
+                    let n = id.to_string();
+                    let n = n.trim_start_matches("r#");
+                    if matches!(n, "include" | "include_str" | "include_bytes") && is_punct(trees.get(i + 1), '!') {
+                        if let Some(TokenTree::Group(g)) = trees.get(i + 2) {
+                            let args: Vec<TokenTree> = g.stream().into_iter().collect();
+                            out.extend(lit(args.first()));
+                        }
+                    } else if in_attr && n == "path" && is_punct(trees.get(i + 1), '=') {
+                        out.extend(lit(trees.get(i + 2)));
+                    }
+                }
+                TokenTree::Group(g) => {
+                    let attr = g.delimiter() == Delimiter::Bracket && i >= 1 && is_punct(trees.get(i - 1), '#') || (i >= 2 && g.delimiter() == Delimiter::Bracket && is_punct(trees.get(i - 1), '!') && is_punct(trees.get(i - 2), '#'));
+                    scan(g.stream(), in_attr || attr, lit, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut names = Vec::new();
+    scan(ts, false, &lit, &mut names);
+    names.into_iter().map(|n| dir.join(n)).collect()
 }
 
 /// `evidence`'s record, or `invalid: <why>` (which no recomputation matches).
@@ -684,20 +749,6 @@ fn rel_slash(p: &Path) -> Option<String> {
     let parts: Option<Vec<&str>> = p.components().map(|c| c.as_os_str().to_str()).collect();
     let s = parts?.join("/");
     (!s.contains('\n') && !s.contains('\r')).then_some(s)
-}
-
-struct Fnv(u64);
-
-impl Fnv {
-    fn new() -> Self {
-        Fnv(0xcbf29ce484222325)
-    }
-    fn eat(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 ^= *b as u64;
-            self.0 = self.0.wrapping_mul(0x100000001b3);
-        }
-    }
 }
 
 /// Does a solution source pull in a file from outside the solution directory?
@@ -914,8 +965,17 @@ mod evidence_tests {
         // shared glue linked into `src/`: counted with the bytes it leads to
         std::os::unix::fs::symlink(d.join("shared/glue.rs"), d.join("src/glue.rs")).unwrap();
         let e = ev(&d).unwrap();
-        assert!(e.record.starts_with("fnv1a64v3:"), "{}", e.record);
+        assert!(e.record.starts_with("sha256v1:"), "{}", e.record);
         assert_eq!(rels(&e), ["Cargo.toml", "djinn/proofs/NS/Proofs.lean", "djinn/proofs/lakefile.lean", "djinn/solution/mod.rs", "src/glue.rs", "src/lib.rs", "src/sub/tables.rs"]);
+        // a file `src/` pulls in from outside it, and what that one includes in turn
+        fs::write(d.join("src/sub/tables.rs"), "#[path = \"../../shared/more.rs\"] mod more;\n").unwrap();
+        fs::write(d.join("shared/more.rs"), "const D: &[u8] = ::core::r#include_bytes!(\"data.bin\");\n").unwrap();
+        fs::write(d.join("shared/data.bin"), [0u8, 1]).unwrap();
+        let e = ev(&d).unwrap();
+        assert!(rels(&e).contains(&"shared/more.rs".to_string()) && rels(&e).contains(&"shared/data.bin".to_string()), "{:?}", rels(&e));
+        let before = e;
+        fs::write(d.join("shared/data.bin"), [0u8, 2]).unwrap();
+        assert_eq!(check_evidence(&before.record, &ev(&d)), EvidenceCheck::Changed(vec!["changed: shared/data.bin".into()]));
         for (f, what) in [("src/lib.rs", "pub mod solution { pub fn f() {} }\n"), ("shared/glue.rs", "pub fn g() { evil() }\n"), ("Cargo.toml", "[package]\nbuild = \"b.rs\"\n")] {
             let before = ev(&d).unwrap();
             fs::write(d.join(f), what).unwrap();
