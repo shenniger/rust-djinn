@@ -59,6 +59,21 @@ fn copy_dir_except(src: &Path, dst: &Path, skip: &[PathBuf]) -> Result<(), Strin
     Ok(())
 }
 
+/// Hand backups under `src/`: `NAME.before-...`, `*.bak`, `*.orig`, `*~` (never compiled).
+fn src_backups(src: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for e in fs::read_dir(src).into_iter().flatten().flatten() {
+        let p = e.path();
+        let n = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            v.extend(src_backups(&p));
+        } else if n.contains(".before-") || n.ends_with(".bak") || n.ends_with(".orig") || n.ends_with('~') {
+            v.push(p);
+        }
+    }
+    v
+}
+
 /// The crate's `heldout_paths`, absolute.
 pub fn heldout_abs(cfg: &Config) -> Vec<PathBuf> {
     cfg.heldout_paths.iter().map(|p| cfg.crate_dir.join(p)).collect()
@@ -181,7 +196,10 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     // Rust side: the crate's layout, with the solution directory in place
     fs::write(dir.join("Cargo.toml"), jail_cargo_toml(cfg)?).map_err(|e| e.to_string())?;
     // the held-out workload's code and data never reach a jail (`heldout_paths`)
-    let held = heldout_abs(cfg);
+    // and neither do hand backups beside the sources (`bench.rs.before-...`: never compiled, often an older copy of
+    // the held-out tables)
+    let mut held = heldout_abs(cfg);
+    held.extend(src_backups(&cfg.crate_dir.join("src")));
     copy_dir_except(&cfg.crate_dir.join("src"), &dir.join("src"), &held)?;
     // the benchmark data (`<crate>/bench-data`, mostly links into the shortlist's
     // corpora) is shared, not copied, so that `env!("CARGO_MANIFEST_DIR")/bench-data`
@@ -777,6 +795,20 @@ mod heldout_tests {
         // the directory holding a hidden path is a real directory, the rest are links
         assert!(!fs::symlink_metadata(dst.join("data")).unwrap().file_type().is_symlink());
         assert!(fs::symlink_metadata(dst.join("bench")).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hand_backups_beside_the_sources_are_found() {
+        let d = std::env::temp_dir().join(format!("djinn-backups-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        for f in ["bench.rs", "bench.rs.before-contract-20261129", "lib.rs.bak", "sub/x.rs~", "sub/y.rs"] {
+            fs::write(d.join(f), "").unwrap();
+        }
+        let mut b = src_backups(&d);
+        b.sort();
+        assert_eq!(b, vec![d.join("bench.rs.before-contract-20261129"), d.join("lib.rs.bak"), d.join("sub/x.rs~")]);
         let _ = fs::remove_dir_all(&d);
     }
 }
