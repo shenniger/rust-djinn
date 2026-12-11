@@ -390,6 +390,7 @@ The bodies constrain the output. The forms you will use first:
 | `a << n`  `a >> n` | `a * 2^n` and `a / 2^n` (rounding down): integers are mathematical, so `<<` drops no bits; a 32-bit word is `(a << n) % 2.pow(32)` |
 | `const K: &[u32] = &[…];` then `K[i]`, `K.len()` | an array constant of the file, a table of integers (any size: tables are packed for Lean) |
 | `x.count_ones()`  `x.leading_zeros()`  `x.trailing_zeros()` (and `count_zeros`, `leading_ones`, `trailing_ones`) | Rust's bit counts of a machine integer (or of `e as u32`) |
+| `e as u8`  `c as u32`  `b as char` | a cast in a constraint is not Rust's: an integer cast to an integer type keeps its value (`(-1i32) as u8` is −1 there, never 255: the specification has no overflow); only as the receiver of a bit method (`(e as u8).count_ones()`, rotations) does it mean the low bits, two's complement (255's bits, so 8). `char as u32` is the code point; `u8 as char` and an integer cast to `char` are `Char.ofNat`, which gives `'\0'` for a value that is no `char` (a surrogate, above `0x10FFFF`): guard such a cast with the range you mean |
 | `x.rotate_left(n)`  `x.rotate_right(n)` | Rust's rotations at `x`'s width |
 | `x.wrapping_add(y)`  `x.wrapping_sub(y)`  `x.wrapping_mul(y)` | the result reduced to `x`'s width, as Rust computes it (two's complement for signed `x`) |
 | `x == if c { a } else { b }` | a value chosen by a condition; each branch need only make sense where it is taken |
