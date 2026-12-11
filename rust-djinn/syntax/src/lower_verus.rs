@@ -2474,7 +2474,8 @@ impl<'a> L<'a> {
                 Method::RangeSum { lo, hi, filter, var, body } => {
                     let lo_t = self.num(lo)?;
                     let hi_t = self.num(hi)?;
-                    let range_seq = format!("Seq::new((({hi_t}) - ({lo_t})) as nat, |_k: int| ({lo_t}) + _k)");
+                    let k = crate::lower::unused_name("_k", &[&lo_t, &hi_t]);
+                    let range_seq = format!("Seq::new((({hi_t}) - ({lo_t})) as nat, |{k}: int| ({lo_t}) + {k})");
                     let filt_verus = if let Some((fvar, pred)) = filter {
                         let fv = verus_ident(fvar);
                         self.flush_guards();

@@ -2145,7 +2145,9 @@ impl<'a> L<'a> {
                 Method::RangeSum { lo, hi, filter, var, body } => {
                     let lo_t = self.num(lo)?;
                     let hi_t = self.num(hi)?;
-                    let range_list = format!("((List.range ({hi_t} - {lo_t}).toNat).map (fun (_k : ℕ) => {lo_t} + (_k : ℤ)))");
+                    // the index binder: `_k`, or a name the bounds do not mention (no capture)
+                    let k = crate::lower::unused_name("_k", &[&lo_t, &hi_t]);
+                    let range_list = format!("((List.range ({hi_t} - {lo_t}).toNat).map (fun ({k} : ℕ) => {lo_t} + ({k} : ℤ)))");
                     let filt_lean = if let Some((fvar, pred)) = filter {
                         let fv = lean_ident(fvar);
                         self.flush_guards();
@@ -2393,6 +2395,16 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
         _ => return e2,
     };
     Expr::new(e2.span, ExprKind::Method(Box::new(m2)))
+}
+
+/// `base`, or `base0`, `base1`, ...: the first that is no identifier-like word of `texts`, for a
+/// binder the generated text wraps around them (it must not capture a name they use).
+pub(crate) fn unused_name(base: &str, texts: &[&str]) -> String {
+    let used = |n: &str| texts.iter().any(|t| t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'')).any(|w| w == n));
+    if !used(base) {
+        return base.to_string();
+    }
+    (0..).map(|i| format!("{base}{i}")).find(|n| !used(n)).unwrap()
 }
 
 #[cfg(test)]
