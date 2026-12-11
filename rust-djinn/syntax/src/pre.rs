@@ -815,7 +815,26 @@ impl<'a> Lw<'a> {
                 });
             }
             let id = Ident::new(f, Span::call_site());
-            let call = quote! { #id(#(#toks),*) };
+            // an ambient function that panics must not unwind out of a `_pre` (it may sit behind
+            // an `extern "C"` shell, or a caller may catch and go on): a guard that only an unwind
+            // drops panics again, and a panic during unwinding aborts the process, with the message
+            let args: Vec<Ident> = toks.iter().map(|_| self.fresh("arg")).collect();
+            let (guard, ty, r) = (self.fresh("guard"), self.fresh("AbortOnUnwind"), self.fresh("r"));
+            let msg = format!("djinn: the function `{f}`, called by a precondition check (`_pre`/`_checked`), panicked; a precondition check never unwinds, so the process aborts");
+            let call = quote! { {
+                #(let #args = #toks;)*
+                #[allow(non_camel_case_types)]
+                struct #ty;
+                impl ::core::ops::Drop for #ty {
+                    fn drop(&mut self) {
+                        ::core::panic!("{}", #msg);
+                    }
+                }
+                let #guard = #ty;
+                let #r = #id(#(#args),*);
+                ::core::mem::forget(#guard);
+                #r
+            } };
             return Ok(Self::place_v(call, a.ret.clone(), 0));
         }
         if self.prog.decls.is_empty() {
