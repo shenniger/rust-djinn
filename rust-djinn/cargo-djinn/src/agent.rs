@@ -161,15 +161,18 @@ pub fn no_local_runs() -> bool {
 pub const NO_LOCAL_RUNS_TOOLS: &[&str] = &[
     "Read", "Edit", "MultiEdit", "Write", "Glob", "Grep", "LS",
     "mcp__djinn__verify", "mcp__djinn__status",
-    "Bash(./verify*)", "Bash(./status*)", "Bash(./bench*)", "Bash(./verus-check*)",
-    "Bash(./tools/profile*)", "Bash(tools/profile*)", "Bash(./tools/request-tool*)", "Bash(tools/request-tool*)",
+    // exact names, not prefixes: `./verify2`, a file the agent could write, is not `./verify`
+    "Bash(./verify)", "Bash(./verify *)", "Bash(./status)", "Bash(./status *)", "Bash(./bench)", "Bash(./bench *)",
+    "Bash(./verus-check)", "Bash(./verus-check *)",
+    "Bash(./tools/profile)", "Bash(./tools/profile *)", "Bash(tools/profile)", "Bash(tools/profile *)",
+    "Bash(./tools/request-tool)", "Bash(./tools/request-tool *)", "Bash(tools/request-tool)", "Bash(tools/request-tool *)",
     // exact: the toolbox's waiter, not any other name that starts with these letters
     "Bash(./tools/wait)", "Bash(./tools/wait *)", "Bash(tools/wait)", "Bash(tools/wait *)",
     "Bash(lake build*)", "Bash(lake env lean *)", "Bash(cd *)",
     "Bash(cargo build*)", "Bash(cargo check*)", "Bash(cargo clippy*)", "Bash(cargo rustc*)",
     "Bash(objdump *)", "Bash(nm *)",
     "Bash(cat *)", "Bash(ls*)", "Bash(grep *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)", "Bash(find *)",
-    "Bash(awk *)", "Bash(diff *)", "Bash(sort *)", "Bash(uniq *)", "Bash(echo *)", "Bash(cp *)", "Bash(mv *)", "Bash(mkdir *)",
+    "Bash(diff *)", "Bash(sort *)", "Bash(uniq *)", "Bash(echo *)", "Bash(mkdir *)",
 ];
 
 /// Denied outright under `DJINN_NO_LOCAL_RUNS` (deny rules win over every allow, Claude Code's
@@ -187,6 +190,20 @@ pub const NO_LOCAL_RUNS_DENIED: &[&str] = &[
     // run programs through options: `sed 'e CMD'`, `rg --pre CMD`, `sort --compress-program=CMD`
     // (the Read, Grep and Edit tools do what they are for here)
     "Bash(sed *)", "Bash(rg *)", "Bash(sort *--compress-program*)",
+    // `find -exec`/`-ok` run programs, `awk` runs them through `system()`; `cp`/`mv` would replace the
+    // jail's scripts (`./verify`, `./tools/*`) with programs of the agent's, then run as those
+    "Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)",
+    "Bash(awk *)", "Bash(gawk *)", "Bash(mawk *)", "Bash(cp *)", "Bash(mv *)", "Bash(ln *)", "Bash(chmod *)",
+];
+
+/// Files of a jail the agent may not edit under `DJINN_NO_LOCAL_RUNS` (Claude Code's `Edit(…)` rules hold for
+/// every file-editing tool), relative to the jail: what `cargo build`, `lake` and the allowed scripts run or
+/// are configured by (the manifest, a build script, cargo's and rustup's configuration, the scripts and the
+/// toolbox, the Lean project's lakefile, toolchain and manifest). None of them is taken back from a jail.
+pub const NO_LOCAL_RUNS_FROZEN: &[&str] = &[
+    "Cargo.toml", "Cargo.lock", "build.rs", ".cargo/**", "rust-toolchain", "rust-toolchain.toml", "src/**",
+    "verify", "status", "bench", "verus-check", "expand", "tools/**", ".mcp.json",
+    "**/lakefile.lean", "**/lakefile.toml", "**/lean-toolchain", "**/lake-manifest.json",
 ];
 
 /// The allowed tools of this run, and the denied ones (empty unless `DJINN_NO_LOCAL_RUNS`).
@@ -250,7 +267,12 @@ fn claude_permission_args(jail: &Path, yolo: bool, no_runs: bool) -> Vec<String>
     // the jail scripts, when the agent spells them with an absolute path
     let scripts: &[&str] = if no_runs { &["verify", "status", "bench", "verus-check", "tools/profile", "tools/request-tool"] } else { &["verify", "status", "bench"] };
     for sc in scripts {
-        a.push(format!("Bash({}/{sc}*)", jail.display()));
+        if no_runs {
+            a.push(format!("Bash({}/{sc})", jail.display()));
+            a.push(format!("Bash({}/{sc} *)", jail.display()));
+        } else {
+            a.push(format!("Bash({}/{sc}*)", jail.display()));
+        }
     }
     if no_runs {
         a.push(format!("Bash({}/tools/wait)", jail.display()));
@@ -259,6 +281,8 @@ fn claude_permission_args(jail: &Path, yolo: bool, no_runs: bool) -> Vec<String>
     if !denied.is_empty() {
         a.push(s("--disallowedTools"));
         a.extend(denied.iter().map(|t| s(t)));
+        // `//` + the jail's absolute path: Claude Code's absolute-path form
+        a.extend(NO_LOCAL_RUNS_FROZEN.iter().map(|f| format!("Edit(/{}/{f})", jail.display())));
     }
     a
 }
@@ -1339,8 +1363,16 @@ mod tests {
         for d in ["Bash(cargo run*)", "Bash(cargo test*)", "Bash(cargo bench*)", "Bash(python*)", "Bash(timeout *)", "Bash(perf *)", "Bash(./target/*)", "Bash(./newtools/*)"] {
             assert!(denied.contains(&d), "{d} is not denied");
         }
-        for ok in ["Bash(./verify*)", "Bash(./status*)", "Bash(./bench*)", "Bash(./tools/profile*)", "Bash(./tools/request-tool*)", "Bash(cargo build*)", "Bash(cargo check*)", "Bash(lake build*)", "mcp__djinn__verify", "Read", "Edit"] {
+        for ok in ["Bash(./verify)", "Bash(./verify *)", "Bash(./status *)", "Bash(./bench *)", "Bash(./tools/profile *)", "Bash(./tools/request-tool *)", "Bash(cargo build*)", "Bash(cargo check*)", "Bash(lake build*)", "mcp__djinn__verify", "Read", "Edit"] {
             assert!(allowed.contains(&ok), "{ok} is not allowed");
+        }
+        // programs through options, and replacing the jail's scripts
+        for d in ["Bash(find *-exec*)", "Bash(awk *)", "Bash(cp *)", "Bash(mv *)"] {
+            assert!(denied.contains(&d) && !allowed.contains(&d), "{d} is not denied");
+        }
+        let a = claude_permission_args(Path::new("/j"), false, true);
+        for f in ["Edit(//j/verify)", "Edit(//j/tools/**)", "Edit(//j/build.rs)", "Edit(//j/.cargo/**)", "Edit(//j/**/lakefile.lean)"] {
+            assert!(a.contains(&f.to_string()), "{f} is not denied");
         }
         // nothing is both allowed and denied
         assert!(allowed.iter().all(|a| !denied.contains(a)));
@@ -1377,8 +1409,11 @@ mod tests {
         assert!(!a.contains(&"--dangerously-skip-permissions".to_string()));
         let i = a.iter().position(|x| x == "--permission-mode").unwrap();
         assert_eq!(a[i + 1], "acceptEdits");
-        assert!(a.contains(&"Bash(/j/tools/profile*)".to_string()));
-        assert!(a.contains(&"Bash(/j/tools/request-tool*)".to_string()));
+        assert!(a.contains(&"Bash(/j/tools/profile *)".to_string()));
+        assert!(a.contains(&"Bash(/j/tools/request-tool *)".to_string()));
+        // no prefix rule that would also run a script the agent wrote beside the jail's
+        let end = a.iter().position(|x| x == "--disallowedTools").unwrap();
+        assert!(!a[..end].iter().filter(|x| x.starts_with("Bash(./") || x.starts_with("Bash(/j/") || x.starts_with("Bash(tools/")).any(|x| x.ends_with("*)") && !x.ends_with(" *)")), "{a:?}");
         assert!(a.contains(&"Bash(/j/tools/wait *)".to_string()));
         assert!(!a.iter().any(|x| x.starts_with("Bash(/j/tools/wait*")));
         let d = a.iter().position(|x| x == "--disallowedTools").unwrap();
