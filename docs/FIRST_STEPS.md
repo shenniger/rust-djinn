@@ -394,7 +394,7 @@ The bodies constrain the output. The forms you will use first:
 | `x.wrapping_add(y)`  `x.wrapping_sub(y)`  `x.wrapping_mul(y)` | the result reduced to `x`'s width, as Rust computes it (two's complement for signed `x`) |
 | `x == if c { a } else { b }` | a value chosen by a condition; each branch need only make sense where it is taken |
 | `f(x > 0)`  `b == s.iter().all(\|e\| ok(e))` | a comparison passed as a `bool`; closures may call `rel`s |
-| `u32::MAX`  `i8::MIN`  `u16::BITS`  `usize::MAX` | integer bounds (`usize`'s width is left open: 32 or 64 bits) |
+| `u32::MAX`  `i8::MIN`  `u16::BITS`  `usize::MAX` | integer bounds (`usize`'s width is left open: 32 or 64 bits; proofs may assume 64, `Djinn.Vocab.platform_64`, so a verified crate compiles only for 64-bit targets) |
 | `old(v)` | the entry value of a `&mut` parameter |
 | `#[requires(…)]` `#[ensures(…)]` | precondition; a consequence exported to callers and proved from the body |
 | `lemma name { … }`  `lemma name: stmt` | a fact about the specification, proved from the relations alone (`name.holds`); not callable |
@@ -411,6 +411,15 @@ mathematical integers, for indices and counts. Structs with `Vec` fields and
 arrays `[T; N]` work as inputs and outputs (an array's length is part of its
 specification). There is no `Box` and no mutual recursion between `rel`s:
 represent a tree as a flat arena of nodes with indices (`example/shapes`).
+
+A partial operation in a constraint (`s[i]` past the end, `x / 0`) still has
+a value in Lean (the type's default, `0`), and the `wf` obligation of a `fn`
+or `rel` (every partial operation within its domain, every callee's
+precondition met) is stated with the whole relation as its hypothesis. Where
+that default makes another constraint of the relation false, the hypothesis
+is false and `wf` holds there vacuously: it does not catch the out-of-range
+operation. Guard the operation in the constraint itself (`i < s.len() =>
+s[i] == 0`), or require what makes it defined.
 
 # Examples
 Find more examples in [../example](../example).

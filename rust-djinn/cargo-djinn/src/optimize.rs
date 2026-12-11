@@ -1676,8 +1676,11 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 code = held::EXIT_INTERRUPTED;
                 break 'judge false;
             }
-            if !r.pass {
-                attempt.verdict = format!("did not verify (stage: {})", r.stage);
+            // a PASS with a `fn` left unimplemented is the specification's PASS, not the crate's
+            // (the deleted `fn` would be compiled from nothing the verify checked)
+            let missing = r.unimplemented();
+            if !r.pass || !missing.is_empty() {
+                attempt.verdict = if r.pass { format!("did not verify: not implemented: {}", missing.join(", ")) } else { format!("did not verify (stage: {})", r.stage) };
                 eprintln!("cycle {cycle}: {}", attempt.verdict);
                 restore = revert(cfg, "verification failed");
                 break 'judge false;

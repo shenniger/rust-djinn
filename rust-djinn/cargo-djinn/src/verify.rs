@@ -1560,13 +1560,26 @@ pub(crate) fn declares_std_feature(crate_dir: &Path) -> bool {
         .is_some_and(|v| djinn_syntax::cfg::no_std_opt_in(&djinn_syntax::cfg::feature_table(&v)))
 }
 
-/// The files of the specification and the solution that test `feature = "std"` (by text, any
-/// spacing): `std` names no profile (`djinn_syntax::cfg::verified_features`), so nothing the
+/// The files of the specification and the solution that test `feature = "std"` (as Rust
+/// tokens: any spacing, a raw string `r"std"` or `r#"std"#` too; a file that does not lex
+/// counts): `std` names no profile (`djinn_syntax::cfg::verified_features`), so nothing the
 /// `no_std` build compiles from the verified files may differ from the verified build.
 fn mentions_std_feature(files: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    fn tests_std(ts: proc_macro2::TokenStream) -> bool {
+        use proc_macro2::TokenTree;
+        let trees: Vec<TokenTree> = ts.into_iter().collect();
+        trees.iter().enumerate().any(|(i, t)| match t {
+            TokenTree::Ident(id) if id.to_string().trim_start_matches("r#") == "feature" => {
+                matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=')
+                    && matches!(trees.get(i + 2), Some(TokenTree::Literal(l)) if syn::parse_str::<syn::LitStr>(&l.to_string()).is_ok_and(|s| s.value() == "std"))
+            }
+            TokenTree::Group(g) => tests_std(g.stream()),
+            _ => false,
+        })
+    }
     files
         .iter()
-        .filter(|f| fs::read_to_string(f).is_ok_and(|t| t.split_whitespace().collect::<String>().contains("feature=\"std\"")))
+        .filter(|f| fs::read_to_string(f).map(|t| t.parse::<proc_macro2::TokenStream>().map(tests_std).unwrap_or(true)).unwrap_or(false))
         .cloned()
         .collect()
 }
@@ -3206,6 +3219,30 @@ mod tests {
         let p = super::external_patterns(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(p, vec!["core::num::{u64}::count_ones".to_string(), "bits::spec::K".to_string()]);
+    }
+
+    #[test]
+    fn std_feature_tests_are_found_as_tokens() {
+        use std::fs;
+        let d = std::env::temp_dir().join(format!("djinn-stdfeat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let cases = [
+            ("a.rs", "#[cfg(feature = \"std\")] fn f() {}", true),
+            ("b.rs", "#[cfg(feature = r\"std\")] fn f() {}", true),
+            ("c.rs", "#[cfg(all(feature=r#\"std\"#, unix))] fn f() {}", true),
+            ("d.rs", "#[cfg(feature = \"simd\")] fn f() {} // feature = \"std\" in a comment", false),
+            ("e.rs", "fn f( {", true),
+        ];
+        let files: Vec<std::path::PathBuf> = cases.iter().map(|(n, t, _)| {
+            fs::write(d.join(n), t).unwrap();
+            d.join(n)
+        }).collect();
+        let hit = super::mentions_std_feature(&files);
+        for ((n, _, want), f) in cases.iter().zip(&files) {
+            assert_eq!(hit.contains(f), *want, "{n}");
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
