@@ -5,7 +5,7 @@
 //! the expansion carries a `compile_error!` at the function's name.
 //!
 //! Exempt: the verifier's own build (`DJINN_VERIFYING`), builds inside a
-//! jail (`in_jail` in the crate metadata), Clippy (`CLIPPY_ARGS`), and
+//! jail (`in_jail` in the crate metadata), Clippy (`CLIPPY_ARGS` in a `clippy-driver` process), and
 //! anything run with `DJINN_GATE=off` (the shipped rust-analyzer configs).
 
 use djinn_syntax::cfg::{self, Features};
@@ -176,7 +176,15 @@ fn gate_off(p: &Project) -> bool {
 /// The gate's environment switches (`DJINN_GATE=off`, the verifier's own build, Clippy).
 fn env_off() -> bool {
     let off = |k: &str| std::env::var(k).map(|v| matches!(v.as_str(), "off" | "0" | "false")).unwrap_or(false);
-    off("DJINN_GATE") || std::env::var_os("DJINN_VERIFYING").is_some() || std::env::var_os("CLIPPY_ARGS").is_some()
+    off("DJINN_GATE") || std::env::var_os("DJINN_VERIFYING").is_some() || under_clippy()
+}
+
+/// Is this expansion part of a Clippy run? `cargo clippy` sets `CLIPPY_ARGS` and runs the crate
+/// through `clippy-driver`, which then is the process this macro runs in. The variable alone
+/// (`CLIPPY_ARGS=1 cargo build`) is not Clippy: rustc compiles the crate, gate on.
+fn under_clippy() -> bool {
+    std::env::var_os("CLIPPY_ARGS").is_some()
+        && std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).is_some_and(|n| n == "clippy-driver")
 }
 
 /// Without a readable manifest the gate cannot know the crate or its report: it refuses (fail
