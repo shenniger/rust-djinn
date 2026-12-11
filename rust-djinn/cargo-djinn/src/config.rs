@@ -53,6 +53,11 @@ pub struct Config {
     /// `bench_heldout = "bench::workload_heldout"`: the same workload over the held-out set
     /// (`cargo djinn bench --heldout`), which `optimize` never measures; same points.
     pub bench_heldout: Option<String>,
+    /// `heldout_paths = ["heldout", "bench-data/heldout", ...]`: what the held-out workload alone reads (its code and
+    /// data), relative to the crate. A jail gets none of them: they are left out of its `src/` copy and of its
+    /// `bench-data` (which is then a tree of links to the rest instead of one link to the whole). The held-out
+    /// workload's code is compiled only under `--cfg djinn_heldout`, which `bench --heldout` sets.
+    pub heldout_paths: Vec<String>,
     /// Set in a jail's Cargo.toml: the crate is an agent's working copy.
     pub in_jail: bool,
     /// `bench_points = [1, 2, …]`: the workload is `pub fn workload(point: usize) -> usize`,
@@ -385,6 +390,7 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         expand: abs_tool(&crate_dir, get("expand").or_else(|| env("DJINN_EXPAND")).unwrap_or_else(|| "djinn-expand".into())),
         bench: get("bench").or_else(|| env("DJINN_BENCH")),
         bench_heldout: get("bench_heldout"),
+        heldout_paths: meta.get("heldout_paths").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| s.trim_end_matches('/').to_string()).collect()).unwrap_or_default(),
         in_jail: meta.get("in_jail").and_then(|v| v.as_bool()).unwrap_or(false),
         bench_points: meta.get("bench_points").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_integer()).map(|x| x as u64).collect()),
         crate_dir,

@@ -531,7 +531,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         match cfg.bench_heldout.clone() {
-            Some(h) => cfg.bench = Some(h),
+            Some(h) => {
+                cfg.bench = Some(h);
+                // the held-out workload's code is compiled only for this build (`heldout_paths`)
+                let rf = std::env::var("RUSTFLAGS").unwrap_or_default();
+                if !rf.split_whitespace().any(|w| w == "djinn_heldout") {
+                    std::env::set_var("RUSTFLAGS", format!("{rf} --cfg djinn_heldout").trim_start());
+                }
+            }
             None => {
                 eprintln!("error: no held-out workload: set [package.metadata.djinn] bench_heldout = \"bench::workload_heldout\"");
                 return ExitCode::from(2);

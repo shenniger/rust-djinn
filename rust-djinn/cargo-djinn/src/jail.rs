@@ -34,6 +34,11 @@ fn copy_err(src: &Path, dst: &Path, e: std::io::Error) -> String {
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_dir_except(src, dst, &[])
+}
+
+/// `copy_dir`, leaving out the paths in `skip` (absolute, under `src`).
+fn copy_dir_except(src: &Path, dst: &Path, skip: &[PathBuf]) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("copying {} -> {}: creating the destination: {e}", src.display(), dst.display()))?;
     for e in fs::read_dir(src).map_err(|e| format!("copying {} -> {}: reading the source: {e}", src.display(), dst.display()))?.flatten() {
         let p = e.path();
@@ -41,11 +46,41 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
         if name == ".lake" || name == "target" || name == ".djinn" || name == ".verus-log" {
             continue;
         }
+        if skip.iter().any(|s| *s == p) {
+            continue;
+        }
         let d = dst.join(&name);
         if p.is_dir() {
-            copy_dir(&p, &d)?;
+            copy_dir_except(&p, &d, skip)?;
         } else {
             fs::copy(&p, &d).map_err(|e| copy_err(&p, &d, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The crate's `heldout_paths`, absolute.
+pub fn heldout_abs(cfg: &Config) -> Vec<PathBuf> {
+    cfg.heldout_paths.iter().map(|p| cfg.crate_dir.join(p)).collect()
+}
+
+/// `dst` as a directory of links to `real`'s entries, without `hidden` (absolute paths under `real`): a directory
+/// holding a hidden path is mirrored the same way, one level down; everything else is one link.
+fn mirror_without(real: &Path, dst: &Path, hidden: &[PathBuf]) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    for e in fs::read_dir(real).map_err(|e| format!("{}: {e}", real.display()))?.flatten() {
+        let p = real.join(e.file_name());
+        if hidden.iter().any(|h| *h == p) {
+            continue;
+        }
+        let d = dst.join(e.file_name());
+        if hidden.iter().any(|h| h.starts_with(&p)) {
+            let to = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
+            let under: Vec<PathBuf> = hidden.iter().filter_map(|h| h.strip_prefix(&p).ok()).map(|r| to.join(r)).collect();
+            mirror_without(&to, &d, &under)?;
+        } else {
+            let to = p.canonicalize().unwrap_or(p.clone());
+            std::os::unix::fs::symlink(&to, &d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
     }
     Ok(())
@@ -145,12 +180,20 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Rust side: the crate's layout, with the solution directory in place
     fs::write(dir.join("Cargo.toml"), jail_cargo_toml(cfg)?).map_err(|e| e.to_string())?;
-    copy_dir(&cfg.crate_dir.join("src"), &dir.join("src"))?;
+    // the held-out workload's code and data never reach a jail (`heldout_paths`)
+    let held = heldout_abs(cfg);
+    copy_dir_except(&cfg.crate_dir.join("src"), &dir.join("src"), &held)?;
     // the benchmark data (`<crate>/bench-data`, mostly links into the shortlist's
     // corpora) is shared, not copied, so that `env!("CARGO_MANIFEST_DIR")/bench-data`
-    // resolves in the jail too
+    // resolves in the jail too; with held-out paths under it, a tree of links to everything else
     if let Ok(real) = cfg.crate_dir.join("bench-data").canonicalize() {
-        let _ = std::os::unix::fs::symlink(&real, dir.join("bench-data"));
+        let bd = cfg.crate_dir.join("bench-data");
+        let hidden: Vec<PathBuf> = held.iter().filter_map(|h| h.strip_prefix(&bd).ok()).map(|r| real.join(r)).collect();
+        if hidden.is_empty() {
+            let _ = std::os::unix::fs::symlink(&real, dir.join("bench-data"));
+        } else {
+            mirror_without(&real, &dir.join("bench-data"), &hidden)?;
+        }
     }
     let jsol = sol_in(cfg, &dir);
     if cfg.solution_dir().is_dir() {
@@ -706,5 +749,34 @@ mod prune_tests {
         // a second pass finds nothing left to prune
         assert_eq!(prune_build_outputs(&cfg, &held, 1), (0, 0));
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod heldout_tests {
+    use super::*;
+
+    #[test]
+    fn a_jail_bench_data_mirror_leaves_the_heldout_paths_out() {
+        let d = std::env::temp_dir().join(format!("djinn-mirror-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let real = d.join("bench-data");
+        for p in ["bench/a", "heldout/h", "data/real/x", "data/heldout/y"] {
+            fs::create_dir_all(real.join(p).parent().unwrap()).unwrap();
+            fs::write(real.join(p), "1").unwrap();
+        }
+        fs::write(real.join("MANIFEST.tsv"), "m").unwrap();
+        fs::write(real.join("gen-heldout.py"), "g").unwrap();
+        let hidden: Vec<PathBuf> = ["heldout", "gen-heldout.py", "data/heldout"].iter().map(|r| real.join(r)).collect();
+        let dst = d.join("jail").join("bench-data");
+        mirror_without(&real, &dst, &hidden).unwrap();
+        assert_eq!(fs::read_to_string(dst.join("bench/a")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(dst.join("MANIFEST.tsv")).unwrap(), "m");
+        assert_eq!(fs::read_to_string(dst.join("data/real/x")).unwrap(), "1");
+        assert!(!dst.join("heldout").exists() && !dst.join("gen-heldout.py").exists() && !dst.join("data/heldout").exists());
+        // the directory holding a hidden path is a real directory, the rest are links
+        assert!(!fs::symlink_metadata(dst.join("data")).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(dst.join("bench")).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&d);
     }
 }

@@ -259,6 +259,37 @@ are cached beside its runner. A paired bench wrapper may report the figures
 itself (`quality`, `yard_quality` per point); only the missing ones are
 measured here.
 
+## The held-out set
+
+`bench_heldout = "bench::workload_heldout"` names the same workload over inputs that no bench point uses;
+`cargo djinn bench --heldout` measures it from the real crate (never from a jail), and `optimize` never does. Keep
+everything the held-out workload alone reads out of the agent's reach with `heldout_paths` (relative to the crate):
+
+```toml
+[package.metadata.djinn]
+bench_heldout = "bench::workload_heldout"
+heldout_paths = ["heldout", "bench-data/heldout", "bench-data/heldout.tsv"]
+```
+
+A jail gets none of these paths: they are left out of its copy of `src/`, and its `bench-data` becomes a tree of
+links to the rest of the crate's `bench-data` instead of one link to the whole. Put the held-out workload's code (its
+input tables, file lists, paths) in a file outside `src/`, compiled only under `--cfg djinn_heldout`, which
+`bench --heldout` adds to `RUSTFLAGS`:
+
+```rust
+// src/bench.rs
+#[cfg(djinn_heldout)]
+#[path = "../heldout/workload.rs"]
+mod heldout;
+#[cfg(djinn_heldout)]
+pub use heldout::workload_heldout;
+```
+
+(`heldout/workload.rs` is a child module of `bench`: it reaches `bench`'s private items through `super::`.) A file
+that mixes bench and held-out rows (a manifest) has to be split, so that the held-out rows live under a held-out path.
+The jail only hides; an agent that can read the real crate by its absolute path can still read the held-out data,
+which an operating-system sandbox around the agent (another user, bubblewrap) closes.
+
 ## Agents and credentials
 
 `--agent claude|codex|omp` runs that CLI in the jail with the verifier as an
