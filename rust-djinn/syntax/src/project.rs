@@ -424,7 +424,7 @@ pub struct Evidence {
     /// The files, sorted by `rel`.
     pub files: Vec<std::path::PathBuf>,
     /// What `report.toml` records as `run.evidence`: the line
-    /// `fnv1a64v2:<hash of everything>:<count>`, then one line per file,
+    /// `fnv1a64v3:<hash of everything>:<count>`, then one line per file,
     /// `<hash of its bytes> <path relative to the crate, with '/'>`.
     pub record: String,
 }
@@ -528,8 +528,9 @@ impl Backend {
     }
 }
 
-/// The evidence of a crate: every file under the solution directory, and every
-/// file of the Lean project `proofs` (lakefile, toolchain, manifest, root
+/// The evidence of a crate: its build inputs (`Cargo.toml`, `Cargo.lock`,
+/// `build.rs`, every file under `src/`; see `crate_inputs`), every file under
+/// the solution directory, and every file of the Lean project `proofs` (lakefile, toolchain, manifest, root
 /// module, the implementer's proofs) except Lake's `.lake/` and what `cargo
 /// djinn` regenerates (`<ns>/Code/` and `GENERATED_LEAN` in `<ns>/`). No file
 /// is skipped for its name (dotfiles and editor backups count). An error —
@@ -578,6 +579,10 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
         }
     }
     let mut files = Vec::new();
+    // the crate's own build inputs: the manifest, the lock file, the build script and everything under `src/`
+    // (the specification, the drivers, the module that includes the solution): any of them can change what
+    // the gate-checked build compiles, so a change to any is a change to what was verified
+    crate_inputs(crate_dir, &mut files)?;
     walk(solution, &|_| false, &mut files)?;
     // the solution may lie inside the proof project (a `proofs` setting): not twice
     walk(proofs, &|p: &Path| p == solution || backend.is_generated(proofs, ns, p), &mut files)?;
@@ -610,12 +615,60 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
         one.eat(&bytes);
         record_lines.push(format!("{:016x} {r}", one.0));
     }
-    let mut record = format!("fnv1a64v2:{:016x}:{}", h.0, rel.len());
+    let mut record = format!("{EVIDENCE_VERSION}:{:016x}:{}", h.0, rel.len());
     for l in record_lines {
         record.push('\n');
         record.push_str(&l);
     }
     Ok(Evidence { files: rel.into_iter().map(|(_, f)| f).collect(), record })
+}
+
+/// The prefix of the current fingerprint definition: `fnv1a64v3` adds the crate's build inputs
+/// (`crate_inputs`) to `fnv1a64v2`'s solution and proof files.
+pub const EVIDENCE_VERSION: &str = "fnv1a64v3";
+
+/// The crate's build inputs outside the solution and the proofs: `Cargo.toml`, `Cargo.lock` and `build.rs`
+/// when present, and every file under `src/`. A link under `src/` (shared glue, say) counts with the bytes it
+/// leads to, as rustc reads them; a directory reached twice through links is walked once.
+fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
+        let p = crate_dir.join(f);
+        match fs::metadata(&p) {
+            Ok(m) if m.is_file() => out.push(p),
+            Ok(_) => return Err(format!("{} is not an ordinary file", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    fn walk(d: &Path, seen: &mut std::collections::HashSet<std::path::PathBuf>, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        let canon = d.canonicalize().map_err(|e| format!("{}: {e}", d.display()))?;
+        if !seen.insert(canon) {
+            return Ok(());
+        }
+        let rd = match fs::read_dir(d) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", d.display())),
+        };
+        for e in rd {
+            let p = e.map_err(|e| format!("{}: {e}", d.display()))?.path();
+            // what the entry is, through a link
+            let m = fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if m.is_dir() {
+                walk(&p, seen, out)?;
+            } else if m.is_file() {
+                out.push(p);
+            } else {
+                return Err(format!("{} is not an ordinary file", p.display()));
+            }
+        }
+        Ok(())
+    }
+    let src = crate_dir.join("src");
+    if src.exists() {
+        walk(&src, &mut std::collections::HashSet::new(), out)?;
+    }
+    Ok(())
 }
 
 /// `evidence`'s record, or `invalid: <why>` (which no recomputation matches).
@@ -746,7 +799,7 @@ pub fn check_evidence(recorded: &str, current: &Result<Evidence, String>) -> Evi
     if recorded == cur.record {
         return EvidenceCheck::Same;
     }
-    if !recorded.starts_with("fnv1a64v2:") {
+    if !recorded.starts_with(&format!("{EVIDENCE_VERSION}:")) {
         return EvidenceCheck::Outdated;
     }
     let files = |r: &str| -> std::collections::BTreeMap<String, String> { r.lines().skip(1).filter_map(|l| l.split_once(' ')).map(|(h, p)| (p.to_string(), h.to_string())).collect() };
@@ -832,6 +885,35 @@ mod evidence_tests {
         assert_eq!(check_evidence("", &ev(&d)), EvidenceCheck::Unrecorded);
         // an old-format fingerprint
         assert_eq!(check_evidence("fnv1a64:0123456789abcdef:2", &ev(&d)), EvidenceCheck::Outdated);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn build_inputs_are_covered() {
+        let d = tmp("inputs");
+        fs::create_dir_all(d.join("src/sub")).unwrap();
+        fs::create_dir_all(d.join("shared")).unwrap();
+        fs::write(d.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(d.join("src/lib.rs"), "#[path = \"../djinn/solution/mod.rs\"] pub mod solution;\n").unwrap();
+        fs::write(d.join("src/sub/tables.rs"), "pub const T: u8 = 1;\n").unwrap();
+        fs::write(d.join("shared/glue.rs"), "pub fn g() {}\n").unwrap();
+        // shared glue linked into `src/`: counted with the bytes it leads to
+        std::os::unix::fs::symlink(d.join("shared/glue.rs"), d.join("src/glue.rs")).unwrap();
+        let e = ev(&d).unwrap();
+        assert!(e.record.starts_with("fnv1a64v3:"), "{}", e.record);
+        assert_eq!(rels(&e), ["Cargo.toml", "djinn/proofs/NS/Proofs.lean", "djinn/proofs/lakefile.lean", "djinn/solution/mod.rs", "src/glue.rs", "src/lib.rs", "src/sub/tables.rs"]);
+        for (f, what) in [("src/lib.rs", "pub mod solution { pub fn f() {} }\n"), ("shared/glue.rs", "pub fn g() { evil() }\n"), ("Cargo.toml", "[package]\nbuild = \"b.rs\"\n")] {
+            let before = ev(&d).unwrap();
+            fs::write(d.join(f), what).unwrap();
+            assert!(matches!(check_evidence(&before.record, &ev(&d)), EvidenceCheck::Changed(_)), "{f}");
+        }
+        for f in ["build.rs", "Cargo.lock", "src/new.rs"] {
+            let before = ev(&d).unwrap();
+            fs::write(d.join(f), "x").unwrap();
+            assert_eq!(check_evidence(&before.record, &ev(&d)), EvidenceCheck::Changed(vec![format!("added: {f}")]), "{f}");
+        }
+        // a report of the previous definition asks for a new verify
+        assert_eq!(check_evidence("fnv1a64v2:0123456789abcdef:1\n0123456789abcdef djinn/solution/mod.rs", &ev(&d)), EvidenceCheck::Outdated);
         let _ = fs::remove_dir_all(&d);
     }
 

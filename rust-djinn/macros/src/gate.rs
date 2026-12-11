@@ -148,10 +148,18 @@ fn project_with(with_deps: bool) -> Option<Project> {
         features: active_features,
         report_rel: report_path.strip_prefix(&dir).unwrap_or(&report_path).to_string_lossy().into_owned(),
         report: report_path,
-        in_jail: meta.get("in_jail").and_then(|v| v.as_bool()).unwrap_or(false),
+        // only a copy `cargo djinn` made under a crate's state directory (a jail, a build slot) is exempt: the
+        // real crate claiming `in_jail` would switch its own gate off
+        in_jail: meta.get("in_jail").and_then(|v| v.as_bool()).unwrap_or(false) && under_state_dir(&dir),
         checked_calls: meta.get("checked_calls").and_then(|v| v.as_bool()).unwrap_or(true),
         djinn_is_macros: toml.get("dependencies").and_then(|d| d.get("djinn")).and_then(|d| d.get("package")).and_then(|p| p.as_str()) == Some("djinn-macros"),
     })
+}
+
+/// Is `dir` inside a crate's state directory (`.djinnscratch/`), where `cargo djinn` makes its jails and build
+/// slots?
+fn under_state_dir(dir: &std::path::Path) -> bool {
+    dir.components().any(|c| c.as_os_str() == ".djinnscratch")
 }
 
 impl Project {
@@ -220,12 +228,21 @@ fn read_report(p: &Project) -> Option<Report> {
     Some(Report { entries, verdicts, pieces, generated })
 }
 
-/// Charon's rustc pass (`CHARON_*` in its environment) must see only the
-/// stubs: the gate's trackers would become Lean constants holding the whole
-/// report as a byte array. Charon's build is fingerprinted separately (it
-/// runs through a rustc wrapper), so omitting them there is safe.
+/// Charon's rustc pass must see only the stubs: the gate's file trackers
+/// would become Lean constants holding the whole report as a byte array.
+/// Only the one variable `charon cargo` hands its driver (`CHARON_ARGS`)
+/// counts, and the expansion still tracks it ([`charon_tracker`]): a build
+/// made with it set is redone by cargo once it is unset, so an artifact
+/// compiled without the gate is never reused by an ordinary build.
 fn under_charon() -> bool {
-    std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CHARON_"))
+    std::env::var_os(CHARON_VAR).is_some()
+}
+
+const CHARON_VAR: &str = "CHARON_ARGS";
+
+/// `option_env!` of [`CHARON_VAR`]: cargo records the variable as an input of the crate.
+fn charon_tracker() -> proc_macro2::TokenStream {
+    quote! { const _: Option<&str> = option_env!(#CHARON_VAR); }
 }
 
 /// What a `djinn::stmts!` / `djinn::expr!` piece expands to in an ordinary
@@ -262,7 +279,13 @@ const EVIDENCE: &str = " evidence";
 /// Tokens to prepend to a block's expansion: dependency trackers, and one
 /// `compile_error!` per `fn` that may not be compiled.
 pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStream {
-    let mut out = proc_macro2::TokenStream::new();
+    let mut out = charon_tracker();
+    // the proofs assume a 64-bit `usize` (`Djinn.Vocab.platform_64`, an axiom the audit allows):
+    // no other target may compile the verified code
+    out.extend(quote! {
+        #[cfg(not(target_pointer_width = "64"))]
+        compile_error!("djinn: the proofs assume a 64-bit target (`usize` and `isize` of 64 bits, `Djinn.Vocab.platform_64`); this target's pointer width is not 64 bits");
+    });
     if under_charon() {
         return out;
     }
@@ -297,7 +320,7 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
             djinn_syntax::project::EvidenceCheck::Outdated => Some(format!("the evidence fingerprint in {} is of an older `cargo djinn`: run `cargo djinn verify`", p.report_rel)),
             djinn_syntax::project::EvidenceCheck::Changed(d) => {
                 let which = if d.is_empty() { String::new() } else { format!(": {}", d.iter().take(8).cloned().collect::<Vec<_>>().join(", ") + if d.len() > 8 { ", …" } else { "" }) };
-                Some(format!("the solution or proof files changed since the last `cargo djinn verify` ({} records what was verified){which}; run `cargo djinn verify` (an editor backup or other stray file counts: delete it)", p.report_rel))
+                Some(format!("the verified files (solution, proofs, `src/`, `Cargo.toml`, `Cargo.lock`, `build.rs`) changed since the last `cargo djinn verify` ({} records what was verified){which}; run `cargo djinn verify` (an editor backup or other stray file counts: delete it)", p.report_rel))
             }
             djinn_syntax::project::EvidenceCheck::Invalid(e) => Some(format!("the solution or proof files cannot be fingerprinted: {e}")),
         }

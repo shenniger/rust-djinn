@@ -2081,9 +2081,9 @@ mod resume_tests {
         assert!(verified_unchanged(&cfg).unwrap_err().contains("stale"));
         fs::write(cfg.solution_dir().join("mod.rs"), "// v1\n").unwrap();
         assert!(verified_unchanged(&cfg).is_ok());
-        // a changed specification or crate source
+        // a changed specification or crate source (fingerprinted by the report, like the solution)
         fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() { } }\n").unwrap();
-        assert_eq!(verified_unchanged(&cfg).unwrap_err(), "the specification or crate sources changed");
+        assert!(verified_unchanged(&cfg).unwrap_err().contains("changed: src/lib.rs"), "{:?}", verified_unchanged(&cfg));
         fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() {} }\n").unwrap();
         assert!(verified_unchanged(&cfg).is_ok());
         // a FAILed report
