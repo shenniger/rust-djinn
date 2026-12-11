@@ -17,8 +17,8 @@ pub struct Model {
     pub lean: &'static str,
 }
 
-/// The scalar types: `HashMap` keys may have them (their `Hash` instances are
-/// trivial models), and the bit-counting methods are modeled for each.
+/// The scalar types: `HashMap` keys may have them (and only them: `check_hashing`),
+/// and the bit-counting methods are modeled for each.
 const HASH_SCALARS: &[(&str, &str)] = &[
     ("u8", "U8"), ("u16", "U16"), ("u32", "U32"), ("u64", "U64"), ("u128", "U128"), ("usize", "Usize"),
     ("i8", "I8"), ("i16", "I16"), ("i32", "I32"), ("i64", "I64"), ("i128", "I128"), ("isize", "Isize"),
@@ -113,14 +113,17 @@ inductive core.mem.maybe_uninit.MaybeUninit (T : Type) where | mk
 /// Function models (`FunsExternal.lean`); the hashing models for the scalar
 /// key types are generated (`hash_models`).
 pub const FUNS: &[Model] = &[
-    // ---- hashing: irrelevant to the association-list model
+    // ---- hashing: irrelevant to the association-list model, which never hashes. The
+    // `Hasher` methods exist only to complete the instances a `HashMap` is translated with;
+    // a call fails (an obligation through it cannot be proved): no hash value is modeled, so
+    // the solution can never observe one
     Model {
         pattern: "std::hash::random::{core::hash::Hasher<std::hash::random::DefaultHasher>}::finish",
-        lean: "def std.hash.random.DefaultHasher.Insts.CoreHashHasher.finish\n  : std.hash.random.DefaultHasher → Result Std.U64 := fun _ => ok 0#u64\n",
+        lean: "def std.hash.random.DefaultHasher.Insts.CoreHashHasher.finish\n  : std.hash.random.DefaultHasher → Result Std.U64 := fun _ => fail .panic\n",
     },
     Model {
         pattern: "std::hash::random::{core::hash::Hasher<std::hash::random::DefaultHasher>}::write",
-        lean: "def std.hash.random.DefaultHasher.Insts.CoreHashHasher.write\n  : std.hash.random.DefaultHasher → Slice Std.U8 → Result std.hash.random.DefaultHasher := fun h _ => ok h\n",
+        lean: "def std.hash.random.DefaultHasher.Insts.CoreHashHasher.write\n  : std.hash.random.DefaultHasher → Slice Std.U8 → Result std.hash.random.DefaultHasher := fun _ _ => fail .panic\n",
     },
     Model {
         pattern: "std::hash::random::{core::hash::BuildHasher<std::hash::random::RandomState, std::hash::random::DefaultHasher>}::build_hasher",
@@ -306,10 +309,14 @@ theorem alloc.slice.Slice.sort_ok {T : Type} (inst : core.cmp.Ord T) (f : T → 
         lean: "def alloc.string.String.len (s : String) : Result Std.Usize :=\n  if h : s.utf8ByteSize ≤ Usize.max then ok (Usize.ofNatCore s.utf8ByteSize (by scalar_tac)) else fail .panic\n",
     },
     Model { pattern: "alloc::string::{alloc::string::String}::is_empty", lean: "def alloc.string.String.is_empty (s : String) : Result Bool := ok s.isEmpty\n" },
-    Model { pattern: "alloc::string::{alloc::string::String}::push", lean: "def alloc.string.String.push (s : String) (c : Char) : Result String := ok (s.push c)\n" },
+    // a `String` holds at most `isize::MAX` bytes: Rust panics (capacity overflow) beyond
+    Model {
+        pattern: "alloc::string::{alloc::string::String}::push",
+        lean: "def alloc.string.String.push (s : String) (c : Char) : Result String :=\n  if ((s.push c).utf8ByteSize : Int) ≤ Isize.max then ok (s.push c) else fail .panic\n",
+    },
     Model {
         pattern: "alloc::string::{alloc::string::String}::push_str",
-        lean: "def alloc.string.String.push_str (s : String) (t : Str) : Result String :=\n  match Djinn.Vocab.ofBytes t.val with\n  | some u => ok (s ++ u)\n  | none => fail .panic\n",
+        lean: "def alloc.string.String.push_str (s : String) (t : Str) : Result String :=\n  match Djinn.Vocab.ofBytes t.val with\n  | some u => if ((s ++ u).utf8ByteSize : Int) ≤ Isize.max then ok (s ++ u) else fail .panic\n  | none => fail .panic\n",
     },
     Model {
         pattern: "alloc::string::{alloc::string::String}::as_bytes",
@@ -338,17 +345,125 @@ theorem alloc.slice.Slice.sort_ok {T : Type} (inst : core.cmp.Ord T) (f : T → 
     },
 ];
 
-/// The hashing models for the scalar key types.
+/// The hashing models for the scalar key types: they complete the `Hash` instances of a
+/// `HashMap`'s keys, which the association-list model never calls. A call (`x.hash(&mut h)` in
+/// the solution, with any `Hasher`) fails: Rust's would feed the hasher, which no model
+/// follows, so an obligation through it cannot be proved.
 fn hash_models() -> Vec<(String, String)> {
     HASH_SCALARS
         .iter()
         .map(|(rust, lean)| {
             (
                 format!("core::hash::impls::{{core::hash::Hash<{rust}>}}::hash"),
-                format!("def {lean}.Insts.CoreHashHash.hash\n  {{H : Type}} (HasherInst : core.hash.Hasher H) : Std.{lean} → H → Result H := fun _ h => ok h\n"),
+                format!("def {lean}.Insts.CoreHashHash.hash\n  {{H : Type}} (HasherInst : core.hash.Hasher H) : Std.{lean} → H → Result H := fun _ _ => fail .panic\n"),
             )
         })
         .collect()
+}
+
+/// The association-list model of `HashMap` agrees with Rust's only for keys whose `Eq` is an
+/// equivalence consistent with their `Hash`: the scalars' standard instances. In Aeneas's
+/// output (`files`: name and text of each `Code/` file) every `HashMap` operation that takes the
+/// key's instances must take exactly those (`core.cmp.EqU64`, `U64.Insts.CoreHashHash`, the
+/// `RandomState` hasher, the identity `Borrow`), with one scalar type throughout; a map is
+/// created only with a scalar key type; and the solution implements neither `Hasher` nor
+/// `BuildHasher`. Anything else (a key type of the solution's, an instance passed through a
+/// generic function, an explicit `@` application) is refused.
+pub fn check_hashing(files: &[(String, String)]) -> Result<(), String> {
+    const PREFIX: &str = "std.collections.hash.map.HashMap";
+    let scalar = |t: &str| HASH_SCALARS.iter().map(|(_, l)| *l).find(|l| *l == t);
+    // whitespace-separated terms, a parenthesized group being one term
+    fn terms(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut depth = 0usize;
+        for c in text.chars() {
+            match c {
+                '(' => {
+                    if depth == 0 && !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    depth += 1;
+                    cur.push(c);
+                }
+                ')' => {
+                    cur.push(c);
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                }
+                c if c.is_whitespace() && depth == 0 => {
+                    if !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if !cur.ends_with(' ') {
+                        cur.push(' ');
+                    }
+                }
+                _ => cur.push(c),
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+    let mut bad = Vec::new();
+    for (name, text) in files {
+        for (what, allowed) in [("{impl core::hash::Hasher for ", "std::hash::random::DefaultHasher}"), ("{impl core::hash::BuildHasher<", "std::hash::random::DefaultHasher> for std::hash::random::RandomState}")] {
+            for (i, _) in text.match_indices(what) {
+                let rest = &text[i + what.len()..];
+                if !rest.starts_with(allowed) {
+                    bad.push(format!("{name}: the solution implements `{}` ({}): no model follows a hasher of its own", what.trim_start_matches("{impl ").trim_end_matches([' ', '<']).trim_end_matches(" for"), rest.split('}').next().unwrap_or("")));
+                }
+            }
+        }
+        let ts = terms(text);
+        for (k, t) in ts.iter().enumerate() {
+            let Some(op) = t.trim_start_matches('@').strip_prefix(PREFIX) else { continue };
+            let arg = |n: usize| ts.get(k + n).map(|s| s.as_str()).unwrap_or("");
+            let ok = if t.starts_with('@') {
+                false
+            } else {
+                match op {
+                    // the type itself, and the operations without the key's instances
+                    "" | ".len" | ".is_empty" => true,
+                    "KVRandomStateGlobal.new" => arg(1).strip_prefix("Std.").and_then(scalar).is_some(),
+                    ".insert" | ".get" | ".contains_key" | ".remove" => {
+                        let n = if op == ".insert" { 3 } else { 6 };
+                        match arg(1).strip_prefix("core.cmp.Eq").and_then(scalar) {
+                            None => false,
+                            Some(k_) => {
+                                let want: Vec<String> = [
+                                    format!("core.cmp.Eq{k_}"),
+                                    format!("{k_}.Insts.CoreHashHash"),
+                                    "std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher".to_string(),
+                                    format!("(core.borrow.Borrow.Blanket Std.{k_})"),
+                                    format!("{k_}.Insts.CoreHashHash"),
+                                    format!("core.cmp.Eq{k_}"),
+                                ]
+                                .to_vec();
+                                (1..=n).all(|i| arg(i) == want[i - 1])
+                            }
+                        }
+                    }
+                    _ => false,
+                }
+            };
+            if !ok {
+                let shown: Vec<&str> = (0..4).map(|i| arg(i)).collect();
+                bad.push(format!("{name}: `{}`: a `HashMap` is modeled only with keys of a scalar type and the standard library's `Eq`, `Hash` and `RandomState` (the association list agrees with Rust's map only for those)", shown.join(" ").trim()));
+            }
+        }
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    bad.dedup();
+    Err(format!("FAIL: hashing the model cannot follow:\n  {}", bad.into_iter().take(10).collect::<Vec<_>>().join("\n  ")))
 }
 
 /// The bit-counting methods Aeneas has no model of, for every integer type
@@ -467,6 +582,28 @@ mod tests {
         assert!(sort.contains("let lawful ← Djinn.Models.lawfulOn ordInst s.val"));
         assert!(sort.contains("if lawful then Djinn.Models.sortStable ordInst s else fail .panic"));
         assert!(sort.contains("theorem alloc.slice.Slice.sort_ok"));
+    }
+
+    #[test]
+    fn hashing_fails_closed() {
+        // no model returns a hash or feeds a hasher
+        for p in ["core::hash::impls::{core::hash::Hash<u32>}::hash", "std::hash::random::{core::hash::Hasher<std::hash::random::DefaultHasher>}::finish", "std::hash::random::{core::hash::Hasher<std::hash::random::DefaultHasher>}::write"] {
+            let l = lookup(p).unwrap();
+            assert!(l.contains("fail .panic") && !l.contains("ok"), "{p}: {l}");
+        }
+        let ok = "let b ← std.collections.hash.map.HashMap.contains_key core.cmp.EqU64\n  U64.Insts.CoreHashHash\n  std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher\n  (core.borrow.Borrow.Blanket Std.U64) U64.Insts.CoreHashHash\n  core.cmp.EqU64 seen k\nlet (_, m) ← std.collections.hash.map.HashMap.insert core.cmp.EqU64 U64.Insts.CoreHashHash std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher seen k true\nlet m ← std.collections.hash.map.HashMapKVRandomStateGlobal.new Std.U64 Bool\nlet n ← std.collections.hash.map.HashMap.len m\n/-- [std::hash::random::{impl core::hash::Hasher for std::hash::random::DefaultHasher}] -/";
+        assert_eq!(super::check_hashing(&[("Funs.lean".into(), ok.into())]), Ok(()));
+        for bad in [
+            "std.collections.hash.map.HashMap.insert K.Insts.CoreCmpEq K.Insts.CoreHashHash std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher m k v",
+            "std.collections.hash.map.HashMapKVRandomStateGlobal.new solution.K I32",
+            "std.collections.hash.map.HashMap.get corecmpEqInst corehashHashInst std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher (core.borrow.Borrow.Blanket K) corehashHashInst corecmpEqInst m q",
+            "std.collections.hash.map.HashMap.insert core.cmp.EqU64 U32.Insts.CoreHashHash std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher m k v",
+            "@std.collections.hash.map.HashMap.insert U64 Bool S A H core.cmp.EqU64 U64.Insts.CoreHashHash i m k v",
+            "/-- [clampdemo::solution::{impl core::hash::Hasher for clampdemo::solution::Probe}::write] -/",
+            "/-- [x::{impl core::hash::BuildHasher<x::P> for x::S}] -/",
+        ] {
+            assert!(super::check_hashing(&[("Funs.lean".into(), bad.into())]).is_err(), "{bad}");
+        }
     }
 
     #[test]

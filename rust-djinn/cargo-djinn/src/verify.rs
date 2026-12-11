@@ -2294,6 +2294,8 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
         }
     }
     check_code_literals(&code_files, &llbc_json).map_err(|e| stage("literals", format!("FAIL: {e}")))?;
+    // 3c. hashing only where the trusted models follow Rust (`models::check_hashing`)
+    crate::models::check_hashing(&code_files).map_err(|e| stage("externals", e))?;
     // 4. audit translation.json: no local opaque items, no unknown externals
     // (Aeneas writes it next to its output; it belongs to the scratch space)
     let _ = fs::rename(cfg.proofs.join("translation.json"), cfg.translation_path());
