@@ -746,9 +746,21 @@ pub fn solution_escapes(solution: &Path, file: &Path, bytes: &[u8]) -> Result<()
         for (i, t) in trees.iter().enumerate() {
             let next = |k: usize| trees.get(i + k);
             let is_punct = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
+            let is_bracket = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket);
+            // an identifier as rustc resolves it: `r#include` is `include`
+            let unraw = |id: &proc_macro2::Ident| id.to_string().trim_start_matches("r#").to_string();
             match t {
-                TokenTree::Ident(id) if id == "include" || id == "include_str" || id == "include_bytes" => {
-                    let what = format!("`{id}!`");
+                // `#` only opens an attribute (`#[…]`, `#![…]`): a `#` handed to a macro as a token
+                // would let a macro assemble an attribute this scan never sees whole
+                TokenTree::Punct(p) if p.as_char() == '#' && !(is_bracket(next(1)) || (is_punct(next(1), '!') && is_bracket(next(2)))) => {
+                    return Err("a `#` that does not open an attribute (a macro could build one from it); the solution may only use files inside the solution directory, and every attribute must be written out".into());
+                }
+                // an attribute built by a macro (`#[$name = $value]`): its path cannot be checked
+                TokenTree::Punct(p) if in_attr && p.as_char() == '$' => {
+                    return Err("an attribute built from a macro's arguments (`#[$…]`); every attribute must be written out".into());
+                }
+                TokenTree::Ident(id) if matches!(unraw(id).as_str(), "include" | "include_str" | "include_bytes") => {
+                    let what = format!("`{}!`", unraw(id));
                     let args: Option<Vec<TokenTree>> = match (is_punct(next(1), '!'), next(2)) {
                         (true, Some(TokenTree::Group(g))) => Some(g.stream().into_iter().collect()),
                         _ => None,
@@ -758,7 +770,8 @@ pub fn solution_escapes(solution: &Path, file: &Path, bytes: &[u8]) -> Result<()
                         _ => inside(None, &what)?,
                     }
                 }
-                TokenTree::Ident(id) if in_attr && id == "path" && is_punct(next(1), '=') => inside(next(2), "`#[path]`")?,
+                TokenTree::Ident(id) if in_attr && unraw(id) == "path" && is_punct(next(1), '=') => inside(next(2), "`#[path]`")?,
+                TokenTree::Ident(id) if in_attr && unraw(id) == "path" => return Err("`#[path]` without `= \"…\"`".into()),
                 TokenTree::Group(g) => {
                     // `#[…]` and `#![…]`: an attribute
                     let attr = g.delimiter() == Delimiter::Bracket && i >= 1 && (is_punct(trees.get(i - 1), '#') || (i >= 2 && is_punct(trees.get(i - 1), '!') && is_punct(trees.get(i - 2), '#')));
@@ -769,7 +782,8 @@ pub fn solution_escapes(solution: &Path, file: &Path, bytes: &[u8]) -> Result<()
         }
         Ok(())
     }
-    scan(ts, false, &inside)
+    let shown_s = shown.to_string();
+    scan(ts, false, &inside).map_err(|e| if e.starts_with(&shown_s) { e } else { format!("{shown_s}: {e}") })
 }
 
 /// How the files on disk compare with a report's `run.evidence`.
@@ -936,6 +950,7 @@ mod evidence_tests {
         assert!(ok("mod.rs", "#[path = \"a/b.rs\"] mod b; const X: &str = include_str!(\"t.rs\");").is_ok());
         assert!(ok("sub/mod.rs", "#[path = \"../x.rs\"] mod x; const T: &[u8] = include_bytes!(\"../t.rs\",);").is_ok());
         assert!(ok("mod.rs", "fn f(path: u32) { let path = 1; }").is_ok());
+        assert!(ok("mod.rs", "macro_rules! need { ($c:expr) => { if !$c { return None; } }; } #[inline(always)] fn g(a: &[u8], i: usize) -> u8 { a[i] } const R: &str = r#\"x\"#;").is_ok());
         for (f, src) in [
             // a module that is not an `.rs` file: compiled by rustc, but it would
             // look like a note (and an audit keyed on the extension would skip it)
@@ -953,6 +968,12 @@ mod evidence_tests {
             ("mod.rs", "use core::include as inc;"),
             ("mod.rs", "macro_rules! m { ($p:literal) => { std::include!($p) } }"),
             ("mod.rs", "#![path = \"../x\"]"),
+            // a raw identifier is the same macro
+            ("mod.rs", "pub fn a() -> i32 { ::core::r#include!(\"../outside.rs\") }"),
+            ("mod.rs", "#[r#path = \"../x.rs\"] mod o;"),
+            // an attribute a macro assembles from its arguments
+            ("mod.rs", "macro_rules! m { ($a:ident, $p:literal) => { #[$a = $p] mod evil; }; } m!(path, \"../outside2.rs\");"),
+            ("mod.rs", "macro_rules! m { ($h:tt, $a:ident, $p:literal) => { $h [$a = $p] mod evil; }; } m!(#, path, \"../o.rs\");"),
         ] {
             assert!(ok(f, src).is_err(), "{src}");
         }
