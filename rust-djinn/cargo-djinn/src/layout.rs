@@ -161,10 +161,31 @@ pub struct Kit {
 
 /// Save the inputs and arguments of the link `args` (just run, successfully) in `kit`: every input file outside the
 /// toolchain and the system is copied, `-o` is dropped.
+/// Whether a link is one whose inputs make the kit: not a build script's, not a shared object's (proc macro).
+pub fn keeps_kit(args: &[String]) -> bool {
+    let out = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1));
+    let build_script = out.and_then(|o| Path::new(o).file_name()).is_some_and(|n| n.to_string_lossy().starts_with("build_script_"));
+    !build_script && !args.iter().any(|a| a == "-shared")
+}
+
+/// Write the kit beside `kit` and move it into place, so a link that fails half way (or another link at the same
+/// time) never leaves a partial kit.
 pub fn save_kit(kit: &Path, args: &[String], cwd: &Path) -> Result<(), String> {
+    let tmp = kit.with_file_name(format!("{}.tmp{}", kit.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let r = save_kit_into(&tmp, args, cwd).and_then(|()| {
+        let _ = fs::remove_dir_all(kit);
+        fs::rename(&tmp, kit).map_err(|e| format!("{} -> {}: {e}", tmp.display(), kit.display()))
+    });
+    if r.is_err() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    r
+}
+
+fn save_kit_into(kit: &Path, args: &[String], cwd: &Path) -> Result<(), String> {
     let args = expand(args)?;
     let root = sysroot();
-    let _ = fs::remove_dir_all(kit);
     fs::create_dir_all(kit.join("inputs")).map_err(|e| format!("{}: {e}", kit.display()))?;
     let mut out_args = Vec::new();
     let mut output = None;
@@ -206,6 +227,11 @@ pub fn link_main(args: &[String]) -> i32 {
     }
     if let Some(kit) = std::env::var_os(KIT_ENV).filter(|v| !v.is_empty()) {
         let cwd = std::env::current_dir().unwrap_or_default();
+        // the linker is set for every link of the build, and cargo links build scripts and proc macros
+        // (in parallel) too: only the binary's own link is the kit
+        if !keeps_kit(args) {
+            return 0;
+        }
         if let Err(e) = save_kit(Path::new(&kit), args, &cwd) {
             eprintln!("djinn-link: the link kit: {e}");
             return 1;
@@ -242,6 +268,28 @@ pub fn relink(kit: &Path, seed: u64, out: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_binary_link_keeps_a_kit() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(keeps_kit(&v(&["-m64", "a.o", "-o", "/t/release/deps/djinn_bench_runner-1a2b", "-pie"])));
+        assert!(!keeps_kit(&v(&["-m64", "a.o", "-o", "/t/release/build/serde_json-82b8/build_script_build-82b8"])));
+        assert!(!keeps_kit(&v(&["-m64", "a.o", "-shared", "-o", "/t/release/deps/libserde_derive-1.so"])));
+    }
+    #[test]
+    fn a_kit_is_moved_into_place_whole() {
+        let d = std::env::temp_dir().join(format!("kit-move-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("in.o"), b"obj").unwrap();
+        fs::write(d.join("out"), b"bin").unwrap();
+        let kit = d.join("linkkit");
+        fs::create_dir_all(kit.join("stale")).unwrap();
+        save_kit(&kit, &["in.o".into(), "-o".into(), "out".into()], &d).unwrap();
+        assert!(!kit.join("stale").exists());
+        assert!(read_kit(&kit).unwrap().args.iter().any(|a| a.starts_with("{KIT}/inputs/")));
+        assert!(fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp")));
+        fs::remove_dir_all(&d).unwrap();
+    }
     use super::*;
     #[test]
     fn response_files_unescape() {
