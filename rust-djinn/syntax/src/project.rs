@@ -428,6 +428,9 @@ pub struct Evidence {
     /// `<SHA-256 of its bytes> <path relative to the crate, with '/'>` (a file outside the crate
     /// that `src/` includes: its absolute path).
     pub record: String,
+    /// The crate's `heldout_paths`, left out of `record`: a record written before they were
+    /// left out still matches once its lines under them are dropped (`check_evidence`).
+    pub heldout: Vec<String>,
 }
 
 /// The Lean files `cargo djinn translate` regenerates in `<proofs>/<ns>/`.
@@ -530,7 +533,8 @@ impl Backend {
 }
 
 /// The evidence of a crate: its build inputs (`Cargo.toml`, `Cargo.lock`,
-/// `build.rs`, every file under `src/`; see `crate_inputs`), every file under
+/// `build.rs`, every file under `src/`; see `crate_inputs`) except its
+/// `heldout_paths` (the held-out workload's own files), every file under
 /// the solution directory, and every file of the Lean project `proofs` (lakefile, toolchain, manifest, root
 /// module, the implementer's proofs) except Lake's `.lake/` and what `cargo
 /// djinn` regenerates (`<ns>/Code/` and `GENERATED_LEAN` in `<ns>/`). No file
@@ -585,6 +589,15 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
     // the gate-checked build compiles, so a change to any is a change to what was verified
     let mut included_names = std::collections::HashMap::new();
     crate_inputs(crate_dir, &mut files, &mut included_names)?;
+    // the held-out workload's own files (`heldout_paths`) never ship and are hidden from jails
+    // and sandboxed optimize runs: not part of what a verify attests
+    let held = heldout_paths(crate_dir);
+    if !held.is_empty() {
+        files.retain(|f| {
+            let name = included_names.get(f).cloned().or_else(|| rel_slash(f.strip_prefix(crate_dir).unwrap_or(f)));
+            !name.is_some_and(|n| under_any(&n, &held))
+        });
+    }
     walk(solution, &|_| false, &mut files)?;
     // the solution may lie inside the proof project (a `proofs` setting): not twice
     walk(proofs, &|p: &Path| p == solution || backend.is_generated(proofs, ns, p), &mut files)?;
@@ -617,13 +630,8 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
         record_lines.push(format!("{} {r}", crate::sha256::hex(&crate::sha256::sha256(&bytes))));
     }
     // the whole: the per-file lines (each file's SHA-256 and path), hashed together
-    let body = record_lines.join("\n");
-    let mut record = format!("{EVIDENCE_VERSION}:{}:{}", crate::sha256::hex(&crate::sha256::sha256(body.as_bytes())), rel.len());
-    if !body.is_empty() {
-        record.push('\n');
-        record.push_str(&body);
-    }
-    Ok(Evidence { files: rel.into_iter().map(|(_, f)| f).collect(), record })
+    let record = record_of(&record_lines.iter().map(|l| l.as_str()).collect::<Vec<_>>());
+    Ok(Evidence { files: rel.into_iter().map(|(_, f)| f).collect(), record, heldout: held })
 }
 
 /// The prefix of the current fingerprint definition: `sha256v1` covers the solution and proof files
@@ -787,6 +795,35 @@ fn included_files_as_written(file: &Path, text: &str) -> Vec<(std::path::PathBuf
     names.into_iter().map(|n| (dir.join(&n), Path::new(&n).is_absolute())).collect()
 }
 
+/// Is the record name `n` one of the paths `held`, or under one?
+fn under_any(n: &str, held: &[String]) -> bool {
+    held.iter().any(|h| n == h || n.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('/')))
+}
+
+/// The record `evidence` writes for these per-file lines (`<hash> <path>`).
+fn record_of(lines: &[&str]) -> String {
+    let body = lines.join("\n");
+    let mut record = format!("{EVIDENCE_VERSION}:{}:{}", crate::sha256::hex(&crate::sha256::sha256(body.as_bytes())), lines.len());
+    if !body.is_empty() {
+        record.push('\n');
+        record.push_str(&body);
+    }
+    record
+}
+
+/// The crate's `heldout_paths` (`[package.metadata.djinn]`, relative to the crate, `/`-separated,
+/// without a trailing `/`): the held-out workload's code and data.
+pub fn heldout_paths(crate_dir: &Path) -> Vec<String> {
+    let Some(v) = fs::read_to_string(crate_dir.join("Cargo.toml")).ok().and_then(|t| t.parse::<toml::Value>().ok()) else { return Vec::new() };
+    v.get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|m| m.get("djinn"))
+        .and_then(|d| d.get("heldout_paths"))
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| s.trim_start_matches("./").trim_end_matches('/').to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default()
+}
+
 /// `evidence`'s record, or `invalid: <why>` (which no recomputation matches).
 pub fn evidence_record(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, backend: Backend) -> String {
     match evidence(crate_dir, solution, proofs, ns, backend) {
@@ -918,7 +955,13 @@ pub fn check_evidence(recorded: &str, current: &Result<Evidence, String>) -> Evi
     if !recorded.starts_with(&format!("{EVIDENCE_VERSION}:")) {
         return EvidenceCheck::Outdated;
     }
-    let files = |r: &str| -> std::collections::BTreeMap<String, String> { r.lines().skip(1).filter_map(|l| l.split_once(' ')).map(|(h, p)| (p.to_string(), h.to_string())).collect() };
+    // a record from before the held-out files were left out: the same files once its lines
+    // under `heldout_paths` are dropped (every other line still names its file's hash)
+    let kept: Vec<&str> = recorded.lines().skip(1).filter(|l| !l.split_once(' ').is_some_and(|(_, p)| under_any(p, &cur.heldout))).collect();
+    if kept.len() + 1 < recorded.lines().count() && record_of(&kept) == cur.record {
+        return EvidenceCheck::Same;
+    }
+    let files = |r: &str| -> std::collections::BTreeMap<String, String> { r.lines().skip(1).filter_map(|l| l.split_once(' ')).filter(|(_, p)| !under_any(p, &cur.heldout)).map(|(h, p)| (p.to_string(), h.to_string())).collect() };
     let (old, new) = (files(recorded), files(&cur.record));
     let mut diff = Vec::new();
     if recorded.lines().count() > 1 {
@@ -1039,6 +1082,37 @@ mod evidence_tests {
         }
         // a report of the previous definition asks for a new verify
         assert_eq!(check_evidence("fnv1a64v2:0123456789abcdef:1\n0123456789abcdef djinn/solution/mod.rs", &ev(&d)), EvidenceCheck::Outdated);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn heldout_paths_are_left_out() {
+        let d = tmp("heldout");
+        fs::create_dir_all(d.join("src")).unwrap();
+        fs::create_dir_all(d.join("heldout")).unwrap();
+        fs::write(d.join("Cargo.toml"), "[package]\nname = \"x\"\n\n[package.metadata.djinn]\nheldout_paths = [\"heldout/\", \"src/bench.rs.before-x\"]\n").unwrap();
+        fs::write(d.join("src/bench.rs"), "#[cfg(djinn_heldout)]\n#[path = \"../heldout/workload.rs\"]\nmod heldout;\n").unwrap();
+        fs::write(d.join("src/bench.rs.before-x"), "old\n").unwrap();
+        fs::write(d.join("heldout/workload.rs"), "pub fn w() {}\n").unwrap();
+        let e = ev(&d).unwrap();
+        assert!(!rels(&e).iter().any(|r| r.starts_with("heldout") || r.contains("before-x")), "{:?}", rels(&e));
+        assert!(rels(&e).contains(&"src/bench.rs".to_string()));
+        // hiding them (the optimize sandbox) or changing them leaves the fingerprint as it is
+        let before = e.record.clone();
+        fs::write(d.join("heldout/workload.rs"), "pub fn w() { changed() }\n").unwrap();
+        fs::remove_file(d.join("src/bench.rs.before-x")).unwrap();
+        assert_eq!(check_evidence(&before, &ev(&d)), EvidenceCheck::Same);
+        // a record written when they still counted: the same files, once those lines go
+        let cur = ev(&d).unwrap();
+        let mut lines: Vec<String> = cur.record.lines().skip(1).map(|s| s.to_string()).collect();
+        lines.push(format!("{} heldout/workload.rs", "ab".repeat(32)));
+        lines.sort_by(|a, b| a.split_once(' ').unwrap().1.cmp(b.split_once(' ').unwrap().1));
+        let old = record_of(&lines.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        assert_ne!(old, cur.record);
+        assert_eq!(check_evidence(&old, &Ok(cur.clone())), EvidenceCheck::Same);
+        // but not when another file changed too
+        fs::write(d.join("src/bench.rs"), "// changed\n").unwrap();
+        assert_eq!(check_evidence(&old, &ev(&d)), EvidenceCheck::Changed(vec!["changed: src/bench.rs".into()]));
         let _ = fs::remove_dir_all(&d);
     }
 
