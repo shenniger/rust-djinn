@@ -96,7 +96,18 @@ structure memchr.memchr.Memchr where
     },
     Model { pattern: "std::hash::random::RandomState", lean: "@[rust_type \"std::hash::random::RandomState\"]\ninductive std.hash.random.RandomState where | mk\n" },
     Model { pattern: "std::hash::random::DefaultHasher", lean: "@[rust_type \"std::hash::random::DefaultHasher\"]\ninductive std.hash.random.DefaultHasher where | mk\n" },
-    Model { pattern: "alloc::string::FromUtf8Error", lean: "@[rust_type \"alloc::string::FromUtf8Error\"]\ninductive alloc.string.FromUtf8Error where | mk\n" },
+    Model { pattern: "alloc::string::FromUtf8Error", lean: "@[rust_type \"alloc::string::FromUtf8Error\"]\ninductive alloc.string.FromUtf8Error where | mk\n" },    Model {
+        pattern: "core::mem::maybe_uninit::MaybeUninit",
+        lean: r#"/-- `core::mem::MaybeUninit<T>`: only its name is needed. rustc expands
+    `vec![a, b, c]` through `Box::new_uninit`, whose signature names this
+    type, so Charon translates the type; Aeneas translates the `vec!` itself
+    (an array and `into_vec`), and no translated function uses the type. A
+    function that does use it (`Box::new_uninit`, `assume_init`, ...) is
+    still an external without a model, and fails as before. -/
+@[rust_type "core::mem::maybe_uninit::MaybeUninit"]
+inductive core.mem.maybe_uninit.MaybeUninit (T : Type) where | mk
+"#,
+    },
 ];
 
 /// Function models (`FunsExternal.lean`); the hashing models for the scalar
@@ -413,6 +424,12 @@ pub fn cover(ns: &str, patterns: &[String], tables: &[(String, String)]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::lookup;
+
+    #[test]
+    fn vec_literal_type_is_modeled() {
+        // `vec![a, b, c]` names `MaybeUninit` (through `Box::new_uninit`)
+        assert!(lookup("core::mem::maybe_uninit::MaybeUninit").is_some());
+    }
 
     #[test]
     fn bit_counting_models_cover_every_integer_type() {
