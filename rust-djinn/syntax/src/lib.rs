@@ -126,6 +126,7 @@ pub fn parse_sources_with_features(srcs: &[String], features: &Features) -> Resu
         all.types.structs.extend(types.structs);
         all.types.consts.extend(types.consts);
         all.types.structural.extend(types.structural);
+        all.types.ghost.extend(types.ghost);
         for (n, r) in types.ambient_errors {
             all.types.ambient_errors.entry(n).or_insert(r);
         }
@@ -217,6 +218,7 @@ pub fn parse_crate_opts(srcs: &[String], features: &Features, deps: &[DepSources
             root.types.ambient.insert(n, a);
         }
         root.types.structural.extend(sub.types.structural);
+        root.types.ghost.extend(sub.types.ghost);
     }
     // the imports: `use dep::name;` and `use dep::*;`
     let all: HashSet<String> = root.decls.iter().map(|d| d.name.clone()).collect();
@@ -354,6 +356,9 @@ pub fn lower_program(prog: &Program) -> Result<Vec<lower::Lowered>> {
 
 /// Lower a whole program, naming user types by their Lean names.
 pub fn lower_program_named(prog: &Program, names: &types::TypeNames) -> Result<Vec<lower::Lowered>> {
+    if let Some(d) = prog.decls.iter().find(|d| d.rocq.is_some()) {
+        return Err(Error::new(d.name_span, format!("`{}` is a `#[rocq(..)]` rel, whose meaning is a Rocq term: only the Rocq backend can use it (`--backend rocq`), not Lean", d.name)).in_file(d.file));
+    }
     let mut infos = HashMap::new();
     for d in &prog.decls {
         if infos.insert(d.name.clone(), lower::decl_info(d)).is_some() {
@@ -363,14 +368,28 @@ pub fn lower_program_named(prog: &Program, names: &types::TypeNames) -> Result<V
     // callees first: a weakly specified callee's choices, known once it is
     // lowered, are lifted into its callers; and `Spec.lean` defines each
     // relation before its users
+    // `#[inductive]` rels: each group of mutual recursion becomes one
+    // `mutual` block of `inductive_fixpoint` definitions (`emit::spec_lean`)
+    let groups = lower_rocq::recursion_groups(&prog.decls);
     let mut out = Vec::with_capacity(prog.decls.len());
     for d in dependency_order(&prog.decls) {
-        let l = lower::lower_with(d, &infos, &prog.types, names).map_err(|e| e.in_file(d.file))?;
+        let mut l = lower::lower_with(d, &infos, &prog.types, names).map_err(|e| e.in_file(d.file))?;
+        if d.inductive {
+            let g = groups.get(&d.name).cloned().unwrap_or_else(|| vec![d.name.clone()]);
+            if let Some(m) = g.iter().find(|m| prog.decls.iter().any(|e| &e.name == *m && !e.inductive)) {
+                return Err(Error::new(d.name_span, format!("`{}` is `#[inductive]` and recursive with `{m}`, which is not: mark the whole group `#[inductive]`", d.name)).in_file(d.file));
+            }
+            if !l.choices.is_empty() || d.weakly_specified {
+                return Err(Error::new(d.name_span, format!("`{}` is `#[inductive]` and weakly specified: not supported", d.name)).in_file(d.file));
+            }
+            l.rec_group = g;
+        }
         if let Some(i) = infos.get_mut(&d.name) {
             i.choices = l.choices.clone();
         }
         out.push(l);
     }
+    lower::resolve_assumptions(prog, &mut out, names)?;
     Ok(out)
 }
 

@@ -65,6 +65,14 @@ pub enum RType {
     Unit,
     /// A user type (`struct`/`enum` declared next to the block), by name.
     Named(String),
+    /// `Stream<T>`: an infinite sequence `s[0], s[1], …` (indices are `int`s,
+    /// `0 <= i`). Specification only: allowed in `rel` signatures and in
+    /// `exists`/`for` binders, never in a `fn`. Rocq and Lean backends.
+    Stream(Box<RType>),
+    /// `TotalMap<K, V>`: a total function from `K` to `V` (`m[k]`,
+    /// `m.set(k, v)`, `TotalMap::constant(v)`). Specification only, like
+    /// `Stream`. Rocq and Lean backends.
+    Fun(Box<RType>, Box<RType>),
 }
 
 impl RType {
@@ -138,6 +146,10 @@ pub struct Decl {
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub total: bool,
+    /// `#[inductive]` (a rel): the least relation closed under its body, which
+    /// may then call itself (or others of its group) without a `#[decreases]`
+    /// measure, as inference rules do. Rocq and Lean backends.
+    pub inductive: bool,
     /// `#[override_smoke_test]`: the smoke-test skips this declaration (its
     /// bounded search is known to be inconclusive or misleading here).
     pub override_smoke_test: bool,
@@ -185,6 +197,19 @@ pub struct Decl {
     /// position, where rustc expands them into `djinn::stmts!` /
     /// `djinn::expr!` pieces that `cargo djinn` puts back in their place.
     pub calls: Vec<TokenStream>,
+    /// `#[rocq("term")]` on a body-less `rel … -> b: bool;`: a relation whose
+    /// meaning is a Rocq term (applied to the parameters, those of mirrored
+    /// types converted to the Rocq library's values). Rocq backend only;
+    /// trusted, like the specification itself (docs/ROCQ.md).
+    pub rocq: Option<String>,
+    /// `#[open]` on a body-less rel: a relation the specification leaves
+    /// open (a Rocq `Parameter`), like CompCert's semantics of external
+    /// calls. Rocq and Lean backends; part of what a reader must trust.
+    pub abstract_rel: bool,
+    /// `#[assume]` on a rel without parameters or outputs: a property the
+    /// specification assumes of its abstract rels (a Rocq `Axiom`), with an
+    /// obligation that some instance of them satisfies it. Rocq and Lean backends.
+    pub assumption: bool,
 }
 
 impl Decl {
@@ -264,7 +289,7 @@ impl Decl {
                         walk(body, under, out);
                         under.truncate(under.len() - binders.len());
                     }
-                    StmtKind::Cases(v) => walk(v, under, out),
+                    StmtKind::Cases(v) | StmtKind::Block(v) => walk(v, under, out),
                     StmtKind::If { then, els, .. } => {
                         walk(then, under, out);
                         if let Some(e) = els {
@@ -387,7 +412,7 @@ impl Decl {
                         out.insert(name.clone());
                         expr(wherec, out);
                     }
-                    StmtKind::Cases(v) => stmts(v, out),
+                    StmtKind::Cases(v) | StmtKind::Block(v) => stmts(v, out),
                     StmtKind::If { cond, then, els } => {
                         expr(cond, out);
                         stmts(then, out);
@@ -461,6 +486,9 @@ pub enum StmtKind {
     /// compared.
     Any { name: String, ty: RType, wherec: Expr },
     Cases(Vec<Stmt>),
+    /// `{ s1; s2; … }`: all of them (a conjunction), e.g. as one alternative
+    /// of `cases`.
+    Block(Vec<Stmt>),
     If { cond: Expr, then: Vec<Stmt>, els: Option<Vec<Stmt>> },
     Implies(Expr, Box<Stmt>),
     /// `match e { Enum::V(x) => { … } Enum::W { f, .. } => { … } }`
@@ -504,7 +532,7 @@ impl Stmt {
             StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => lo.any(p) || hi.any(p) || all(body),
             StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => all(body),
             StmtKind::Any { wherec, .. } => wherec.any(p),
-            StmtKind::Cases(v) => all(v),
+            StmtKind::Cases(v) | StmtKind::Block(v) => all(v),
             StmtKind::If { cond, then, els } => cond.any(p) || all(then) || els.iter().any(|e| all(e)),
             StmtKind::Implies(c, s) => c.any(p) || s.any_expr(p),
             StmtKind::Match { scrutinee, arms } => scrutinee.any(p) || arms.iter().any(|a| all(&a.body)),
@@ -518,7 +546,7 @@ impl Stmt {
             StmtKind::ForRange { lo, hi, body, .. } | StmtKind::ExistsRange { lo, hi, body, .. } => lo.calls(f) || hi.calls(f) || body.iter().any(|s| s.calls(f)),
             StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter().any(|s| s.calls(f)),
             StmtKind::Any { wherec, .. } => wherec.calls(f),
-            StmtKind::Cases(v) => v.iter().any(|s| s.calls(f)),
+            StmtKind::Cases(v) | StmtKind::Block(v) => v.iter().any(|s| s.calls(f)),
             StmtKind::If { cond, then, els } => cond.calls(f) || then.iter().any(|s| s.calls(f)) || els.iter().flatten().any(|s| s.calls(f)),
             StmtKind::Implies(c, s) => c.calls(f) || s.calls(f),
             StmtKind::Match { scrutinee, arms } => scrutinee.calls(f) || arms.iter().any(|a| a.body.iter().any(|s| s.calls(f))),
@@ -539,7 +567,7 @@ impl Stmt {
             }
             StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter_mut().for_each(|s| s.rename_calls(f)),
             StmtKind::Any { wherec, .. } => wherec.rename_calls(f),
-            StmtKind::Cases(v) => v.iter_mut().for_each(|s| s.rename_calls(f)),
+            StmtKind::Cases(v) | StmtKind::Block(v) => v.iter_mut().for_each(|s| s.rename_calls(f)),
             StmtKind::If { cond, then, els } => {
                 cond.rename_calls(f);
                 then.iter_mut().for_each(|s| s.rename_calls(f));
@@ -570,7 +598,7 @@ impl Stmt {
             }
             StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter().for_each(|s| s.callees(out)),
             StmtKind::Any { wherec, .. } => wherec.callees(out),
-            StmtKind::Cases(v) => v.iter().for_each(|s| s.callees(out)),
+            StmtKind::Cases(v) | StmtKind::Block(v) => v.iter().for_each(|s| s.callees(out)),
             StmtKind::If { cond, then, els } => {
                 cond.callees(out);
                 then.iter().for_each(|s| s.callees(out));
@@ -800,6 +828,14 @@ impl Expr {
                     }
                     Method::Windows2All { seq, var, pred } => Method::Windows2All { seq: g(seq), var: var.clone(), pred: pred.clone() },
                     Method::SizeBound { .. } | Method::SizeBits => (**m).clone(),
+                    Method::ListLit(xs) => Method::ListLit(xs.iter().map(&mut g).collect()),
+                    Method::Concat(xs) => Method::Concat(xs.iter().map(&mut g).collect()),
+                    Method::MapSet(a, b, c) => {
+                        let a = g(a);
+                        let b = g(b);
+                        Method::MapSet(a, b, g(c))
+                    }
+                    Method::MapConst(x) => Method::MapConst(g(x)),
                 };
                 ExprKind::Method(Box::new(m2))
             }
@@ -940,6 +976,14 @@ pub enum Method {
     SizeBound { signed: bool, max: bool },
     /// `usize::BITS` / `isize::BITS`: the width Aeneas leaves open.
     SizeBits,
+    /// `vec![a, b, c]`: the sequence of the elements (Rocq and Lean backends).
+    ListLit(Vec<Expr>),
+    /// `[a, b, c].concat()`: the sequences one after the other (Rocq and Lean backends).
+    Concat(Vec<Expr>),
+    /// `m.set(k, v)` on a `TotalMap`: `m` with `k` mapped to `v`.
+    MapSet(Expr, Expr, Expr),
+    /// `TotalMap::constant(v)`: the map taking every key to `v`.
+    MapConst(Expr),
 }
 
 /// The bit-counting methods of Rust's integer types.
@@ -1002,6 +1046,9 @@ impl Method {
             Method::Contains(a, b) | Method::Min(a, b) | Method::Max(a, b) | Method::Pow(a, b) | Method::MapGet(a, b) | Method::ContainsKey(a, b) | Method::Rotate(_, a, b) | Method::Wrapping(_, a, b) => vec![a, b],
             Method::BitCount(_, x) => vec![x],
             Method::SizeBound { .. } | Method::SizeBits => vec![],
+            Method::ListLit(xs) | Method::Concat(xs) => xs.iter().collect(),
+            Method::MapSet(a, b, c) => vec![a, b, c],
+            Method::MapConst(x) => vec![x],
             Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } | Method::FilterSum { seq, pred, .. } => vec![seq, pred],
             Method::RangeAll { lo, hi, pred, .. } | Method::RangeAny { lo, hi, pred, .. } => vec![lo, hi, pred],
             Method::MapSum { seq, body, .. } => vec![seq, body],
@@ -1021,6 +1068,9 @@ impl Method {
             Method::Contains(a, b) | Method::Min(a, b) | Method::Max(a, b) | Method::Pow(a, b) | Method::MapGet(a, b) | Method::ContainsKey(a, b) | Method::Rotate(_, a, b) | Method::Wrapping(_, a, b) => vec![a, b],
             Method::BitCount(_, x) => vec![x],
             Method::SizeBound { .. } | Method::SizeBits => vec![],
+            Method::ListLit(xs) | Method::Concat(xs) => xs.iter_mut().collect(),
+            Method::MapSet(a, b, c) => vec![a, b, c],
+            Method::MapConst(x) => vec![x],
             Method::Count { seq, pred, .. } | Method::All { seq, pred, .. } | Method::Any { seq, pred, .. } | Method::Windows2All { seq, pred, .. } | Method::FilterSum { seq, pred, .. } => vec![seq, pred],
             Method::RangeAll { lo, hi, pred, .. } | Method::RangeAny { lo, hi, pred, .. } => vec![lo, hi, pred],
             Method::MapSum { seq, body, .. } => vec![seq, body],
@@ -1058,6 +1108,11 @@ pub struct TypeDefs {
     /// The `struct`s and `enum`s with `#[derive(Structural)]` (vstd's marker:
     /// Verus relates `==` on them to the specification's equality).
     pub structural: std::collections::HashSet<String>,
+    /// The `struct`s and `enum`s marked `#[djinn::ghost]`: specification-only
+    /// types (erased from the Rust program), whose fields may be `int`,
+    /// `Stream<T>` and `TotalMap<K, V>`. The Rocq and Lean backends define them
+    /// in `Spec.v` / `Spec.lean` (in Rocq, with sequences as lists).
+    pub ghost: std::collections::HashSet<String>,
 }
 
 /// An ordinary Rust function of the specification file, callable from

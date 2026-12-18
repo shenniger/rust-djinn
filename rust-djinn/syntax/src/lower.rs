@@ -72,6 +72,17 @@ pub struct Lowered {
     /// structural-equality `spec fn`s for the user types that hold sequences
     /// (`lower_verus::eq_fn`). Always empty in the Lean backend.
     pub helpers: Vec<(String, String)>,
+    /// The Rocq backend: a recursive declaration's group of mutual recursion
+    /// (itself included), in source order; empty when not recursive. The group
+    /// is emitted as one (mutual) `Inductive`.
+    pub rec_group: Vec<String>,
+    /// `#[open]` (Rocq backend): a `Parameter`.
+    pub abstract_rel: bool,
+    /// `#[rocq(..)]`: its statement refers to the Rocq library (and the mirror).
+    pub rocq_bridge: bool,
+    /// `#[assume]` (Rocq backend): the abstract rels its statement mentions,
+    /// with their Rocq types (`Some(..)` for an assumption).
+    pub assumption: Option<Vec<(String, String)>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,7 +274,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         guards: vec![],
         wf: vec![],
         fresh: 0,
-        recursive: if d.is_recursive() { Some(d.name.clone()) } else { None },
+        recursive: if d.is_recursive() && !d.inductive { Some(d.name.clone()) } else { None },
         has_choices: own || (d.kind == Kind::Func && inherits),
         input_names: d.inputs().into_iter().map(|(n, _)| lean_ident(&n)).collect(),
         input_tys: d.inputs().iter().map(|(_, t)| view_type(t, names)).collect(),
@@ -367,6 +378,53 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         tables: l.tables,
         named_types,
         helpers: Vec::new(),
+        rec_group: Vec::new(),
+        abstract_rel: d.abstract_rel,
+        rocq_bridge: false,
+        assumption: if d.assumption { Some(Vec::new()) } else { None },
+    })
+}
+
+/// `#[assume]`: the open rels each assumption's statement names, with their
+/// Lean types (`Lowered::assumption`). One reached only through another rel
+/// would escape the assumption's consistency obligation: an error.
+pub fn resolve_assumptions(prog: &Program, out: &mut [Lowered], names: &TypeNames) -> Result<()> {
+    let abstract_names: Vec<(String, String)> = out
+        .iter()
+        .filter(|l| l.abstract_rel)
+        .map(|l| {
+            let tys: Vec<String> = l.inputs.iter().chain(l.outputs.iter()).map(|(_, t)| view_type(t, names)).collect();
+            (format!("{}_spec", l.name), if tys.is_empty() { "Prop".to_string() } else { format!("{} → Prop", tys.join(" → ")) })
+        })
+        .collect();
+    let mut reaches: HashMap<String, bool> = HashMap::new();
+    for l in out.iter() {
+        // callees come first: whether a rel reaches an open one, transitively
+        let text = l.spec.join(" ");
+        let r = l.abstract_rel || abstract_names.iter().any(|(a, _)| mentions_ident(&text, a)) || reaches.iter().any(|(n, r)| *r && mentions_ident(&text, &format!("{n}_spec")));
+        reaches.insert(l.name.clone(), r);
+    }
+    for l in out.iter_mut() {
+        if l.assumption.is_some() {
+            let text = l.spec.join(" ");
+            let is_open = |n: &str| abstract_names.iter().any(|(a, _)| a == &format!("{n}_spec"));
+            if let Some((n, _)) = reaches.iter().find(|(n, r)| **r && !is_open(n) && mentions_ident(&text, &format!("{n}_spec"))) {
+                let d = prog.decls.iter().find(|d| d.name == l.name).unwrap();
+                return Err(Error::new(d.name_span, format!("`{}` is an assumption about open rels, and `{n}` uses one: name the open rels in the assumption itself, so that its consistency obligation covers them", l.name)).in_file(d.file));
+            }
+            l.assumption = Some(abstract_names.iter().filter(|(a, _)| mentions_ident(&text, a)).cloned().collect());
+        }
+    }
+    Ok(())
+}
+
+/// Does `text` mention the identifier `id` (not as part of a longer one)?
+pub fn mentions_ident(text: &str, id: &str) -> bool {
+    text.match_indices(id).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + id.len()..].chars().next();
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'' || c == '.');
+        !word(before) && !word(after)
     })
 }
 
@@ -451,6 +509,8 @@ fn inhabited_order(named: Vec<String>, types: &TypeDefs) -> Vec<String> {
             RType::Named(n) => done.contains(n) || !named.contains(n),
             RType::Seq(e, SeqKind::Array(_)) => has(e, named, done),
             RType::Result(a, b) => has(a, named, done) || has(b, named, done),
+            // a `TotalMap<A, B>` is a function `A → B`: inhabited when `B` is
+            RType::Fun(_, b) => has(b, named, done),
             _ => true,
         }
     }
@@ -480,7 +540,7 @@ fn inhabited_order(named: Vec<String>, types: &TypeDefs) -> Vec<String> {
 }
 
 /// `t`'s user types and, first, those their fields mention (post-order).
-fn named_closure(t: &RType, types: &TypeDefs, seen: &mut Vec<String>, out: &mut Vec<String>) {
+pub fn named_closure(t: &RType, types: &TypeDefs, seen: &mut Vec<String>, out: &mut Vec<String>) {
     match t {
         RType::Named(n) => {
             if seen.contains(n) {
@@ -501,8 +561,8 @@ fn named_closure(t: &RType, types: &TypeDefs, seen: &mut Vec<String>, out: &mut 
             }
             out.push(n.clone());
         }
-        RType::Seq(e, _) | RType::Option(e) => named_closure(e, types, seen, out),
-        RType::Result(a, b) | RType::Map(a, b) => {
+        RType::Seq(e, _) | RType::Option(e) | RType::Stream(e) => named_closure(e, types, seen, out),
+        RType::Result(a, b) | RType::Map(a, b) | RType::Fun(a, b) => {
             named_closure(a, types, seen, out);
             named_closure(b, types, seen, out);
         }
@@ -895,10 +955,28 @@ impl<'a> L<'a> {
                 Ok(format!("(∃ {}, {})", bs.join(" "), b))
             }
             StmtKind::Any { name, ty, wherec } => self.any_stmt(name, ty, wherec),
+            StmtKind::Block(v) => self.stmts(v),
             StmtKind::Cases(alts) => {
+                // an alternative's partial operations need only be defined
+                // where the alternative's earlier statements hold
+                self.flush_guards();
                 let mut v = Vec::new();
                 for a in alts {
-                    v.push(self.stmt(a)?);
+                    let parts: Vec<&Stmt> = match &a.kind {
+                        StmtKind::Block(b) => b.iter().collect(),
+                        _ => vec![a],
+                    };
+                    let mut done = Vec::new();
+                    for st in parts {
+                        let t = self.stmt(st)?;
+                        self.flush_guards();
+                        self.cx.push(Cx::Guard(t.clone()));
+                        done.push(t);
+                    }
+                    for _ in &done {
+                        self.cx.pop();
+                    }
+                    v.push(if done.len() == 1 { done.pop().unwrap() } else { format!("({})", done.join(" ∧ ")) });
                 }
                 Ok(format!("({})", v.join(" ∨ ")))
             }
@@ -936,7 +1014,8 @@ impl<'a> L<'a> {
         let (st, ty) = self.term(scrutinee)?;
         // `Option` and `Result` match like two-variant enums; their contents are
         // already in their views (a user enum's fields are Aeneas values)
-        let builtin = matches!(&ty, SType::Of(RType::Option(_) | RType::Result(..)));
+        // a ghost enum's fields are views too: the backend defines it so
+        let builtin = matches!(&ty, SType::Of(RType::Option(_) | RType::Result(..))) || matches!(&ty, SType::Of(RType::Named(n)) if self.types.ghost.contains(n));
         let (ename, edef) = match &ty {
             SType::Of(RType::Named(n)) => {
                 let d = self.types.enums.get(n).cloned().ok_or_else(|| Error::new(scrutinee.span, format!("`{n}` is not an enum declared in the specification file")))?;
@@ -1072,14 +1151,20 @@ impl<'a> L<'a> {
         // f(args) == e  /  e == f(args)
         if let ExprKind::Bin(BinOp::Eq, l, r) = &e.kind {
             if let ExprKind::Call(f, args) = &l.kind {
-                if self.callee(f).is_some() {
+                if self.callee(f).is_some() && !self.is_pred(f) {
                     return self.call_eq(f, args, r, e.span);
                 }
             }
             if let ExprKind::Call(f, args) = &r.kind {
-                if self.callee(f).is_some() {
+                if self.callee(f).is_some() && !self.is_pred(f) {
                     return self.call_eq(f, args, l, e.span);
                 }
+            }
+        }
+        // a predicate (a rel without outputs) in prop position: `f_spec args`
+        if let ExprKind::Call(f, args) = &e.kind {
+            if self.is_pred(f) {
+                return self.pred_app(f, args, e.span);
             }
         }
         // call in prop position with a bool output: f(args) == true
@@ -1094,8 +1179,9 @@ impl<'a> L<'a> {
         // `b == (P)` / `b != (P)` for a boolean `b`: `(b = true ↔ P)`, with `P`
         // read as a constraint (short-circuit scoping, local lifting)
         if let ExprKind::Bin(op @ (BinOp::Eq | BinOp::Ne), l, r) = &e.kind {
-            if is_proplike(l) || is_proplike(r) {
-                let (bside, pside) = if is_proplike(r) { (l, r) } else { (r, l) };
+            let pl = |x: &Expr| is_proplike(x) || matches!(&x.kind, ExprKind::Call(f, _) if self.is_pred(f));
+            if pl(l) || pl(r) {
+                let (bside, pside) = if pl(r) { (l, r) } else { (r, l) };
                 let bp = self.constraint_inner(bside)?;
                 self.flush_guards();
                 let pp = self.constraint_inner(pside)?;
@@ -1216,6 +1302,65 @@ impl<'a> L<'a> {
 
     /// `f_spec a1 … an out`, plus the call-site obligation `f_pre a1 … an`;
     /// for an ambient function, `f a1 … an = ok out` over its Aeneas model.
+    /// The Rust type of a variable or a field path, without lowering it.
+    fn peek_type(&self, e: &Expr) -> Option<RType> {
+        match &e.kind {
+            ExprKind::Var(v) => match self.env.get(v) {
+                Some((_, SType::Of(t))) => Some(t.clone()),
+                _ => None,
+            },
+            ExprKind::Field(x, f) => match self.peek_type(x)? {
+                RType::Named(n) => self.types.structs.get(&n)?.fields.iter().find(|(m, _)| m == f).map(|(_, t)| t.clone()),
+                _ => None,
+            },
+            ExprKind::Index(x, _) => match self.peek_type(x)? {
+                RType::Fun(_, v) => Some(*v),
+                RType::Stream(v) | RType::Seq(v, _) => Some(*v),
+                _ => None,
+            },
+            ExprKind::Method(m) => match &**m {
+                Method::MapSet(x, _, _) => self.peek_type(x),
+                _ => None,
+            },
+            ExprKind::Call(f, _) => match self.callee(f) {
+                Some(Callee::Decl(i)) if i.outputs.len() == 1 => Some(i.outputs[0].clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A key of a `TotalMap` with key type `k`.
+    fn key_term(&mut self, e: &Expr, k: &RType) -> Result<String> {
+        if matches!(k, RType::Named(n) if n == "_") {
+            return Ok(self.term(e)?.0);
+        }
+        let (s, ty) = self.term(e)?;
+        match (&ty, k) {
+            (SType::Int, RType::Int { signed, bits }) if lit_int(&s) && fits(&s, k) => Ok(scalar_lit(&s, *signed, *bits)),
+            (SType::Of(RType::Int { .. }), RType::MathInt) => Ok(self.as_num(s, &ty)),
+            _ => Ok(s),
+        }
+    }
+
+    /// Is `f` a predicate: a declared rel without outputs?
+    fn is_pred(&self, f: &str) -> bool {
+        matches!(self.callee(f), Some(Callee::Decl(i)) if i.outputs.is_empty())
+    }
+
+    /// A predicate's application `f_spec args`, with calls nested in the
+    /// arguments lifted to existentials around it.
+    fn pred_app(&mut self, f: &str, args: &[Expr], span: proc_macro2::Span) -> Result<String> {
+        let mut lifted = Vec::new();
+        let mut nargs = Vec::new();
+        for a in args {
+            nargs.push(self.lift_calls(a, &mut lifted)?);
+        }
+        let binds = lifted_binds(&lifted);
+        let f = f.to_string();
+        self.wrap_lifted(lifted, &binds, span, |l| Ok(format!("({})", l.spec_app(&f, &nargs, "", span)?.trim_end())))
+    }
+
     pub(crate) fn spec_app(&mut self, f: &str, args: &[Expr], out: &str, span: proc_macro2::Span) -> Result<String> {
         let info = self.callee(f).unwrap();
         let inputs = info.inputs();
@@ -1276,6 +1421,9 @@ impl<'a> L<'a> {
         Ok(match &e.kind {
             ExprKind::Call(f, args) if self.callee(f).is_some() => {
                 let info = self.callee(f).unwrap();
+                if info.outputs().is_empty() {
+                    return Err(Error::new(span, format!("`{f}` is a predicate (a rel without outputs): use it as a statement or a condition, `{f}(..)` or `!{f}(..)`, not inside a value")));
+                }
                 if info.outputs().len() != 1 {
                     return Err(Error::new(span, format!("`{f}` must have exactly one output to be used as a value")));
                 }
@@ -1337,6 +1485,10 @@ impl<'a> L<'a> {
                     Method::BitCount(k, x) => Method::BitCount(*k, *rec!(x)),
                     Method::Rotate(l, a, b) => Method::Rotate(*l, *rec!(a), *rec!(b)),
                     Method::Wrapping(op, a, b) => Method::Wrapping(*op, *rec!(a), *rec!(b)),
+                    Method::ListLit(xs) => Method::ListLit(xs.iter().map(|x| self.lift_calls(x, out)).collect::<Result<_>>()?),
+                    Method::Concat(xs) => Method::Concat(xs.iter().map(|x| self.lift_calls(x, out)).collect::<Result<_>>()?),
+                    Method::MapSet(a, b, c) => Method::MapSet(*rec!(a), *rec!(b), *rec!(c)),
+                    Method::MapConst(x) => Method::MapConst(*rec!(x)),
                     other => other.clone(),
                 };
                 mk(ExprKind::Method(Box::new(m2)))
@@ -1965,6 +2117,40 @@ impl<'a> L<'a> {
                     _ => unreachable!(),
                 }
             }
+            ExprKind::Variant { enum_name, variant, fields } if variant.is_empty() => {
+                // `S { f: e, .. }`: a struct value, missing fields from `..base`
+                let sdef = self.types.structs.get(enum_name).cloned().ok_or_else(|| Error::new(span, format!("`{enum_name}` is not a struct declared in the specification file")))?;
+                self.uses_types = true;
+                let ghost = self.types.ghost.contains(enum_name);
+                let base = match fields.iter().find(|(n, _)| n.as_deref() == Some("..")) {
+                    Some((_, b)) => {
+                        let (bt, bty) = self.term(b)?;
+                        if !matches!(&bty, SType::Of(RType::Named(n)) if n == enum_name) {
+                            return Err(Error::new(b.span, format!("`..base` must be a `{enum_name}`")));
+                        }
+                        Some(bt)
+                    }
+                    None => None,
+                };
+                for (n, fe) in fields {
+                    let n = n.as_deref().unwrap_or_default();
+                    if n != ".." && !sdef.fields.iter().any(|(m, _)| m == n) {
+                        return Err(Error::new(fe.span, format!("`{enum_name}` has no field `{n}`")));
+                    }
+                }
+                let mut ts = Vec::new();
+                for (fname, fty) in &sdef.fields {
+                    match fields.iter().find(|(n, _)| n.as_deref() == Some(fname.as_str())) {
+                        Some((_, fe)) => ts.push(if ghost { self.ghost_value(fe, fty)? } else { self.aeneas_value(fe, fty)? }),
+                        None => match &base {
+                            Some(b) => ts.push(format!("{}.{}", if is_atom(b) { b.clone() } else { format!("({b})") }, lean_ident(fname))),
+                            None => return err(format!("field `{fname}` of `{enum_name}` is missing (or give `..base`)")),
+                        },
+                    }
+                }
+                let lean_struct = self.names.get(enum_name).cloned().unwrap_or(enum_name.clone());
+                (format!("({lean_struct}.mk {})", ts.iter().map(|t| if is_atom(t) { t.clone() } else { format!("({t})") }).collect::<Vec<_>>().join(" ")), SType::Of(RType::Named(enum_name.clone())))
+            }
             ExprKind::Variant { enum_name, variant, fields } => {
                 let edef = self.types.enums.get(enum_name).cloned().ok_or_else(|| Error::new(span, format!("`{enum_name}` is not an enum declared in the specification file")))?;
                 let vdef = edef.variants.iter().find(|v| &v.name == variant).ok_or_else(|| Error::new(span, format!("`{enum_name}` has no variant `{variant}`")))?;
@@ -1984,7 +2170,7 @@ impl<'a> L<'a> {
                 let mut ts = Vec::new();
                 for (fe, (_, fty)) in ordered.iter().zip(&vdef.fields) {
                     let fe = fe.ok_or_else(|| Error::new(span, "a field is missing from the constructor expression"))?;
-                    ts.push(self.aeneas_value(fe, fty)?);
+                    ts.push(if self.types.ghost.contains(enum_name) { self.ghost_value(fe, fty)? } else { self.aeneas_value(fe, fty)? });
                 }
                 let lean_enum = self.names.get(enum_name).cloned().unwrap_or(enum_name.clone());
                 let t = if ts.is_empty() { format!("{lean_enum}.{variant}") } else { format!("({lean_enum}.{variant} {})", ts.join(" ")) };
@@ -2000,7 +2186,31 @@ impl<'a> L<'a> {
                 let (_, fty) = sdef.fields.iter().find(|(n, _)| n == f).ok_or_else(|| Error::new(span, format!("`{sname}` has no field `{f}`")))?;
                 self.uses_types = true;
                 let base = if is_atom(&t) { t } else { format!("({t})") };
-                (view_term(&format!("{base}.{}", lean_ident(f)), fty, self.names), SType::Of(fty.clone()))
+                if self.types.ghost.contains(&sname) {
+                    // a ghost struct holds views already
+                    (format!("{base}.{}", lean_ident(f)), SType::Of(fty.clone()))
+                } else {
+                    (view_term(&format!("{base}.{}", lean_ident(f)), fty, self.names), SType::Of(fty.clone()))
+                }
+            }
+            ExprKind::Index(s, i) if matches!(self.peek_type(s), Some(RType::Stream(_))) => {
+                // `s[i]` of a stream: `s i.toNat`, for `0 ≤ i`
+                let (st, sty) = self.term(s)?;
+                let SType::Of(RType::Stream(et)) = sty else { unreachable!() };
+                let n = self.num(i)?;
+                if !lit_int(&n) {
+                    self.guards.push(format!("0 ≤ {n}"));
+                }
+                let st = if is_atom(&st) { st } else { format!("({st})") };
+                (format!("({st} {})", if lit_int(&n) { n.clone() } else { to_nat(&n) }), SType::Of(*et))
+            }
+            ExprKind::Index(s, i) if matches!(self.peek_type(s), Some(RType::Fun(..))) => {
+                // `m[k]` of a total map: `m k`
+                let (mt, mty) = self.term(s)?;
+                let SType::Of(RType::Fun(kt, vt)) = mty else { unreachable!() };
+                let k = self.key_term(i, &kt)?;
+                let mt = if is_atom(&mt) { mt } else { format!("({mt})") };
+                (format!("({mt} {})", if is_atom(&k) { k } else { format!("({k})") }), SType::Of(*vt))
             }
             ExprKind::Index(s, i) => {
                 let (st, et) = self.seq(s)?;
@@ -2060,8 +2270,8 @@ impl<'a> L<'a> {
                 self.flush_guards();
                 self.cx.pop();
                 let (bt, bty) = rb?;
-                if aty == bty && aty != SType::Int {
-                    (format!("(if {cp} then {at} else {bt})"), aty)
+                if let Some(t) = unify_stype(&aty, &bty) {
+                    (format!("(if {cp} then {at} else {bt})"), t)
                 } else {
                     let an = self.as_num(at, &aty);
                     let bn = self.as_num(bt, &bty);
@@ -2080,6 +2290,52 @@ impl<'a> L<'a> {
             }
             ExprKind::Method(m) => match &**m {
                 Method::Len(s) => (format!("({}.length : ℤ)", self.listlike(s)?), SType::Int),
+                Method::ListLit(xs) => {
+                    let mut ts = Vec::new();
+                    let mut ety: Option<SType> = None;
+                    for x in xs {
+                        let (t, ty) = self.term(x)?;
+                        ts.push(t);
+                        if ety.is_none() || matches!(ety, Some(SType::Of(RType::Named(ref n))) if n == "_") {
+                            ety = Some(ty);
+                        }
+                    }
+                    let el = match ety {
+                        Some(SType::Of(t)) => t,
+                        Some(SType::Int) => RType::MathInt,
+                        None => RType::Named("_".into()),
+                    };
+                    (format!("[{}]", ts.join(", ")), SType::Of(RType::Seq(Box::new(el), SeqKind::Vec)))
+                }
+                Method::Concat(xs) => {
+                    let mut ts = Vec::new();
+                    let mut el = RType::Named("_".into());
+                    for x in xs {
+                        let (t, ety) = self.seq(x)?;
+                        ts.push(if is_atom(&t) { t } else { format!("({t})") });
+                        if let (SType::Of(e), true) = (ety, matches!(el, RType::Named(ref n) if n == "_")) {
+                            el = e;
+                        }
+                    }
+                    let t = if ts.is_empty() { "[]".to_string() } else { format!("({})", ts.join(" ++ ")) };
+                    (t, SType::Of(RType::Seq(Box::new(el), SeqKind::Vec)))
+                }
+                Method::MapSet(m, k, v) => {
+                    let (mt, mty) = self.term(m)?;
+                    let SType::Of(RType::Fun(kt, vt)) = mty.clone() else { return err("`.set(k, v)` needs a `TotalMap`".into()) };
+                    let k = self.key_term(k, &kt)?;
+                    let v = self.ghost_value(v, &vt)?;
+                    let p = |x: &str| if is_atom(x) { x.to_string() } else { format!("({x})") };
+                    (format!("(djinn_upd {} {} {})", p(&mt), p(&k), p(&v)), mty)
+                }
+                Method::MapConst(v) => {
+                    let (vt, vty) = self.term(v)?;
+                    let vr = match vty {
+                        SType::Of(t) => t,
+                        SType::Int => RType::MathInt,
+                    };
+                    (format!("(fun _ => {vt})"), SType::Of(RType::Fun(Box::new(RType::Named("_".into())), Box::new(vr))))
+                }
                 Method::MapGet(m, k) => {
                     let (mt, kty) = self.map(m)?;
                     let vty = match &self.env_type_of(m)? {
@@ -2261,6 +2517,19 @@ impl<'a> L<'a> {
     /// arguments of a user constructor, whose fields are Aeneas-typed):
     /// scalars from `ℤ` literals, sequences from lists are not expressible
     /// without a witness, so only exact types and literals are accepted.
+    /// A field value of a ghost type: its view (a machine integer from a
+    /// literal, an `int` from any integer).
+    fn ghost_value(&mut self, e: &Expr, t: &RType) -> Result<String> {
+        let (s, ty) = self.term(e)?;
+        match (&ty, t) {
+            (SType::Int, RType::Int { .. }) if !lit_int(&s) => Err(Error::new(e.span, format!("`{s}`: a field of a machine integer type takes a literal or a value of that type"))),
+            (SType::Int, RType::Int { .. }) if !fits(&s, t) => Err(Error::new(e.span, format!("`{s}` does not fit in `{}`", rust_type(t)))),
+            (SType::Int, RType::Int { signed, bits }) => Ok(scalar_lit(&s, *signed, *bits)),
+            (_, RType::MathInt) => Ok(self.as_num(s, &ty)),
+            _ => Ok(s),
+        }
+    }
+
     fn aeneas_value(&mut self, e: &Expr, t: &RType) -> Result<String> {
         let (s, ty) = self.term(e)?;
         match (&ty, t) {
@@ -2273,6 +2542,45 @@ impl<'a> L<'a> {
             _ => Err(Error::new(e.span, "constructor argument of the wrong type")),
         }
     }
+}
+
+/// The common type of two branches of a value-`if`, when neither is a bare
+/// integer: equal types, or the same shape where one has `_` (an element
+/// type `None`, `vec![]` or `TotalMap::constant` leaves open).
+fn unify_stype(a: &SType, b: &SType) -> Option<SType> {
+    fn u(a: &RType, b: &RType) -> Option<RType> {
+        let hole = |t: &RType| matches!(t, RType::Named(n) if n == "_");
+        if a == b {
+            return Some(a.clone());
+        }
+        if hole(a) {
+            return Some(b.clone());
+        }
+        if hole(b) {
+            return Some(a.clone());
+        }
+        match (a, b) {
+            (RType::Option(x), RType::Option(y)) => Some(RType::Option(Box::new(u(x, y)?))),
+            (RType::Seq(x, k), RType::Seq(y, _)) => Some(RType::Seq(Box::new(u(x, y)?), k.clone())),
+            (RType::Fun(k1, v1), RType::Fun(k2, v2)) => Some(RType::Fun(Box::new(u(k1, k2)?), Box::new(u(v1, v2)?))),
+            (RType::Result(x1, y1), RType::Result(x2, y2)) => Some(RType::Result(Box::new(u(x1, x2)?), Box::new(u(y1, y2)?))),
+            _ => None,
+        }
+    }
+    match (a, b) {
+        (SType::Of(x), SType::Of(y)) => u(x, y).map(SType::Of),
+        _ => None,
+    }
+}
+
+/// A non-negative integer literal?
+fn lit_int(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The Aeneas literal of the machine-integer type: `5#u32`.
+fn scalar_lit(s: &str, signed: bool, bits: u32) -> String {
+    format!("{s}#{}{}", if signed { "i" } else { "u" }, if bits == 0 { "size".to_string() } else { bits.to_string() })
 }
 
 /// Does the non-negative literal `s` fit in the machine-integer type `t`?
@@ -2426,7 +2734,7 @@ mod bit_tests {
         let l = lowered(src);
         let names = HashMap::new();
         let tn = crate::types::TypeNames::new();
-        let cx = EmitCx { ns: "T", impl_names: &names, type_names: &tn, has_types: false, has_funs: false, unfoldable: vec![], wf_linear: false, audit_kernel: false };
+        let cx = EmitCx { ns: "T", impl_names: &names, type_names: &tn, has_types: false, has_funs: false, unfoldable: vec![], wf_linear: false, audit_kernel: false, ghost_types: String::new(), ghosts: vec![] };
         spec_lean(&cx, &l)
     }
 

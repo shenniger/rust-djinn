@@ -331,7 +331,12 @@ pub fn type_names(cfg: &Config, prog: &Program) -> TypeNames {
     let specs = cfg.specs();
     let predict = |n: &str| cfg.lean_name(module_of(&specs, prog, n).as_deref(), n);
     for n in prog.types.enums.keys().chain(prog.types.structs.keys()) {
-        m.insert(n.clone(), predict(n));
+        // a ghost type is `Spec.lean`'s own (`emit::ghost_types_lean`)
+        if prog.types.ghost.contains(n) {
+            m.insert(n.clone(), format!("{}.Spec.{n}", cfg.ns));
+        } else {
+            m.insert(n.clone(), predict(n));
+        }
     }
     // ambient functions: `fn:<name>` → the Lean name of their Aeneas model
     for n in prog.types.ambient.keys() {
@@ -342,7 +347,10 @@ pub fn type_names(cfg: &Config, prog: &Program) -> TypeNames {
             for t in json["types"].as_array().into_iter().flatten() {
                 if let (Some(rust), Some(lean)) = (t["rust_name"].as_str(), t["lean_name"].as_str()) {
                     let short = rust.rsplit("::").next().unwrap_or(rust);
-                    if m.contains_key(short) {
+                    // a ghost type is Spec.lean's own; and a solution type of the
+                    // same short name as a specification type is not that type
+                    let solution_type = rust.split("::").any(|seg| seg == "solution");
+                    if m.contains_key(short) && !prog.types.ghost.contains(short) && !solution_type {
                         m.insert(short.to_string(), lean.to_string());
                     }
                 }
@@ -515,6 +523,8 @@ pub fn emit_cx<'a>(cfg: &'a Config, lowered: &[Lowered], impl_names: &'a HashMap
         // `Statements.lean` would fail on every shared-guard `wf`
         wf_linear: wf_linear() && audit_kernel(),
         audit_kernel: audit_kernel(),
+        ghost_types: parse_spec(cfg).map(|p| emit::ghost_types_lean(&p.types, type_names)).unwrap_or_default(),
+        ghosts: parse_spec(cfg).map(|p| p.types.ghost.iter().cloned().collect()).unwrap_or_default(),
         ns: &cfg.ns,
         impl_names,
         type_names,
@@ -2207,7 +2217,14 @@ pub(crate) fn charon_command(cfg: &Config, prog: &Program, llbc: &Path) -> Comma
     let specs = cfg.specs();
     let path = |n: &str| format!("--start-from={}::{n}", cfg.rust_module("crate", module_of(&specs, &prog, n).as_deref()));
     let own = |n: &str| prog.origin.get(n) != Some(&usize::MAX);
+    // (under the Rocq backend, only the implemented ones: the stub of one not
+    // implemented yet panics with a message, and Rocq has no string type;
+    // its obligations are not checked anyway)
+    let implemented = solution_fns_in(&cfg.solution_dir());
     for d in prog.decls.iter().filter(|d| d.kind == Kind::Func && d.krate.is_none()) {
+        if cfg.is_rocq() && !implemented.contains(&d.name) {
+            continue;
+        }
         charon.arg(path(&d.name));
     }
     // and the ambient functions the constraints call: their Aeneas model is
@@ -2218,7 +2235,8 @@ pub(crate) fn charon_command(cfg: &Config, prog: &Program, llbc: &Path) -> Comma
     // and the specification's own types: a `struct` or `enum` that only the
     // relations mention is reached by no `fn`, yet `Spec.lean` names its
     // Aeneas inductive
-    for t in prog.types.enums.keys().chain(prog.types.structs.keys()).filter(|t| own(t)) {
+    // (not the ghost types: no Rust code defines them)
+    for t in prog.types.enums.keys().chain(prog.types.structs.keys()).filter(|t| own(t) && !prog.types.ghost.contains(*t)) {
         charon.arg(path(t));
     }
     // a Djinn dependency is translated like the crate's own code, bodies
@@ -2354,11 +2372,15 @@ pub(crate) fn unprintable_literals(v: &serde_json::Value) -> Vec<String> {
     fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
         match v {
             serde_json::Value::Object(m) => {
+                // a standard-library item's attributes (its doc comment):
+                // Aeneas prints no definition of it, only its name
+                let foreign = m.get("is_local") == Some(&serde_json::Value::Bool(false));
                 for (k, x) in m {
                     match (k.as_str(), x) {
                         // Charon's own options (its output path) and the files'
                         // source text: not printed by Aeneas
                         ("options" | "contents", _) => {}
+                        ("attr_info", _) if foreign => {}
                         ("Str" | "Char", serde_json::Value::String(_)) => {}
                         ("ByteStr", serde_json::Value::Array(_)) => out.push("a byte string literal (`b\"…\"`) in the solution cannot be translated: Aeneas has no Lean form for it. Use an array of `u8`".into()),
                         ("Float", serde_json::Value::Object(_)) => out.push("a float literal in the solution cannot be translated: Aeneas has no Lean form for it".into()),

@@ -31,6 +31,10 @@ pub struct EmitCx<'a> {
     /// `Statements.lean` gives `X`, in the kernel. `Statements.lean` then
     /// also holds the generator's own proofs (`exists` from `impl_correct`).
     pub audit_kernel: bool,
+    /// The ghost types' Lean text (`ghost_types_lean`), emitted at the head of
+    /// `Spec.lean`'s namespace, and their names.
+    pub ghost_types: String,
+    pub ghosts: Vec<String>,
 }
 
 fn binders(cx: &EmitCx, vars: &[(String, RType)], view: bool) -> String {
@@ -122,7 +126,7 @@ pub fn spec_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
                 collect_named(t, &mut named);
             }
         }
-        for n in &named {
+        for n in named.iter().filter(|n| !cx.ghosts.contains(n)) {
             if let Some(lean) = cx.type_names.get(n) {
                 s.push_str(&format!("deriving instance Inhabited for {lean}\n"));
             }
@@ -132,13 +136,54 @@ pub fn spec_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
         }
     }
     s.push_str(&format!("namespace {}.Spec\n\n", cx.ns));
+    s.push_str(&cx.ghost_types);
     // what the termination tactic may unfold: definitions already emitted
     let mut defined: Vec<String> = Vec::new();
-    for d in decls {
+    for (k, d) in decls.iter().enumerate() {
         s.push_str(&format!("/-! ## {} {} -/\n\n", d.kind.word(), d.name));
         s.push_str(&format!("def {}_pre{} : Prop :=\n  {}\n\n", d.name, sp(&binders(cx, &d.inputs, true)), conj_lines(&d.pre)));
         defined.push(format!("{}_pre", d.name));
         let pre_app = format!("{}_pre{}", d.name, sp(&names(&d.inputs)));
+        if d.abstract_rel {
+            // `#[open]`: left open, like CompCert's external calls (trusted)
+            let tys: Vec<String> = d.inputs.iter().chain(d.outputs.iter()).map(|(_, t)| view_type(t, cx.type_names)).collect();
+            s.push_str(&format!("/-- open: the specification leaves this relation undetermined -/\naxiom {}_spec : {}\n\n", d.name, tys.iter().map(|t| format!("{t} → ")).collect::<String>() + "Prop"));
+            continue;
+        }
+        if let Some(params) = &d.assumption {
+            // `#[assume]`: what is known of the open rels (trusted), stated
+            // over them as binders in `_spec_of` (which shadow the axioms of
+            // the same names), so that its obligation `consistent` can say
+            // some instance of them satisfies it
+            let bs: String = params.iter().map(|(n, t)| format!(" ({n} : {t})")).collect();
+            let ns: String = params.iter().map(|(n, _)| format!(" {n}")).collect();
+            s.push_str(&format!("def {}_spec_of{bs} : Prop :=\n  {}\n\n", d.name, conj_lines(&d.spec)));
+            s.push_str(&format!("def {}_spec : Prop := {}_spec_of{ns}\n\n", d.name, d.name));
+            s.push_str(&format!("/-- Assumed by the specification (`#[assume]`). -/\naxiom {}_holds : {}_spec\n\n", d.name, d.name));
+            continue;
+        }
+        if !d.rec_group.is_empty() {
+            // `#[inductive]`: the group, once all its members' preconditions
+            // are out, as least fixpoints (`inductive_fixpoint`: Lean proves
+            // each body monotone in the group's relations)
+            let last = decls.iter().rposition(|e| d.rec_group.contains(&e.name));
+            if last == Some(k) {
+                let members: Vec<&Lowered> = d.rec_group.iter().filter_map(|n| decls.iter().find(|e| &e.name == n)).collect();
+                if members.len() > 1 {
+                    s.push_str("mutual\n");
+                }
+                for m in &members {
+                    let pre_m = format!("{}_pre{}", m.name, sp(&names(&m.inputs)));
+                    let body = if m.spec.is_empty() { pre_m } else { format!("{pre_m} ∧\n  {}", m.spec.join(" ∧\n  ")) };
+                    s.push_str(&format!("def {}_spec{}{} : Prop :=\n  {}\ninductive_fixpoint\n", m.name, sp(&binders(cx, &m.inputs, true)), sp(&binders(cx, &m.outputs, true)), body));
+                }
+                if members.len() > 1 {
+                    s.push_str("end\n");
+                }
+                s.push('\n');
+            }
+            continue;
+        }
         let body = d.spec.join(" ∧\n  ");
         let recursive = !d.decreases.is_empty();
         let body = if recursive {
@@ -360,7 +405,7 @@ pub struct Obligation {
 }
 
 /// The short names an obligation may have (for recognizing theorems in `Proofs.lean`).
-pub const OBLIGATION_KINDS: &[&str] = &["unambiguous", "wf", "impl_correct", "exists", "holds"];
+pub const OBLIGATION_KINDS: &[&str] = &["unambiguous", "wf", "impl_correct", "exists", "holds", "consistent"];
 
 /// Exactly an obligation's short name: one of `OBLIGATION_KINDS`, or `ens_<i>`
 /// (a helper `f.ens_bound` is no obligation).
@@ -383,6 +428,17 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
     // `_body ins choices outs`, or `_spec ins outs` without choices
     let app = |outs: &str| format!("{body} {in_names}{}{}", sp(&ch_names), sp(outs));
 
+    if let Some(params) = &d.assumption {
+        let bs: String = params.iter().map(|(n, t)| format!("({n} : {t}) ")).collect();
+        let ns: String = params.iter().map(|(n, _)| format!(" {n}")).collect();
+        v.push(Obligation {
+            name: format!("{}.consistent", d.name),
+            doc: "GUARANTEE: the assumption is consistent: some instance of the open rels it\n    speaks of satisfies it, so assuming it proves nothing false.".to_string(),
+            statement: if params.is_empty() { format!("{}_spec_of", d.name) } else { format!("∃ {}, {}_spec_of{ns}", bs.trim_end(), d.name) },
+            generated_proof: None,
+        });
+        return v;
+    }
     // a dependency's `fn`: unambiguity and `ensures` are the dependency's
     // obligations, proved where it is declared; here it is used as a relation
     if d.kind == Kind::Func && d.dep.is_none() {
@@ -781,6 +837,20 @@ fn name_term(dotted: &str) -> String {
 ///   obligations reach (replayed onto the trusted imports alone: a
 ///   declaration added past the kernel, `debug.skipKernelTC` say, fails).
 pub fn audit_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
+    // the specification's own axioms: its open rels (`#[open]`) and what it
+    // assumes of them (`#[assume]`), trusted like the rest of `Spec.lean`
+    let spec_axioms: String = decls
+        .iter()
+        .filter_map(|d| {
+            if d.abstract_rel {
+                Some(format!(", {}", name_term(&format!("{}.Spec.{}_spec", cx.ns, d.name))))
+            } else if d.assumption.is_some() {
+                Some(format!(", {}", name_term(&format!("{}.Spec.{}_holds", cx.ns, d.name))))
+            } else {
+                None
+            }
+        })
+        .collect();
     let names = audit_names(cx, decls);
     let list: Vec<String> = names.iter().map(|n| format!("  {}", name_term(n))).collect();
     if cx.audit_kernel {
@@ -797,13 +867,15 @@ pub fn audit_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
             .replace("@PROOFS@", &name_term(&format!("{}.Proofs", cx.ns)))
             .replace("@REFERENCE@", &name_term(&format!("{}.Statements", cx.ns)))
             .replace("@OBLIGATIONS@", &list.join(",\n"))
-            .replace("@PROOFNAMES@", &proofs.join(",\n"));
+            .replace("@PROOFNAMES@", &proofs.join(",\n"))
+            .replace("@SPECAXIOMS@", &spec_axioms);
     }
     AUDIT_TEMPLATE
         .replace("@NS@", &name_term(cx.ns))
         .replace("@OWNER@", &name_term(&format!("{}.Obligations", cx.ns)))
         .replace("@REFERENCE@", &name_term(&format!("{}.Statements", cx.ns)))
         .replace("@OBLIGATIONS@", &list.join(",\n"))
+        .replace("@SPECAXIOMS@", &spec_axioms)
 }
 
 const AUDIT_TEMPLATE: &str = r#"/-  Audit.lean — generated; `cargo djinn verify` runs it (`lake env lean --run`,
@@ -827,7 +899,7 @@ def reference : Name := @REFERENCE@
 def obligations : Array Name := #[
 @OBLIGATIONS@]
 
-def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]]
+def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]@SPECAXIOMS@]
 
 abbrev EnvM := ReaderT Environment Id
 
@@ -1056,7 +1128,7 @@ def obligations : Array Name := #[
 def proofNames : Array (Option Name) := #[
 @PROOFNAMES@]
 
-def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]]
+def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]@SPECAXIOMS@]
 
 def moduleOf (env : Environment) (n : Name) : Option Name :=
   (env.getModuleIdxFor? n).bind fun i => env.header.moduleNames[i.toNat]?
@@ -1380,6 +1452,10 @@ theorem Aeneas.Std.WP.spec_equiv_exists {α : Type _} (m : Result α) (P : WP.Po
   · rintro ⟨y, rfl, hp⟩
     exact (WP.spec_ok y).mpr hp
 
+/-- `m.set(k, v)` of a `TotalMap` (a function): `m` with `k` mapped to `v`. -/
+noncomputable def djinn_upd {K : Type _} {V : Type _} (m : K → V) (k : K) (v : V) : K → V :=
+  fun x => @ite _ (x = k) (Classical.propDecidable _) v (m x)
+
 namespace Djinn.Vocab
 
 /-- The target is 64-bit: `usize`/`isize` have 64 bits. Lean leaves `System.Platform.numBits` opaque (32 or 64), so
@@ -1627,7 +1703,7 @@ mod tests {
     use super::*;
 
     fn cx_with<'a>(impl_names: &'a HashMap<String, String>, tn: &'a TypeNames) -> EmitCx<'a> {
-        EmitCx { ns: "T", impl_names, type_names: tn, has_types: false, has_funs: true, unfoldable: vec![], wf_linear: false, audit_kernel: false }
+        EmitCx { ns: "T", impl_names, type_names: tn, has_types: false, has_funs: true, unfoldable: vec![], wf_linear: false, audit_kernel: false, ghost_types: String::new(), ghosts: vec![] }
     }
 
     fn wf_statement(src: &str, linear: bool) -> Option<String> {
@@ -1659,6 +1735,45 @@ mod tests {
         assert!(obs[1].doc.contains("GUARANTEE: the lemma holds"));
         assert!(is_obligation_kind("holds"));
         assert!(obligation_decls(&cx, &l, false).contains("/-! ### l  (lemma) -/"));
+    }
+
+    #[test]
+    fn lean_extensions_ghosts_inductives_open_and_assume() {
+        let src = "#[djinn::ghost]\npub enum Val { Vundef, Vint(i32), Vptr(int, u64) }\n#[djinn::ghost]\npub struct Mem { pub contents: TotalMap<int, TotalMap<int, Val>>, pub next: int }\n#[djinn::ghost]\npub enum Cont { Kstop, Kcall(Frame, Box<Cont>) }\n#[djinn::ghost]\npub struct Frame { pub k: Box<Cont>, pub trace: Vec<Val> }\ndjinn! {\n    pub rel store(m: &Mem, b: int, o: int, v: &Val) -> r: Mem { r == Mem { contents: m.contents.set(b, m.contents[b].set(o, *v)), ..*m }; }\n    pub rel tr(f: &Frame) -> r: Vec<Val> { r == [f.trace.clone(), vec![Val::Vundef]].concat(); }\n    #[inductive] pub rel ev(n: int) { n == 0 || (n >= 2 && odd(n - 1)); }\n    #[inductive] pub rel odd(n: int) { n >= 1 && ev(n - 1); }\n    pub rel run(s: Stream<int>) { for i: int { i >= 0 => s[i] <= s[i + 1]; } }\n    #[open] pub rel ext(a: int, b: int);\n    #[assume] pub rel ext_det() { for a: int, b: int, c: int { ext(a, b) && ext(a, c) => b == c; } }\n}";
+        let p = crate::parse_program(src).unwrap();
+        let mut tn = TypeNames::new();
+        for g in ["Val", "Mem", "Cont", "Frame"] {
+            tn.insert(g.to_string(), format!("T.Spec.{g}"));
+        }
+        let l = crate::lower_program_named(&p, &tn).unwrap();
+        let names = HashMap::new();
+        let mut cx = cx_with(&names, &tn);
+        cx.ghost_types = ghost_types_lean(&p.types, &tn);
+        cx.ghosts = p.types.ghost.iter().cloned().collect();
+        let spec = spec_lean(&cx, &l);
+        // ghost types: a lone struct, a mutual group with projections, defaults
+        assert!(spec.contains("structure Mem where\n  contents : (ℤ → (ℤ → T.Spec.Val))"), "{spec}");
+        assert!(spec.contains("instance : Inhabited Frame := ⟨Frame.mk default default⟩"), "{spec}");
+        assert!(spec.contains("mutual\ninductive Cont where"), "{spec}");
+        assert!(spec.contains("def Frame.trace : Frame → List T.Spec.Val\n  | .mk _ y => y"), "{spec}");
+        assert!(spec.contains("instance : Inhabited Val := ⟨Val.Vundef⟩"), "{spec}");
+        // values: update syntax, total maps, concatenation
+        assert!(spec.contains("(T.Spec.Mem.mk (djinn_upd m.contents b (djinn_upd (m.contents b) o v)) m.next)"), "{spec}");
+        assert!(spec.contains("(f.trace ++ ([T.Spec.Val.Vundef]))"), "{spec}");
+        // inductive rels: one mutual block of least fixpoints
+        assert!(spec.contains("mutual\ndef ev_spec (n : ℤ) : Prop :=") || spec.contains("mutual\ndef odd_spec (n : ℤ) : Prop :="), "{spec}");
+        assert_eq!(spec.matches("inductive_fixpoint").count(), 2, "{spec}");
+        // streams and universals
+        assert!(spec.contains("(∀ (i : ℤ), (i ≥ 0 → (s i.toNat) ≤ (s ((i + 1) : ℤ).toNat)))"), "{spec}");
+        // open rels and assumptions
+        assert!(spec.contains("axiom ext_spec : ℤ → ℤ → Prop"), "{spec}");
+        assert!(spec.contains("def ext_det_spec_of (ext_spec : ℤ → ℤ → Prop) : Prop :="), "{spec}");
+        assert!(spec.contains("axiom ext_det_holds : ext_det_spec"), "{spec}");
+        let obs: Vec<Obligation> = l.iter().flat_map(|d| obligations(&cx, d)).collect();
+        let c = obs.iter().find(|o| o.name == "ext_det.consistent").unwrap();
+        assert_eq!(c.statement, "∃ (ext_spec : ℤ → ℤ → Prop), ext_det_spec_of ext_spec");
+        let audit = audit_lean(&cx, &l);
+        assert!(audit.contains(r#"nm ["T", "Spec", "ext_spec"], nm ["T", "Spec", "ext_det_holds"]"#), "{audit}");
     }
 
     #[test]
@@ -1739,4 +1854,187 @@ mod tests {
         assert!(audit.contains("nm [\"T\", \"Obligations\", \"f\", \"ens_0\"]"), "{audit}");
         assert!(!audit.contains("import T"), "the audit must not import the package: {audit}");
     }
+}
+
+/// What a type mentions by name (`Named`), through sequences, options, maps.
+fn mentions_named(t: &RType, out: &mut Vec<String>) {
+    match t {
+        RType::Named(x) => out.push(x.clone()),
+        RType::Seq(e, _) | RType::Option(e) | RType::Stream(e) => mentions_named(e, out),
+        RType::Result(a, b) | RType::Map(a, b) | RType::Fun(a, b) => {
+            mentions_named(a, out);
+            mentions_named(b, out);
+        }
+        _ => {}
+    }
+}
+
+/// The ghost types (`#[djinn::ghost]`) grouped by mutual recursion (strongly
+/// connected components of "a field mentions"), dependencies first.
+pub fn ghost_groups(types: &TypeDefs) -> Vec<Vec<String>> {
+    let mut ghosts: Vec<String> = types.ghost.iter().cloned().collect();
+    ghosts.sort();
+    let deps = |n: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(st) = types.structs.get(n) {
+            st.fields.iter().for_each(|(_, t)| mentions_named(t, &mut out));
+        } else if let Some(e) = types.enums.get(n) {
+            e.variants.iter().for_each(|v| v.fields.iter().for_each(|(_, t)| mentions_named(t, &mut out)));
+        }
+        out.retain(|m| types.ghost.contains(m));
+        out.sort();
+        out.dedup();
+        out
+    };
+    struct T<'a> {
+        index: HashMap<String, usize>,
+        low: HashMap<String, usize>,
+        stack: Vec<String>,
+        on: std::collections::HashSet<String>,
+        next: usize,
+        out: Vec<Vec<String>>,
+        deps: &'a dyn Fn(&str) -> Vec<String>,
+    }
+    fn visit(t: &mut T, v: &str) {
+        t.index.insert(v.into(), t.next);
+        t.low.insert(v.into(), t.next);
+        t.next += 1;
+        t.stack.push(v.into());
+        t.on.insert(v.into());
+        for w in (t.deps)(v) {
+            if !t.index.contains_key(&w) {
+                visit(t, &w);
+                let (lw, lv) = (t.low[&w], t.low[v]);
+                t.low.insert(v.into(), lv.min(lw));
+            } else if t.on.contains(&w) {
+                let (iw, lv) = (t.index[&w], t.low[v]);
+                t.low.insert(v.into(), lv.min(iw));
+            }
+        }
+        if t.low[v] == t.index[v] {
+            let mut comp = Vec::new();
+            while let Some(w) = t.stack.pop() {
+                t.on.remove(&w);
+                let done = w == v;
+                comp.push(w);
+                if done {
+                    break;
+                }
+            }
+            comp.sort();
+            t.out.push(comp);
+        }
+    }
+    let mut t = T { index: HashMap::new(), low: HashMap::new(), stack: vec![], on: Default::default(), next: 0, out: vec![], deps: &deps };
+    for g in &ghosts {
+        if !t.index.contains_key(g) {
+            visit(&mut t, g);
+        }
+    }
+    t.out
+}
+
+/// `Spec.lean`'s ghost types, which no Rust code defines (inside the
+/// namespace `<ns>.Spec`): fields in their views (sequences as `List`, `int`
+/// as `ℤ`, `Stream<T>` as `ℕ → T`, `TotalMap<K, V>` as `K → V`). A lone
+/// struct is a `structure`; a group of mutually recursive types one `mutual`
+/// block of `inductive`s, a struct among them with a `mk` constructor and a
+/// projection per field. Each type gets an `Inhabited` instance: a variant
+/// (or the struct) holding none of its group, with `default` fields.
+pub fn ghost_types_lean(types: &TypeDefs, names: &TypeNames) -> String {
+    let groups = ghost_groups(types);
+    if groups.is_empty() {
+        return String::new();
+    }
+    let short = |n: &str| n.to_string();
+    let ty = |t: &RType| view_type(t, names);
+    let pty = |t: &RType| {
+        let s = ty(t);
+        if s.contains(' ') && !(s.starts_with('(') && s.ends_with(')')) { format!("({s})") } else { s }
+    };
+    let mut s = String::from("/-! ## The ghost types (specification only) -/\n\n");
+    for comp in groups {
+        let holds = |fs: &[RType]| {
+            let mut m = Vec::new();
+            fs.iter().for_each(|f| mentions_named(f, &mut m));
+            m.iter().any(|x| comp.contains(x))
+        };
+        let recursive = comp.len() > 1 || {
+            let n = &comp[0];
+            let fs: Vec<RType> = if let Some(st) = types.structs.get(n) { st.fields.iter().map(|(_, t)| t.clone()).collect() } else { types.enums[n].variants.iter().flat_map(|v| v.fields.iter().map(|(_, t)| t.clone())).collect() };
+            holds(&fs)
+        };
+        if !recursive && types.structs.contains_key(&comp[0]) {
+            let n = &comp[0];
+            s.push_str(&format!("structure {} where\n", short(n)));
+            for (f, ft) in &types.structs[n].fields {
+                s.push_str(&format!("  {} : {}\n", lean_ident(f), ty(ft)));
+            }
+            s.push('\n');
+        } else {
+            if comp.len() > 1 {
+                s.push_str("mutual\n");
+            }
+            for n in &comp {
+                s.push_str(&format!("inductive {} where\n", short(n)));
+                if let Some(st) = types.structs.get(n) {
+                    let args: String = st.fields.iter().map(|(f, ft)| format!(" ({} : {})", lean_ident(f), ty(ft))).collect();
+                    s.push_str(&format!("  | mk{args} : {}\n", short(n)));
+                } else {
+                    for v in &types.enums[n].variants {
+                        let args: String = v.fields.iter().enumerate().map(|(i, (_, ft))| format!(" (a{i} : {})", ty(ft))).collect();
+                        s.push_str(&format!("  | {}{args} : {}\n", lean_ident(&v.name), short(n)));
+                    }
+                }
+            }
+            if comp.len() > 1 {
+                s.push_str("end\n");
+            }
+            s.push('\n');
+            for n in &comp {
+                if let Some(st) = types.structs.get(n) {
+                    let k = st.fields.len();
+                    for (i, (f, ft)) in st.fields.iter().enumerate() {
+                        let pats: Vec<&str> = (0..k).map(|j| if j == i { "y" } else { "_" }).collect();
+                        s.push_str(&format!("def {}.{} : {} → {}\n  | .mk {} => y\n", short(n), lean_ident(f), short(n), ty(ft), pats.join(" ")));
+                    }
+                }
+            }
+        }
+        // defaults, to a fixpoint: a variant (or the struct) whose fields of
+        // the group's types all have a default already
+        let mut has: Vec<String> = Vec::new();
+        let mut pending: Vec<String> = comp.clone();
+        loop {
+            let mut progress = false;
+            for n in pending.clone() {
+                let ok = |fs: &[RType]| {
+                    let mut m = Vec::new();
+                    fs.iter().for_each(|f| mentions_named(f, &mut m));
+                    m.iter().all(|x| !comp.contains(x) || has.contains(x))
+                };
+                let val = if let Some(st) = types.structs.get(&n) {
+                    let fs: Vec<RType> = st.fields.iter().map(|(_, t)| t.clone()).collect();
+                    if ok(&fs) { Some(format!("{}.mk{}", short(&n), " default".repeat(fs.len()))) } else { None }
+                } else {
+                    types.enums[&n].variants.iter().find(|v| ok(&v.fields.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>())).map(|v| format!("{}.{}{}", short(&n), lean_ident(&v.name), " default".repeat(v.fields.len())))
+                };
+                if let Some(v) = val {
+                    s.push_str(&format!("instance : Inhabited {} := ⟨{v}⟩\n", short(&n)));
+                    has.push(n.clone());
+                    pending.retain(|x| x != &n);
+                    progress = true;
+                }
+            }
+            if !progress || pending.is_empty() {
+                break;
+            }
+        }
+        for n in &pending {
+            s.push_str(&format!("-- `{}` has no default: every variant holds a value of its group\n", short(n)));
+        }
+        let _ = &pty;
+        s.push('\n');
+    }
+    s
 }

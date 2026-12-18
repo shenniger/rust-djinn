@@ -2,6 +2,7 @@
 //!
 //! expand               read the specification from the crate's expansion (djinn-expand) and say what macros add
 //! translate            emit the trusted Lean files and the harness guide
+//! mirror               (Rocq) generate the Rust types of `[package.metadata.djinn.mirror]`
 //! verify [--jail DIR]  the whole gate; exit 0 iff PASS, 3 if only the specification
 //!                      is verified (some `fn` not implemented yet), 1 otherwise
 //! implement [opts]     run Claude Code or Codex in a jail against the verifier
@@ -33,6 +34,8 @@ fn usage() -> ExitCode {
                                                included (needs djinn-expand; see docs/MACROS.md); --show: one
                                                declaration as verified, and where it comes from
   translate
+  mirror                                       (Rocq) generate the Rust types `[package.metadata.djinn.mirror]` asks
+                                               for from the compiled Rocq library (verify does this too; docs/ROCQ.md)
   verify [--jail DIR]                          exit status: 0 PASS, 1 FAIL, 3 specification verified
                                                but some fn not implemented yet (not a PASS)
   verify --quick [--jail DIR]                  NON-AUTHORITATIVE pre-check (Lean): up to lake build only, Charon/Aeneas
@@ -561,6 +564,17 @@ fn main() -> ExitCode {
     }
     let r: Result<bool, String> = match cmd.as_deref() {
         Some("translate") => verify::translate(&cfg, &mut verify::Log::new(true)).map(|_| true),
+        Some("mirror") => {
+            let mut log = verify::Log::new(true);
+            match cargo_djinn::mirror_rocq::prepare(&cfg, &mut log) {
+                Ok(Some(m)) => {
+                    log.line(&format!("mirror: {} type(s) in {}", m.types.len(), m.cfg.rust));
+                    Ok(true)
+                }
+                Ok(None) => Err("no [package.metadata.djinn.mirror] in Cargo.toml (docs/ROCQ.md)".into()),
+                Err(e) => Err(e),
+            }
+        }
         Some("expand") => match &show {
             Some(n) => cargo_djinn::expand::show(&cfg, n),
             None => cargo_djinn::expand::command(&cfg),

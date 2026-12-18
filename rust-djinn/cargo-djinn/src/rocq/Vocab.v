@@ -71,6 +71,7 @@ Class Djinn_default (T : Type) := djinn_default : T.
 #[global] Instance djinn_default_nat : Djinn_default nat := O.
 #[global] Instance djinn_default_unit : Djinn_default unit := tt.
 #[global] Instance djinn_default_list {T} : Djinn_default (list T) := [].
+#[global] Instance djinn_default_fun {A B} `{Djinn_default B} : Djinn_default (A -> B) := fun _ => djinn_default.
 #[global] Instance djinn_default_option {T} : Djinn_default (option T) := None.
 #[global] Instance djinn_default_prod {A B} `{Djinn_default A} `{Djinn_default B} : Djinn_default (A * B) :=
   (djinn_default, djinn_default).
@@ -80,6 +81,18 @@ Class Djinn_default (T : Type) := djinn_default : T.
   array_repeat n djinn_default.
 
 (** * Sequences *)
+
+(** * Total maps (`TotalMap<K, V>`: functions) *)
+
+(** `m.set(k, v)` *)
+Definition djinn_upd {K V} (m : K -> V) (k : K) (v : V) : K -> V :=
+  fun x => if djinn_decide (x = k) then v else m x.
+
+Lemma djinn_upd_same {K V} (m : K -> V) k v : djinn_upd m k v k = v.
+Proof. unfold djinn_upd; rewrite djinn_decide_true; reflexivity. Qed.
+
+Lemma djinn_upd_other {K V} (m : K -> V) k v x : x <> k -> djinn_upd m k v x = m x.
+Proof. intros H; unfold djinn_upd; rewrite djinn_decide_false; auto. Qed.
 
 Definition djinn_at {T} `{Djinn_default T} (l : list T) (i : Z) : T :=
   List.nth (Z.to_nat i) l djinn_default.

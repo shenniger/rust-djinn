@@ -71,8 +71,8 @@ Currently, Aeneas/Lean is the default (and more mature) backend. It uses Aeneas
 to translate Rust code to a model and Lean to prove that the code satisfies your
 specification. Support for Verus (`--backend verus`, part 2b) is experimental.
 It verifies Rust directly with an SMT solver. Support for Rocq (`--backend
-rocq`, part 2c) is experimental too: it uses Aeneas like the Lean backend, but
-has no agent, so you write the proofs yourself. If you're not sure which one
+rocq`, part 2c) is experimental too: it uses Aeneas like the Lean backend;
+`cargo djinn implement` works with it, `optimize` and the smoke-test do not. If you're not sure which one
 to use, stick to Lean/Aeneas.
 
 Djinn needs tools to prove things about Rust code: Charon turns the crates

@@ -20,5 +20,6 @@ pub mod stats;
 pub mod status;
 pub mod toolbox;
 pub mod verify;
+pub mod mirror_rocq;
 pub mod verify_rocq;
 pub mod verify_verus;

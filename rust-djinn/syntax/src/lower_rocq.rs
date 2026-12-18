@@ -90,7 +90,7 @@ pub fn result_ctor(v: &str, names: &TypeNames) -> String {
     names.get(&format!("ctor:Result::{v}")).cloned().unwrap_or_else(|| format!("Core_result_Result_{v}"))
 }
 
-fn rparen(s: String) -> String {
+pub(crate) fn rparen(s: String) -> String {
     if is_atom(&s) {
         s
     } else {
@@ -109,6 +109,8 @@ pub fn rocq_type(t: &RType, names: &TypeNames) -> String {
         RType::Int { signed, bits } => int_ty(*signed, *bits),
         RType::Bool => "bool".into(),
         RType::MathInt => "Z".into(),
+        RType::Stream(e) => format!("nat -> {}", rparen(rocq_type(e, names))),
+        RType::Fun(k, v) => format!("{} -> {}", rparen(rocq_view_type(k, names)), rparen(rocq_view_type(v, names))),
         RType::Unit => "unit".into(),
         RType::Char => "char".into(),
         RType::Seq(e, k) => match k {
@@ -130,6 +132,8 @@ pub fn rocq_type(t: &RType, names: &TypeNames) -> String {
 pub fn rocq_view_type(t: &RType, names: &TypeNames) -> String {
     match t {
         RType::Seq(e, _) => format!("list {}", rparen(rocq_view_type(e, names))),
+        RType::Stream(e) => format!("(nat -> {})", rocq_view_type(e, names)),
+        RType::Fun(k, v) => format!("({} -> {})", rparen(rocq_view_type(k, names)), rocq_view_type(v, names)),
         RType::Option(e) => format!("option {}", rparen(rocq_view_type(e, names))),
         RType::Result(a, b) => format!("{} {} {}", result_ty(names), rparen(rocq_view_type(a, names)), rparen(rocq_view_type(b, names))),
         _ => rocq_type(t, names),
@@ -179,8 +183,8 @@ pub fn check_type(t: &RType, types: &TypeDefs, seen: &mut Vec<String>, span: pro
             }
             check_type(e, types, seen, span)
         }
-        RType::Option(e) => check_type(e, types, seen, span),
-        RType::Result(a, b) => {
+        RType::Option(e) | RType::Stream(e) => check_type(e, types, seen, span),
+        RType::Result(a, b) | RType::Fun(a, b) => {
             check_type(a, types, seen, span)?;
             check_type(b, types, seen, span)
         }
@@ -205,6 +209,10 @@ pub fn check_type(t: &RType, types: &TypeDefs, seen: &mut Vec<String>, span: pro
         }
         _ => Ok(()),
     }
+}
+
+fn out_abstract(abstract_names: &[(String, String)], n: &str) -> bool {
+    abstract_names.iter().any(|(a, _)| a == &format!("{n}_spec"))
 }
 
 /// The text of the context `c` around `p`, in Rocq.
@@ -272,6 +280,10 @@ pub(crate) struct L<'a> {
     pub(crate) user_names: std::collections::HashSet<String>,
     /// The Rocq names of the pattern binders made so far: choices avoid them.
     pub(crate) pattern_names: Vec<String>,
+    /// The `_spec` names of the declaration's recursion group (empty unless
+    /// it is recursive): a `match` whose arms mention one of them is lowered
+    /// without a Rocq `match` (see `match_stmt`).
+    pub(crate) rec_specs: Vec<String>,
 }
 
 /// `n'`: Rust names never contain `'`, so a primed name is none of the
@@ -286,9 +298,15 @@ pub fn lower(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs) -> R
 }
 
 pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs, names: &TypeNames) -> Result<Lowered> {
-    if d.is_recursive() || !d.decreases.is_empty() {
-        return Err(Error::new(d.name_span, format!("`{}` is recursive: recursive declarations (`#[decreases]`) are not supported by the Rocq backend yet; use the Lean backend for this specification", d.name)));
-    }
+    lower_in_group(d, decls, types, names, &[])
+}
+
+/// `lower_with`, for a declaration of the recursion group `group` (its
+/// members' names; empty if it is not recursive).
+pub fn lower_in_group(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs, names: &TypeNames, group: &[String]) -> Result<Lowered> {
+    // recursion (direct or mutual) is fine: the group becomes an `Inductive`
+    // (`emit_rocq::spec_v`), the least relation closed under the body; a
+    // `#[decreases]` measure is then not needed, and not used
     if let Some(l) = d.callees().into_iter().find(|f| decls.get(f).is_some_and(|i| i.kind == Kind::Lemma)) {
         return Err(Error::new(d.name_span, crate::lower::lemma_call(&l)));
     }
@@ -345,6 +363,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         seen_types: Vec::new(),
         user_names: d.names().into_iter().flat_map(|n| [rocq_ident(&n), n]).collect(),
         pattern_names: Vec::new(),
+        rec_specs: group.iter().map(|g| format!("{g}_spec")).collect(),
     };
     let mut pre = Vec::new();
     // what Rust guarantees of its values and the mathematical view does not
@@ -371,6 +390,13 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     }
     for s in &d.body {
         spec.push(l.stmt(s)?);
+    }
+    // `#[rocq("t")] rel r(x..) -> b: bool;`: b is whether `t x..` holds, the
+    // arguments of mirrored types converted to the Rocq library's values
+    if let Some(term) = &d.rocq {
+        let (b, _) = d.outputs().into_iter().next().ok_or_else(|| Error::new(d.name_span, "a `#[rocq(..)]` rel returns `bool`"))?;
+        let args: Vec<String> = d.inputs().iter().map(|(n, t)| bridge(&rocq_ident(n), t, names)).collect();
+        spec.push(format!("({} = true <-> ({term}{}))", rocq_ident(&b), args.iter().map(|a| format!(" {a}")).collect::<String>()));
     }
     let mut named_types = Vec::new();
     let mut seen = Vec::new();
@@ -411,7 +437,29 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         tables: Vec::new(),
         named_types,
         helpers: Vec::new(),
+        rec_group: Vec::new(),
+        abstract_rel: d.abstract_rel,
+        rocq_bridge: d.rocq.is_some(),
+        assumption: if d.assumption { Some(Vec::new()) } else { None },
     })
+}
+
+/// The value a `#[rocq(..)]` term receives for the view `x` of type `t`: a
+/// mirrored type's conversion (`mirror:T` in `names`, the function the
+/// mirror generates), mapped through lists and options; any other value as is.
+pub fn bridge(x: &str, t: &RType, names: &TypeNames) -> String {
+    fn conv(t: &RType, names: &TypeNames) -> Option<String> {
+        match t {
+            RType::Named(n) => names.get(&format!("mirror:{n}")).cloned(),
+            RType::Seq(e, _) => conv(e, names).map(|f| format!("(List.map {f})")),
+            RType::Option(e) => conv(e, names).map(|f| format!("(option_map {f})")),
+            _ => None,
+        }
+    }
+    match conv(t, names) {
+        Some(f) => format!("({f} {x})"),
+        None => x.to_string(),
+    }
 }
 
 /// Lower a whole program to Rocq, callees first (see `lower_program_named`).
@@ -422,15 +470,124 @@ pub fn lower_program(prog: &Program, names: &TypeNames) -> Result<Vec<Lowered>> 
             return Err(Error::new(d.name_span, format!("duplicate declaration `{}`", d.name)).in_file(d.file));
         }
     }
+    let groups = recursion_groups(&prog.decls);
     let mut out = Vec::with_capacity(prog.decls.len());
     for d in crate::dependency_order(&prog.decls) {
-        let l = lower_with(d, &infos, &prog.types, names).map_err(|e| e.in_file(d.file))?;
+        let group = groups.get(&d.name).cloned().unwrap_or_default();
+        let mut l = lower_in_group(d, &infos, &prog.types, names, &group).map_err(|e| e.in_file(d.file))?;
+        if let Some(g) = groups.get(&d.name) {
+            if !l.choices.is_empty() || d.weakly_specified {
+                return Err(Error::new(d.name_span, format!("`{}` is recursive and weakly specified: not supported by the Rocq backend", d.name)).in_file(d.file));
+            }
+            if d.rocq.is_some() {
+                return Err(Error::new(d.name_span, format!("`{}` is recursive and has `#[rocq(..)]`: not supported", d.name)).in_file(d.file));
+            }
+            l.rec_group = g.clone();
+        }
         if let Some(i) = infos.get_mut(&d.name) {
             i.choices = l.choices.clone();
         }
         out.push(l);
     }
+    // an assumption's abstract rels: those its statement names directly; one
+    // reached only through another rel would escape its consistency obligation
+    let abstract_names: Vec<(String, String)> = out
+        .iter()
+        .filter(|l| l.abstract_rel)
+        .map(|l| {
+            let tys: Vec<String> = l.inputs.iter().chain(l.outputs.iter()).map(|(_, t)| rparen(rocq_view_type(t, names))).collect();
+            (format!("{}_spec", l.name), if tys.is_empty() { "Prop".to_string() } else { format!("{} -> Prop", tys.join(" -> ")) })
+        })
+        .collect();
+    let mentions = |text: &str, id: &str| text.match_indices(id).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + id.len()..].chars().next();
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'');
+        !word(before) && !word(after)
+    });
+    let mut reaches: HashMap<String, bool> = HashMap::new();
+    for l in &out {
+        // callees come first: whether a rel reaches an abstract one, transitively
+        let text = l.spec.join(" ");
+        let r = l.abstract_rel || abstract_names.iter().any(|(a, _)| mentions(&text, a)) || reaches.iter().any(|(n, r)| *r && mentions(&text, &format!("{n}_spec")));
+        reaches.insert(l.name.clone(), r);
+    }
+    for l in out.iter_mut() {
+        if l.assumption.is_some() {
+            let text = l.spec.join(" ");
+            if let Some((n, _)) = reaches.iter().find(|(n, r)| **r && !out_abstract(&abstract_names, n) && mentions(&text, &format!("{n}_spec"))) {
+                let d = prog.decls.iter().find(|d| d.name == l.name).unwrap();
+                return Err(Error::new(d.name_span, format!("`{}` is an assumption about abstract rels, and `{n}` uses one: name the abstract rels in the assumption itself, so that its consistency obligation covers them", l.name)).in_file(d.file));
+            }
+            l.assumption = Some(abstract_names.iter().filter(|(a, _)| mentions(&text, a)).cloned().collect());
+        }
+    }
     Ok(out)
+}
+
+/// The groups of mutual recursion: every declaration on a cycle of calls (a
+/// self-call included) mapped to its strongly connected component, in source
+/// order. Tarjan's algorithm.
+pub fn recursion_groups(decls: &[Decl]) -> HashMap<String, Vec<String>> {
+    let index: HashMap<&str, usize> = decls.iter().enumerate().map(|(i, d)| (d.name.as_str(), i)).collect();
+    let succ: Vec<Vec<usize>> = decls.iter().map(|d| d.callees().iter().filter_map(|c| index.get(c.as_str()).copied()).collect()).collect();
+    struct T<'a> {
+        succ: &'a [Vec<usize>],
+        idx: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        comps: Vec<Vec<usize>>,
+    }
+    fn go(t: &mut T, v: usize) {
+        t.idx[v] = Some(t.next);
+        t.low[v] = t.next;
+        t.next += 1;
+        t.stack.push(v);
+        t.on[v] = true;
+        for &w in &t.succ[v].clone() {
+            match t.idx[w] {
+                None => {
+                    go(t, w);
+                    t.low[v] = t.low[v].min(t.low[w]);
+                }
+                Some(iw) if t.on[w] => t.low[v] = t.low[v].min(iw),
+                _ => {}
+            }
+        }
+        if Some(t.low[v]) == t.idx[v] {
+            let mut c = Vec::new();
+            loop {
+                let w = t.stack.pop().unwrap();
+                t.on[w] = false;
+                c.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            t.comps.push(c);
+        }
+    }
+    let n = decls.len();
+    let mut t = T { succ: &succ, idx: vec![None; n], low: vec![0; n], on: vec![false; n], stack: Vec::new(), next: 0, comps: Vec::new() };
+    for v in 0..n {
+        if t.idx[v].is_none() {
+            go(&mut t, v);
+        }
+    }
+    let mut out = HashMap::new();
+    for mut c in t.comps {
+        if c.len() == 1 && !succ[c[0]].contains(&c[0]) {
+            continue;
+        }
+        c.sort();
+        let names: Vec<String> = c.iter().map(|&i| decls[i].name.clone()).collect();
+        for &i in &c {
+            out.insert(decls[i].name.clone(), names.clone());
+        }
+    }
+    out
 }
 
 /// What Rust guarantees of a value of type `t` and its view does not say:
@@ -774,22 +931,23 @@ impl<'a> L<'a> {
                 Ok(if is_all { format!("(forall {v} : Z, {lo} <= {v} -> {v} < {hi} -> {b})") } else { format!("(exists {v} : Z, {lo} <= {v} /\\ {v} < {hi} /\\ {b})") })
             }
             StmtKind::ForAll { binders, body } => {
+                // `for x: T { … }`: the body under `forall x`; its
+                // well-formedness items hold under the same binders
                 self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
                 let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
                 let bs: Vec<String> = binders.iter().map(|(n, t)| format!("({} : {})", rocq_ident(n), rocq_view_type(t, self.names))).collect();
-                // as under `for x in s`: what is inside is owed for every value
                 self.flush_guards();
                 for (n, t) in &binds {
-                    let (v, et) = (rocq_ident(n), stype_rocq(t, self.names));
-                    self.cx.push(Cx::Forall(v.clone(), et.clone()));
-                    self.binders.push((v, et));
+                    self.cx.push(Cx::Forall(rocq_ident(n), stype_rocq(t, self.names)));
+                    self.binders.push((rocq_ident(n), stype_rocq(t, self.names)));
                 }
-                let b = self.with_vars(&binds, |l| l.stmts(body))?;
+                let b = self.with_vars(&binds, |l| l.stmts(body));
+                self.flush_guards();
                 for _ in &binds {
-                    self.binders.pop();
                     self.cx.pop();
+                    self.binders.pop();
                 }
-                Ok(format!("(forall {}, {})", bs.join(" "), b))
+                Ok(format!("(forall {}, {})", bs.join(" "), b?))
             }
             StmtKind::Exists { binders, body } => {
                 self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
@@ -818,10 +976,28 @@ impl<'a> L<'a> {
                 Ok(format!("(exists {}, {})", bs.join(" "), b))
             }
             StmtKind::Any { name, ty, wherec } => self.any_stmt(name, ty, wherec),
+            StmtKind::Block(v) => self.stmts(v),
             StmtKind::Cases(alts) => {
+                // an alternative's partial operations need only be defined
+                // where the alternative's earlier statements hold
+                self.flush_guards();
                 let mut v = Vec::new();
                 for a in alts {
-                    v.push(self.stmt(a)?);
+                    let parts: Vec<&Stmt> = match &a.kind {
+                        StmtKind::Block(b) => b.iter().collect(),
+                        _ => vec![a],
+                    };
+                    let mut done = Vec::new();
+                    for st in parts {
+                        let t = self.stmt(st)?;
+                        self.flush_guards();
+                        self.cx.push(Cx::Guard(t.clone()));
+                        done.push(t);
+                    }
+                    for _ in &done {
+                        self.cx.pop();
+                    }
+                    v.push(if done.len() == 1 { done.pop().unwrap() } else { format!("({})", done.join(" /\\ ")) });
                 }
                 Ok(format!("({})", v.join(" \\/ ")))
             }
@@ -859,7 +1035,8 @@ impl<'a> L<'a> {
         let (st, ty) = self.term(scrutinee)?;
         // `Option` and `Result` match like two-variant enums; their contents are
         // already in their views (a user enum's fields are Aeneas values)
-        let builtin = matches!(&ty, SType::Of(RType::Option(_) | RType::Result(..)));
+        // a ghost enum's fields are views too: the backend defines it so
+        let builtin = matches!(&ty, SType::Of(RType::Option(_) | RType::Result(..))) || matches!(&ty, SType::Of(RType::Named(n)) if self.types.ghost.contains(n));
         let (ename, edef) = match &ty {
             SType::Of(RType::Named(n)) => {
                 let d = self.types.enums.get(n).cloned().ok_or_else(|| Error::new(scrutinee.span, format!("`{n}` is not an enum declared in the specification file")))?;
@@ -888,6 +1065,9 @@ impl<'a> L<'a> {
         let mut prev_pats: Vec<String> = Vec::new();
         let mut covered: Vec<String> = Vec::new();
         let mut has_wild = false;
+        // per arm: the equation form of its pattern (`exists ws, st = pat`,
+        // `_` fields named), or None for `_`; and its body
+        let mut eq_arms: Vec<(Option<(Vec<String>, String)>, String)> = Vec::new();
         for a in arms {
             match &a.pat {
                 Pattern::Wild => {
@@ -897,6 +1077,7 @@ impl<'a> L<'a> {
                     self.cx.pop();
                     prev_pats.push("_".into());
                     lines.push(format!("| _ => {b}"));
+                    eq_arms.push((None, b));
                 }
                 Pattern::Variant { enum_name, variant, fields } => {
                     if enum_name != &ename {
@@ -962,6 +1143,22 @@ impl<'a> L<'a> {
                     self.cx.pop();
                     prev_pats.push(pat.clone());
                     lines.push(format!("| {pat} => {b}"));
+                    let mut ws = Vec::new();
+                    let fields: Vec<String> = rocq_binders
+                        .iter()
+                        .map(|x| {
+                            let w = if x == "_" {
+                                self.fresh += 1;
+                                format!("djinn_w{}", self.fresh)
+                            } else {
+                                x.clone()
+                            };
+                            ws.push(w.clone());
+                            w
+                        })
+                        .collect();
+                    let epat = if fields.is_empty() { ctor(variant) } else { format!("({} {})", ctor(variant), fields.join(" ")) };
+                    eq_arms.push((Some((ws, epat)), b));
                 }
             }
         }
@@ -970,6 +1167,30 @@ impl<'a> L<'a> {
             if !missing.is_empty() {
                 return Err(Error::new(span, format!("non-exhaustive `match` on `{ename}`: missing {}", missing.iter().map(|m| format!("`{ename}::{m}`")).collect::<Vec<_>>().join(", "))));
             }
+        }
+        // In a recursive group, a call of the group under a Rocq `match` is
+        // not strictly positive, and the group's `Inductive` is rejected. The
+        // arms are then a disjunction, one per arm: the scrutinee equals the
+        // arm's pattern (and none of the earlier ones, for `_`) and the body
+        // holds. The arms exclude each other, so this is the `match`.
+        let recursive = eq_arms.iter().any(|(_, b)| self.rec_specs.iter().any(|g| mentions_word(b, g)));
+        if recursive {
+            let is = |ws: &[String], pat: &str| if ws.is_empty() { format!("{st} = {pat}") } else { format!("(exists {}, {st} = {pat})", ws.join(" ")) };
+            let mut alts = Vec::new();
+            let mut earlier: Vec<String> = Vec::new();
+            for (eq, b) in &eq_arms {
+                match eq {
+                    Some((ws, pat)) => {
+                        alts.push(if ws.is_empty() { format!("({st} = {pat} /\\ {b})") } else { format!("(exists {}, {st} = {pat} /\\ {b})", ws.join(" ")) });
+                        earlier.push(is(ws, pat));
+                    }
+                    None => {
+                        let nots: Vec<String> = earlier.iter().map(|e| format!("~({e})")).collect();
+                        alts.push(if nots.is_empty() { format!("({b})") } else { format!("({} /\\ {b})", nots.join(" /\\ ")) });
+                    }
+                }
+            }
+            return Ok(format!("({})", alts.join(" \\/ ")));
         }
         Ok(format!("(match {st} with {} end)", lines.join(" ")))
     }
@@ -994,14 +1215,20 @@ impl<'a> L<'a> {
         // f(args) == e  /  e == f(args)
         if let ExprKind::Bin(BinOp::Eq, l, r) = &e.kind {
             if let ExprKind::Call(f, args) = &l.kind {
-                if self.callee(f).is_some() {
+                if self.callee(f).is_some() && !self.is_pred(f) {
                     return self.call_eq(f, args, r, e.span);
                 }
             }
             if let ExprKind::Call(f, args) = &r.kind {
-                if self.callee(f).is_some() {
+                if self.callee(f).is_some() && !self.is_pred(f) {
                     return self.call_eq(f, args, l, e.span);
                 }
+            }
+        }
+        // a predicate (a rel without outputs) in prop position: `f_spec args`
+        if let ExprKind::Call(f, args) = &e.kind {
+            if self.is_pred(f) {
+                return self.pred_app(f, args, e.span);
             }
         }
         // call in prop position with a bool output: f(args) == true
@@ -1016,8 +1243,9 @@ impl<'a> L<'a> {
         // `b == (P)` / `b != (P)` for a boolean `b`: `(b = true <-> P)`, with `P`
         // read as a constraint (short-circuit scoping, local lifting)
         if let ExprKind::Bin(op @ (BinOp::Eq | BinOp::Ne), l, r) = &e.kind {
-            if is_proplike(l) || is_proplike(r) {
-                let (bside, pside) = if is_proplike(r) { (l, r) } else { (r, l) };
+            let pl = |x: &Expr| is_proplike(x) || matches!(&x.kind, ExprKind::Call(f, _) if self.is_pred(f));
+            if pl(l) || pl(r) {
+                let (bside, pside) = if pl(r) { (l, r) } else { (r, l) };
                 let bp = self.constraint_inner(bside)?;
                 self.flush_guards();
                 let pp = self.constraint_inner(pside)?;
@@ -1075,6 +1303,65 @@ impl<'a> L<'a> {
         }
         let binds = lifted_binds(&lifted);
         self.wrap_lifted(lifted, &binds, e.span, |l| l.prop(&e2))
+    }
+
+    /// The Rust type of a variable or a field path, without lowering it.
+    fn peek_type(&self, e: &Expr) -> Option<RType> {
+        match &e.kind {
+            ExprKind::Var(v) => match self.env.get(v) {
+                Some((_, SType::Of(t))) => Some(t.clone()),
+                _ => None,
+            },
+            ExprKind::Field(x, f) => match self.peek_type(x)? {
+                RType::Named(n) => self.types.structs.get(&n)?.fields.iter().find(|(m, _)| m == f).map(|(_, t)| t.clone()),
+                _ => None,
+            },
+            ExprKind::Index(x, _) => match self.peek_type(x)? {
+                RType::Fun(_, v) => Some(*v),
+                RType::Stream(v) | RType::Seq(v, _) => Some(*v),
+                _ => None,
+            },
+            ExprKind::Method(m) => match &**m {
+                Method::MapSet(x, _, _) => self.peek_type(x),
+                _ => None,
+            },
+            ExprKind::Call(f, _) => match self.callee(f) {
+                Some(Callee::Decl(i)) if i.outputs.len() == 1 => Some(i.outputs[0].clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A key of a `TotalMap` with key type `k`.
+    fn key_term(&mut self, e: &Expr, k: &RType) -> Result<String> {
+        if matches!(k, RType::Named(n) if n == "_") {
+            return Ok(self.term(e)?.0);
+        }
+        let (s, ty) = self.term(e)?;
+        match (&ty, k) {
+            (SType::Int, RType::Int { signed, bits }) if is_lit(&s) && fits(&s, k) => Ok(scalar_lit(&s, *signed, *bits)),
+            (SType::Of(RType::Int { .. }), RType::MathInt) => Ok(self.as_num(s, &ty)),
+            _ => Ok(s),
+        }
+    }
+
+    /// Is `f` a predicate: a declared rel without outputs?
+    fn is_pred(&self, f: &str) -> bool {
+        matches!(self.callee(f), Some(Callee::Decl(i)) if i.outputs.is_empty())
+    }
+
+    /// A predicate's application `f_spec args`, with calls nested in the
+    /// arguments lifted to existentials around it.
+    fn pred_app(&mut self, f: &str, args: &[Expr], span: proc_macro2::Span) -> Result<String> {
+        let mut lifted = Vec::new();
+        let mut nargs = Vec::new();
+        for a in args {
+            nargs.push(self.lift_calls(a, &mut lifted)?);
+        }
+        let binds = lifted_binds(&lifted);
+        let f = f.to_string();
+        self.wrap_lifted(lifted, &binds, span, |l| Ok(format!("({})", l.spec_app(&f, &nargs, "", span)?.trim_end())))
     }
 
     /// `exists v₁ …, f₁_spec … v₁ /\\ …` around a body that uses the lifted values.
@@ -1192,6 +1479,9 @@ impl<'a> L<'a> {
         Ok(match &e.kind {
             ExprKind::Call(f, args) if self.callee(f).is_some() => {
                 let info = self.callee(f).unwrap();
+                if info.outputs().is_empty() {
+                    return Err(Error::new(span, format!("`{f}` is a predicate (a rel without outputs): use it as a statement or a condition, `{f}(..)` or `!{f}(..)`, not inside a value")));
+                }
                 if info.outputs().len() != 1 {
                     return Err(Error::new(span, format!("`{f}` must have exactly one output to be used as a value")));
                 }
@@ -1253,6 +1543,10 @@ impl<'a> L<'a> {
                     Method::BitCount(k, x) => Method::BitCount(*k, *rec!(x)),
                     Method::Rotate(l, a, b) => Method::Rotate(*l, *rec!(a), *rec!(b)),
                     Method::Wrapping(op, a, b) => Method::Wrapping(*op, *rec!(a), *rec!(b)),
+                    Method::ListLit(xs) => Method::ListLit(xs.iter().map(|x| self.lift_calls(x, out)).collect::<Result<_>>()?),
+                    Method::Concat(xs) => Method::Concat(xs.iter().map(|x| self.lift_calls(x, out)).collect::<Result<_>>()?),
+                    Method::MapSet(a, b, c) => Method::MapSet(*rec!(a), *rec!(b), *rec!(c)),
+                    Method::MapConst(x) => Method::MapConst(*rec!(x)),
                     other => other.clone(),
                 };
                 mk(ExprKind::Method(Box::new(m2)))
@@ -1818,6 +2112,40 @@ impl<'a> L<'a> {
                     _ => unreachable!(),
                 }
             }
+            ExprKind::Variant { enum_name, variant, fields } if variant.is_empty() => {
+                // `S { f: e, .. }`: a struct value, missing fields from `..base`
+                let sdef = self.types.structs.get(enum_name).cloned().ok_or_else(|| Error::new(span, format!("`{enum_name}` is not a struct declared in the specification file")))?;
+                self.uses_types = true;
+                let ghost = self.types.ghost.contains(enum_name);
+                let base = match fields.iter().find(|(n, _)| n.as_deref() == Some("..")) {
+                    Some((_, b)) => {
+                        let (bt, bty) = self.term(b)?;
+                        if !matches!(&bty, SType::Of(RType::Named(n)) if n == enum_name) {
+                            return Err(Error::new(b.span, format!("`..base` must be a `{enum_name}`")));
+                        }
+                        Some(bt)
+                    }
+                    None => None,
+                };
+                for (n, fe) in fields {
+                    let n = n.as_deref().unwrap_or_default();
+                    if n != ".." && !sdef.fields.iter().any(|(m, _)| m == n) {
+                        return Err(Error::new(fe.span, format!("`{enum_name}` has no field `{n}`")));
+                    }
+                }
+                let mut ts = Vec::new();
+                for (fname, fty) in &sdef.fields {
+                    match fields.iter().find(|(n, _)| n.as_deref() == Some(fname.as_str())) {
+                        Some((_, fe)) => ts.push(if ghost { self.ghost_value(fe, fty)? } else { self.aeneas_value(fe, fty)? }),
+                        None => match &base {
+                            Some(b) => ts.push(format!("({} {})", rocq_field(enum_name, fname, self.names), paren(b))),
+                            None => return err(format!("field `{fname}` of `{enum_name}` is missing (or give `..base`)")),
+                        },
+                    }
+                }
+                let c = rocq_mk(enum_name, self.names);
+                (format!("({c} {})", ts.iter().map(|t| paren(t)).collect::<Vec<_>>().join(" ")), SType::Of(RType::Named(enum_name.clone())))
+            }
             ExprKind::Variant { enum_name, variant, fields } => {
                 let edef = self.types.enums.get(enum_name).cloned().ok_or_else(|| Error::new(span, format!("`{enum_name}` is not an enum declared in the specification file")))?;
                 let vdef = edef.variants.iter().find(|v| &v.name == variant).ok_or_else(|| Error::new(span, format!("`{enum_name}` has no variant `{variant}`")))?;
@@ -1837,7 +2165,7 @@ impl<'a> L<'a> {
                 let mut ts = Vec::new();
                 for (fe, (_, fty)) in ordered.iter().zip(&vdef.fields) {
                     let fe = fe.ok_or_else(|| Error::new(span, "a field is missing from the constructor expression"))?;
-                    ts.push(self.aeneas_value(fe, fty)?);
+                    ts.push(if self.types.ghost.contains(enum_name) { self.ghost_value(fe, fty)? } else { self.aeneas_value(fe, fty)? });
                 }
                 let c = rocq_ctor(enum_name, variant, self.names);
                 let t = if ts.is_empty() { c } else { format!("({c} {})", ts.iter().map(|t| paren(t)).collect::<Vec<_>>().join(" ")) };
@@ -1852,7 +2180,29 @@ impl<'a> L<'a> {
                 let sdef = self.types.structs.get(&sname).cloned().ok_or_else(|| Error::new(span, format!("`{sname}` is not a struct declared in the specification file (enum fields are bound by `match` patterns)")))?;
                 let (_, fty) = sdef.fields.iter().find(|(n, _)| n == f).ok_or_else(|| Error::new(span, format!("`{sname}` has no field `{f}`")))?;
                 self.uses_types = true;
-                (rocq_view_term(&format!("{}.({})", paren(&t), rocq_field(&sname, f, self.names)), fty, self.names), SType::Of(fty.clone()))
+                let proj = format!("({} {})", rocq_field(&sname, f, self.names), paren(&t));
+                if self.types.ghost.contains(&sname) {
+                    (proj, SType::Of(fty.clone()))
+                } else {
+                    (rocq_view_term(&format!("{}.({})", paren(&t), rocq_field(&sname, f, self.names)), fty, self.names), SType::Of(fty.clone()))
+                }
+            }
+            ExprKind::Index(s, i) if matches!(self.peek_type(s), Some(RType::Stream(_))) => {
+                // `s[i]` of a stream: `s (Z.to_nat i)`, for `0 <= i`
+                let (st, sty) = self.term(s)?;
+                let SType::Of(RType::Stream(et)) = sty else { unreachable!() };
+                let n = self.num(i)?;
+                if !is_lit(&n) {
+                    self.guards.push(format!("0 <= {n}"));
+                }
+                (format!("({} (Z.to_nat {}))", paren(&st), paren(&n)), SType::Of(*et))
+            }
+            ExprKind::Index(s, i) if matches!(self.peek_type(s), Some(RType::Fun(..))) => {
+                // `m[k]` of a total map: `m k`
+                let (mt, mty) = self.term(s)?;
+                let SType::Of(RType::Fun(kt, vt)) = mty else { unreachable!() };
+                let k = self.key_term(i, &kt)?;
+                (format!("({} {})", paren(&mt), paren(&k)), SType::Of(*vt))
             }
             ExprKind::Index(s, i) => {
                 let (st, et) = self.seq(s)?;
@@ -1903,6 +2253,51 @@ impl<'a> L<'a> {
             ExprKind::Method(m) => match &**m {
                 Method::Len(s) => (format!("Z.of_nat (List.length {})", paren(&self.listlike(s)?)), SType::Int),
                 Method::MapGet(..) => return err("`HashMap` is not supported by the Rocq backend yet".into()),
+                Method::ListLit(xs) => {
+                    let mut ts = Vec::new();
+                    let mut ety: Option<SType> = None;
+                    for x in xs {
+                        let (t, ty) = self.term(x)?;
+                        ts.push(t);
+                        if ety.is_none() || matches!(ety, Some(SType::Of(RType::Named(ref n))) if n == "_") {
+                            ety = Some(ty);
+                        }
+                    }
+                    let el = match ety {
+                        Some(SType::Of(t)) => t,
+                        Some(SType::Int) => RType::MathInt,
+                        None => RType::Named("_".into()),
+                    };
+                    (format!("[{}]", ts.join("; ")), SType::Of(RType::Seq(Box::new(el), SeqKind::Vec)))
+                }
+                Method::Concat(xs) => {
+                    let mut ts = Vec::new();
+                    let mut el = RType::Named("_".into());
+                    for x in xs {
+                        let (t, ety) = self.seq(x)?;
+                        ts.push(paren(&t));
+                        if let (SType::Of(e), true) = (ety, matches!(el, RType::Named(ref n) if n == "_")) {
+                            el = e;
+                        }
+                    }
+                    let t = if ts.is_empty() { "[]".to_string() } else { format!("({})", ts.join(" ++ ")) };
+                    (t, SType::Of(RType::Seq(Box::new(el), SeqKind::Vec)))
+                }
+                Method::MapSet(m, k, v) => {
+                    let (mt, mty) = self.term(m)?;
+                    let SType::Of(RType::Fun(kt, vt)) = mty.clone() else { return err("`.set(k, v)` needs a `TotalMap`".into()) };
+                    let k = self.key_term(k, &kt)?;
+                    let v = self.ghost_value(v, &vt)?;
+                    (format!("(djinn_upd {} {} {})", paren(&mt), paren(&k), paren(&v)), mty)
+                }
+                Method::MapConst(v) => {
+                    let (vt, vty) = self.term(v)?;
+                    let vr = match vty {
+                        SType::Of(t) => t,
+                        SType::Int => RType::MathInt,
+                    };
+                    (format!("(fun _ => {vt})"), SType::Of(RType::Fun(Box::new(RType::Named("_".into())), Box::new(vr))))
+                }
                 Method::Count { seq, var, pred } => {
                     let (st, et) = self.seq(seq)?;
                     let tl = stype_rocq(&et, self.names);
@@ -2046,6 +2441,19 @@ impl<'a> L<'a> {
     /// arguments of a user constructor, whose fields are Aeneas-typed):
     /// scalars from `Z` literals, sequences from lists are not expressible
     /// without a witness, so only exact types and literals are accepted.
+    /// A field value of a ghost type: its view (a machine integer from a
+    /// literal, an `int` from any integer).
+    fn ghost_value(&mut self, e: &Expr, t: &RType) -> Result<String> {
+        let (s, ty) = self.term(e)?;
+        match (&ty, t) {
+            (SType::Int, RType::Int { .. }) if !is_lit(&s) => Err(Error::new(e.span, format!("`{s}`: a field of a machine integer type takes a literal or a value of that type"))),
+            (SType::Int, RType::Int { .. }) if !fits(&s, t) => Err(Error::new(e.span, format!("`{s}` does not fit in `{}`", rust_type(t)))),
+            (SType::Int, RType::Int { signed, bits }) => Ok(scalar_lit(&s, *signed, *bits)),
+            (_, RType::MathInt) => Ok(self.as_num(s, &ty)),
+            _ => Ok(s),
+        }
+    }
+
     fn aeneas_value(&mut self, e: &Expr, t: &RType) -> Result<String> {
         let (s, ty) = self.term(e)?;
         match (&ty, t) {
@@ -2228,10 +2636,108 @@ mod tests {
             ("djinn! { pub rel f(c: char) -> r: int { r == 0; } }", "`char` is not supported by the Rocq backend"),
             ("djinn! { pub rel f(s: &str) -> r: int { r == s.len(); } }", "`String` / `&str` is not supported by the Rocq backend"),
             ("djinn! { pub rel f(m: HashMap<u8, u8>) -> r: int { r == 0; } }", "`HashMap` is not supported by the Rocq backend"),
-            ("djinn! { #[decreases(n)] pub rel f(n: int) -> r: int { r == if n <= 0 { 0 } else { f(n - 1) }; } }", "`f` is recursive"),
         ] {
             let e = refused(src);
             assert!(e.contains(what), "{e}");
         }
     }
+
+    #[test]
+    fn rocq_rels_bridge_mirrored_values() {
+        let src = "pub struct T { pub x: u8 }\ndjinn! { #[rocq(\"M.ok\")] pub rel r(s: &[T], o: Option<T>, t: T, n: u32) -> b: bool; }";
+        let prog = crate::parse_program(src).unwrap();
+        assert_eq!(prog.decls[0].rocq.as_deref(), Some("M.ok"));
+        let mut names = TypeNames::new();
+        names.insert("mirror:T".to_string(), "conv_T".to_string());
+        let l = lower_program(&prog, &names).unwrap().pop().unwrap();
+        assert_eq!(l.spec.last().unwrap(), "(b = true <-> (M.ok ((List.map conv_T) s) ((option_map conv_T) o) (conv_T t) n))");
+        // without a mirror, values are passed as they are
+        let l = lower_program(&prog, &TypeNames::new()).unwrap().pop().unwrap();
+        assert_eq!(l.spec.last().unwrap(), "(b = true <-> (M.ok s o t n))");
+        // the term means nothing to the other backends
+        assert!(crate::lower_program_named(&prog, &names).unwrap_err().msg.contains("only the Rocq backend"));
+        assert!(crate::lower_verus::lower_program(&prog, &names).unwrap_err().msg.contains("only the Rocq backend"));
+    }
+
+    #[test]
+    fn rocq_rels_are_checked() {
+        let err = |d: &str| crate::parse_program(&format!("djinn! {{ {d} }}")).unwrap_err().msg;
+        assert!(err("#[rocq(\"M.ok\")] pub fn f(x: u32) -> b: bool;").contains("rels only"));
+        assert!(err("#[rocq(\"M.ok\")] pub rel f(x: u32) -> b: bool { b == true; }").contains("has no body"));
+        assert!(err("#[rocq(\"M.ok\")] pub rel f(x: u32) -> r: u32;").contains("returns `bool`"));
+        assert!(err("#[rocq(\"M.ok\")] #[requires(x > 0)] pub rel f(x: u32) -> b: bool;").contains("no other attributes"));
+        assert!(err("#[rocq(M.ok)] pub rel f(x: u32) -> b: bool;").contains("takes a string"));
+        for bad in ["M.ok. Axiom cheat : False", "M.ok.", "M.ok (* x *)", "M.ok \"s\"", " "] {
+            let d = format!("#[rocq({bad:?})] pub rel f(x: u32) -> b: bool;");
+            assert!(err(&d).contains("names a Rocq term"), "{bad}");
+        }
+        assert!(err("pub rel f(x: u32) -> b: bool;").contains("at least one constraint"));
+        assert!(crate::parse_program("djinn! { #[rocq(\"fun s c => M.ok (S s) c\")] pub rel f(x: u32) -> b: bool; }").is_ok());
+    }
+
+    #[test]
+    fn boxes_are_transparent() {
+        let prog = crate::parse_program("pub enum E { Leaf(u8), Node(Box<E>, Option<Box<E>>) }\npub struct S { pub e: Box<E> }\ndjinn! { pub rel f(e: E, s: S) -> b: bool { b == true; } }").unwrap();
+        let fields = &prog.types.enums["E"].variants[1].fields;
+        assert!(matches!(&fields[0].1, RType::Named(n) if n == "E"));
+        assert!(matches!(&fields[1].1, RType::Option(t) if matches!(&**t, RType::Named(n) if n == "E")));
+        assert!(matches!(&prog.types.structs["S"].fields[0].1, RType::Named(n) if n == "E"));
+    }
+}
+#[cfg(test)]
+mod rocq_extensions {
+    fn lower(src: &str) -> Vec<crate::lower::Lowered> {
+        super::lower_program(&crate::parse_program(src).unwrap(), &crate::types::TypeNames::new()).unwrap()
+    }
+
+    #[test]
+    fn predicates_lower_to_props() {
+        let l = lower("djinn! { #[inductive] pub rel ev(n: int) { n == 0 || (n >= 2 && ev(n - 2)); } pub rel q(n: int) -> b: bool { !ev(n) || ev(n + 2); b == ev(n); } }");
+        assert_eq!(l[0].spec, vec!["(n = 0 \\/ (n >= 2 /\\ (ev_spec (n - 2))))".to_string()]);
+        assert_eq!(l[1].spec[1], "(b = true <-> (ev_spec n))");
+    }
+
+    #[test]
+    fn recursive_match_has_no_rocq_match() {
+        // a call of the recursion group under a Rocq `match` would make the
+        // group's `Inductive` not strictly positive
+        let l = lower("djinn! { #[inductive] pub rel sz(o: Option<int>, k: int) -> r: int { match o { Some(n) => { r == 1 + sz(None, n); } _ => { r == k; } } } pub rel plain(o: Option<int>) -> r: int { match o { Some(n) => { r == n; } None => { r == 0; } } } }");
+        let d = l.iter().find(|d| d.name == "sz").unwrap();
+        assert!(!d.spec[0].contains("match"), "{:?}", d.spec);
+        assert!(d.spec[0].starts_with("((exists n_0, o = (Some n_0) /\\ "), "{:?}", d.spec);
+        assert!(d.spec[0].contains("\\/ (~((exists n_0, o = (Some n_0))) /\\ r = k))"), "{:?}", d.spec);
+        let p = l.iter().find(|d| d.name == "plain").unwrap();
+        assert!(p.spec[0].starts_with("(match o with"), "{:?}", p.spec);
+    }
+
+    #[test]
+    fn streams_universals_and_blocks() {
+        let l = lower("pub struct St { pub x: i32 }\ndjinn! { pub rel step(a: &St, b: &St) { b.x == a.x + 1; } pub rel diverges(s: &St) { some run: Stream<St> { run[0] == *s; for i: int { i >= 0 => step(&run[i], &run[i + 1]); } } } pub rel all(s: &St) { for t: St { step(s, &t) => diverges(&t); } } pub rel c(n: int) { cases { { n == 0; n < 1; } n == 2; } } }");
+        let d = l.iter().find(|d| d.name == "diverges").unwrap();
+        assert!(d.spec[0].contains("exists (run : (nat -> St_t))") && d.spec[0].contains("forall (i : Z)"), "{:?}", d.spec);
+        assert!(d.spec[0].contains("run (Z.to_nat (i + 1))"), "{:?}", d.spec);
+        let a = l.iter().find(|d| d.name == "all").unwrap();
+        assert_eq!(a.spec[0], "(forall (t : St_t), ((step_spec s t) -> (diverges_spec t)))");
+        let c = l.iter().find(|d| d.name == "c").unwrap();
+        assert!(c.spec[0].contains("\\/"), "{:?}", c.spec);
+    }
+
+    #[test]
+    fn guards_in_cases_are_conditioned_on_the_alternative() {
+        let l = lower("djinn! { pub rel f(l: &[i32]) -> r: int { cases { { l.len() == 0; r == 0; } { l.len() > 0; r == l[0]; } } } }");
+        let w = l[0].wf.join(" ");
+        assert_eq!(w, "(Z.of_nat (List.length l) > 0 -> (0 < Z.of_nat (List.length l)))");
+    }
+
+    #[test]
+    fn stream_in_fn_is_refused() {
+        let e = crate::parse_program("djinn! { pub fn f(s: Stream<u8>) -> r: u8 { r == 0; } }").unwrap_err();
+        assert!(e.msg.contains("`Stream` and `TotalMap` are only allowed in `rel` signatures"), "{}", e.msg);
+    }
+}
+
+/// Does `text` mention the identifier `id` (as a whole word)?
+fn mentions_word(text: &str, id: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'');
+    text.match_indices(id).any(|(i, _)| !word(text[..i].chars().next_back()) && !word(text[i + id.len()..].chars().next()))
 }

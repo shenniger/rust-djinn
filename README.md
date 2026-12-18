@@ -179,8 +179,9 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
    also audits the axioms the proofs rest on: Lean's own three and
    `Djinn.Vocab.platform_64`, the assumption that the target is 64-bit. With
    Rocq it checks each proof against its generated statement in the kernel,
-   then runs `Print Assumptions` and `rocqchk`. The Rocq backend has no agent
-   yet: you write its proofs yourself.
+   then runs `Print Assumptions` and `rocqchk`. With Rocq, `cargo djinn
+   implement` runs the agent as with Lean; `optimize` and the smoke-test are
+   not available yet.
 5. `cargo djinn bench` and `cargo djinn optimize` time a workload and
    hill-climb on it under the verifier. An outside scheduler can drive it one
    round at a time and decide each round itself

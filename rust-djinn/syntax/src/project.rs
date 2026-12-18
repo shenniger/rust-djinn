@@ -548,7 +548,8 @@ impl Backend {
                 // what Rocq builds from them; everything else at the top is
                 // regenerated (the trusted files, the Aeneas model)
                 let built = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| [".vo", ".vok", ".vos", ".glob", ".aux"].iter().any(|x| n.ends_with(x)));
-                built || (p.parent() == Some(proofs) && p != proofs.join("Proofs.v") && p != proofs.join("Proofs"))
+                // `Defs/` (the trusted definitions of `#[rocq]` rels) counts too
+                built || (p.parent() == Some(proofs) && p != proofs.join("Proofs.v") && p != proofs.join("Proofs") && p != proofs.join("Defs"))
             }
         }
     }

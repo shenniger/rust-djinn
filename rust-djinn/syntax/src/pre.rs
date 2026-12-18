@@ -623,6 +623,7 @@ impl<'a> Lw<'a> {
                 _ => return Err("`.is_empty()` of something that is not a sequence".into()),
             },
             M::Contains(s, x) => self.contains(s, x)?,
+            M::ListLit(_) | M::Concat(_) | M::MapSet(..) | M::MapConst(_) => return Err("`vec![..]`, `[..].concat()` and `TotalMap` are not executable".into()),
             M::All { seq, var, pred } | M::Any { seq, var, pred } => {
                 let all = matches!(m, M::All { .. });
                 let (st, el) = self.seq(seq)?;
@@ -1144,6 +1145,7 @@ impl<'a> Lw<'a> {
             StmtKind::ForAll { binders, .. } => return Err(format!("`for {}: …` (every value of a type)", binders.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
             StmtKind::Any { .. } => return Err("`any` (an implementer's choice)".into()),
             StmtKind::Cases(_) => return Err("`cases`".into()),
+            StmtKind::Block(_) => return Err("a `{ … }` block".into()),
         })
     }
 

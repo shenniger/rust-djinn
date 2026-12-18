@@ -93,6 +93,8 @@ pub fn exec_type(t: &RType, names: &TypeNames) -> String {
         RType::Bool => "bool".into(),
         RType::Char => "char".into(),
         RType::MathInt => "int".into(),
+        RType::Stream(e) => format!("spec_fn(nat) -> {}", exec_type(e, names)),
+        RType::Fun(k, v) => format!("spec_fn({}) -> {}", exec_type(k, names), exec_type(v, names)),
         RType::Seq(e, k) => match k {
             SeqKind::Slice => format!("&[{}]", exec_type(e, names)),
             SeqKind::Vec => format!("Vec<{}>", exec_type(e, names)),
@@ -748,6 +750,9 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     if let Some(l) = d.callees().into_iter().find(|f| decls.get(f).is_some_and(|i| i.kind == Kind::Lemma)) {
         return Err(Error::new(d.name_span, lemma_call(&l)));
     }
+    if d.inductive {
+        return Err(Error::new(d.name_span, format!("`{}` is `#[inductive]`: inductive rels are supported by the Rocq and Lean backends only; give a `#[decreases(..)]` measure instead", d.name)));
+    }
     let own = !d.choices().is_empty();
     let is_weak = |f: &str| decls.get(f).map(|i| i.weakly_specified).unwrap_or(false);
     let inherits = d.inherits_ambiguity(is_weak);
@@ -891,6 +896,10 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         tables: l.tables,
         named_types,
         helpers,
+        rec_group: Vec::new(),
+        abstract_rel: false,
+        rocq_bridge: false,
+        assumption: None,
     })
 }
 
@@ -1272,6 +1281,7 @@ impl<'a> L<'a> {
                 Ok(self.quant("exists", &bs, &b))
             }
             StmtKind::Any { name, ty, wherec } => self.any_stmt(name, ty, wherec),
+            StmtKind::Block(v) => self.stmts(v),
             StmtKind::Cases(alts) => {
                 let mut v = Vec::new();
                 for a in alts {
@@ -2404,6 +2414,7 @@ impl<'a> L<'a> {
                 }
             }
             ExprKind::Method(m) => match &**m {
+                Method::ListLit(_) | Method::Concat(_) | Method::MapSet(..) | Method::MapConst(_) => return err("`vec![..]`, `[..].concat()` and `TotalMap` are supported by the Rocq and Lean backends only".into()),
                 Method::Len(s) => (format!("({}.len() as int)", self.listlike(s)?), SType::Int),
                 Method::MapGet(m, k) => {
                     let (mt, kty, vty) = self.map(m)?;
@@ -2702,6 +2713,12 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
 
 /// Lower a whole program for the Verus backend (see `crate::lower_program_named`).
 pub fn lower_program(prog: &Program, names: &TypeNames) -> Result<Vec<Lowered>> {
+    if let Some(d) = prog.decls.iter().find(|d| d.rocq.is_some()) {
+        return Err(Error::new(d.name_span, format!("`{}` is a `#[rocq(..)]` rel, whose meaning is a Rocq term: only the Rocq backend can use it (`--backend rocq`), not Verus", d.name)).in_file(d.file));
+    }
+    if let Some(d) = prog.decls.iter().find(|d| d.abstract_rel || d.assumption) {
+        return Err(Error::new(d.name_span, format!("`{}` is `#[open]` or `#[assume]`: only the Rocq backend supports these (`--backend rocq`), not Verus", d.name)).in_file(d.file));
+    }
     let mut infos = HashMap::new();
     for d in &prog.decls {
         if infos.insert(d.name.clone(), crate::lower::decl_info(d)).is_some() {

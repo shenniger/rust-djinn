@@ -35,6 +35,17 @@ pub struct Config {
     /// The `rocq` driver of the Rocq backend (`rocq` in the metadata,
     /// `DJINN_ROCQ`, or on `PATH`); `rocqchk` is looked up beside it.
     pub rocq: String,
+    /// `rocq_libs = ["path", …]`: compiled Rocq libraries the specification
+    /// may use (CompCert, say), each a directory whose `_RocqProject` (or
+    /// `_CoqProject`) gives its `-R`/`-Q` load paths. Relative to the crate.
+    pub rocq_libs: Vec<PathBuf>,
+    /// `rocq_axioms = ["fully.qualified.name", …]`: axioms (beyond
+    /// djinn's own list) that proofs may rest on: those the libraries'
+    /// definitions assume. Listed in the report; review them.
+    pub rocq_axioms: Vec<String>,
+    /// `[package.metadata.djinn.mirror]`: Rust types generated from Rocq
+    /// inductive types, with their conversions (see `mirror_rocq`).
+    pub mirror: Option<toml::Value>,
     /// The crate's edition (`package.edition`), which the Verus project is
     /// verified under too.
     pub edition: String,
@@ -158,6 +169,39 @@ impl Config {
     /// The Rocq project: `<work_dir>/rocq/proofs`.
     pub fn rocq_proofs(&self) -> PathBuf {
         Backend::rocq_proofs(&self.work_dir)
+    }
+    /// The load-path flags of `rocq_libs` (`-R dir name` / `-Q dir name`,
+    /// with absolute directories), read from each library's project file.
+    pub fn rocq_lib_flags(&self) -> Result<Vec<String>, String> {
+        let mut flags = Vec::new();
+        for lib in &self.rocq_libs {
+            let file = ["_RocqProject", "_CoqProject"].iter().map(|f| lib.join(f)).find(|p| p.exists()).ok_or_else(|| format!("rocq_libs: {} has no _RocqProject or _CoqProject naming its load paths", self.rel(lib)))?;
+            let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let words: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with('#')).flat_map(|l| l.split_whitespace()).collect();
+            let mut i = 0;
+            while i < words.len() {
+                if (words[i] == "-R" || words[i] == "-Q") && i + 2 < words.len() {
+                    flags.push(words[i].to_string());
+                    // `..` removed by hand: canonicalizing would resolve symbolic links too
+                    let mut dir = PathBuf::new();
+                    for c in lib.join(words[i + 1]).components() {
+                        match c {
+                            std::path::Component::ParentDir => {
+                                dir.pop();
+                            }
+                            std::path::Component::CurDir => {}
+                            c => dir.push(c),
+                        }
+                    }
+                    flags.push(dir.to_string_lossy().into_owned());
+                    flags.push(words[i + 2].to_string());
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        Ok(flags)
     }
     /// The proof project of the backend: the Lean project `proofs`, or the
     /// Verus project `verus_dir`.
@@ -398,6 +442,9 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         verus_dir,
         verus: abs_tool(&crate_dir, get("verus").or_else(|| env("DJINN_VERUS")).unwrap_or_else(|| "verus".into())),
         rocq: abs_tool(&crate_dir, get("rocq").or_else(|| env("DJINN_ROCQ")).unwrap_or_else(|| "rocq".into())),
+        rocq_libs: meta.get("rocq_libs").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| crate_dir.join(s)).collect()).unwrap_or_default(),
+        rocq_axioms: meta.get("rocq_axioms").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default(),
+        mirror: meta.get("mirror").cloned(),
         edition: toml.get("package").and_then(|p| p.get("edition")).and_then(|v| v.as_str()).unwrap_or("2021").to_string(),
         backend,
         work_dir,

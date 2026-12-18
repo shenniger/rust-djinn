@@ -43,6 +43,29 @@ const EXTERNAL_MODELS: &[(&str, &str)] = &[
     ("core_panicking_panic_in_cleanup", "Definition core_panicking_panic_in_cleanup : result Never := Fail_ Failure."),
 ];
 
+/// The model of an external function Aeneas names `n`: `EXTERNAL_MODELS`, or
+/// an integer type's `wrapping_add`/`_sub`/`_mul` (`core_num_I32_wrapping_add`):
+/// the exact result, wrapped into the type (`mk_wrapped`), never a failure.
+fn external_model(n: &str) -> Option<String> {
+    if let Some((_, d)) = EXTERNAL_MODELS.iter().find(|(m, _)| *m == n) {
+        return Some(d.to_string());
+    }
+    let rest = n.strip_prefix("core_num_")?;
+    let (ty, op) = rest.split_once("_wrapping_")?;
+    let tys = ["I8", "I16", "I32", "I64", "I128", "Isize", "U8", "U16", "U32", "U64", "U128", "Usize"];
+    if !tys.contains(&ty) {
+        return None;
+    }
+    let sym = match op {
+        "add" => "Z.add",
+        "sub" => "Z.sub",
+        "mul" => "Z.mul",
+        _ => return None,
+    };
+    let low = ty.to_lowercase();
+    Some(format!("Definition {n} (x y : {low}) : result {low} := Ok (mk_wrapped {ty} ({sym} (to_Z x) (to_Z y)))."))
+}
+
 // ------------------------------------------------------------ Aeneas's names
 
 /// One item of an Aeneas `.v` file: its Rust path (from the comment Aeneas
@@ -103,6 +126,13 @@ pub fn parse_items(text: &str) -> Vec<Item> {
         }
         let words: Vec<&str> = header.split_whitespace().collect();
         let kw = words.first().copied().unwrap_or_default();
+        // `with`: the second or a later member of a mutual `Inductive`
+        if !matches!(kw, "Definition" | "Fixpoint" | "Record" | "Inductive" | "with") {
+            // a comment that heads no definition (the file's own header):
+            // look on from the next line
+            i += 1;
+            continue;
+        }
         let name = words.get(1).copied().unwrap_or_default().to_string();
         let mut item = Item { path, name, ..Default::default() };
         match kw {
@@ -130,15 +160,44 @@ pub fn parse_items(text: &str) -> Vec<Item> {
                 }
                 k = m;
             }
-            "Inductive" => {
-                let mut m = j + 1;
-                while m < lines.len() && lines[m].trim() != "." {
-                    if let Some(c) = lines[m].trim_start().strip_prefix("| ") {
-                        if let Some(n) = c.split_whitespace().next() {
-                            item.ctors.push(n.to_string());
+            "Inductive" | "with" => {
+                // `Inductive T :=` then `| C : A -> T` lines and a `.` line;
+                // a short one on one line: `Inductive T := | C : T.` In a
+                // mutual group the next member (`with U :=`, after its doc
+                // comment) ends this one instead of the `.`
+                let mut body = String::new();
+                let mut m = j;
+                while m < lines.len() {
+                    let next_member = |at: usize| {
+                        let mut q = at;
+                        if lines[q].starts_with("(**") {
+                            while q < lines.len() && !lines[q].contains("*)") {
+                                q += 1;
+                            }
+                            q += 1;
+                            while q < lines.len() && lines[q].trim().is_empty() {
+                                q += 1;
+                            }
                         }
+                        q < lines.len() && lines[q].starts_with("with ")
+                    };
+                    if m > j && next_member(m) {
+                        m -= 1;
+                        break;
+                    }
+                    body.push_str(lines[m]);
+                    body.push('\n');
+                    let t = lines[m].trim();
+                    if t == "." || (m == j && t.ends_with('.')) {
+                        break;
                     }
                     m += 1;
+                }
+                let after = body.split_once(":=").map(|x| x.1).unwrap_or_default();
+                for c in after.split('|').skip(1) {
+                    if let Some(n) = c.split_whitespace().next() {
+                        item.ctors.push(n.to_string());
+                    }
                 }
                 k = m;
             }
@@ -150,6 +209,34 @@ pub fn parse_items(text: &str) -> Vec<Item> {
         i = k + 1;
     }
     items
+}
+
+/// `to` relative to the directory `from`, both absolute, with `.` and `..`
+/// resolved lexically.
+fn relative_to(from: &Path, to: &Path) -> PathBuf {
+    fn norm(p: &Path) -> Vec<std::ffi::OsString> {
+        let mut out: Vec<std::ffi::OsString> = Vec::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                c => out.push(c.as_os_str().to_owned()),
+            }
+        }
+        out
+    }
+    let (f, t) = (norm(from), norm(to));
+    let common = f.iter().zip(&t).take_while(|(a, b)| a == b).count();
+    let mut r = PathBuf::new();
+    for _ in common..f.len() {
+        r.push("..");
+    }
+    for c in &t[common..] {
+        r.push(c);
+    }
+    if r.as_os_str().is_empty() { PathBuf::from(".") } else { r }
 }
 
 /// The model's files in the Rocq project.
@@ -179,9 +266,10 @@ pub fn type_names(cfg: &Config, prog: &Program) -> TypeNames {
     for n in prog.types.enums.keys().chain(prog.types.structs.keys()) {
         // Aeneas's rule: the module path and the name, `_`-joined
         let module = crate::verify::module_of(&specs, prog, n);
+        // a ghost type is the backend's own: named plainly (`Val_t`)
         let stem = match &module {
-            Some(md) => format!("{}_{n}", md.replace("::", "_")),
-            None => n.clone(),
+            Some(md) if !prog.types.ghost.contains(n) => format!("{}_{n}", md.replace("::", "_")),
+            _ => n.clone(),
         };
         let item = by_path.get(rust_path(cfg, prog, n).as_str());
         let ty = item.map(|i| i.name.clone()).unwrap_or_else(|| format!("{stem}_t"));
@@ -203,6 +291,9 @@ pub fn type_names(cfg: &Config, prog: &Program) -> TypeNames {
             }
             m.insert(format!("mk:{n}"), item.and_then(|i| i.mk.clone()).unwrap_or_else(|| format!("mk{ty}")));
         }
+    }
+    for t in mirrored_types(cfg) {
+        m.insert(format!("mirror:{t}"), crate::mirror_rocq::Mirror::conv_name(&t));
     }
     if let Some(r) = by_path.get("core::result::Result") {
         m.insert("Result".into(), r.name.clone());
@@ -257,8 +348,59 @@ pub fn lower(cfg: &Config, prog: &Program) -> Result<(TypeNames, Vec<Lowered>), 
     Ok((tn, lowered))
 }
 
-fn rocq_cx<'a>(cfg: &'a Config, prog: &'a Program, tn: &'a TypeNames, names: &'a HashMap<String, String>, fuel: &'a HashSet<String>) -> RocqCx<'a> {
-    RocqCx { ns: &cfg.ns, code: CODE, impl_names: names, fuel, type_names: tn, has_types: code_file(cfg, "Types").exists(), has_funs: code_file(cfg, "Funs").exists(), types: &prog.types }
+fn rocq_cx<'a>(cfg: &'a Config, prog: &'a Program, tn: &'a TypeNames, names: &'a HashMap<String, String>, fuel: &'a HashSet<String>, requires: &'a [String]) -> RocqCx<'a> {
+    RocqCx { ns: &cfg.ns, code: CODE, impl_names: names, fuel, type_names: tn, has_types: code_file(cfg, "Types").exists(), has_funs: code_file(cfg, "Funs").exists(), types: &prog.types, requires }
+}
+
+/// The trusted definitions of `#[rocq(..)]` rels: `Defs/*.v` in the proof
+/// project (written by the specification's author; `<ns>.Defs.<File>`).
+pub fn defs_files(cfg: &Config) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(cfg.rocq_proofs().join("Defs")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "v")).collect();
+    v.sort();
+    v
+}
+
+/// What every generated file requires beyond djinn's own modules: the
+/// mirror's libraries and conversions, and the `Defs`.
+fn requires(cfg: &Config) -> Vec<String> {
+    let mut v = Vec::new();
+    if let Ok(Some(m)) = crate::mirror_rocq::config(cfg) {
+        for r in &m.require {
+            v.push(format!("Require {r}."));
+        }
+        v.push(format!("Require Import {}.Mirror.", cfg.ns));
+    }
+    for f in defs_files(cfg) {
+        if let Some(stem) = f.file_stem().and_then(|s| s.to_str()) {
+            v.push(format!("Require {}.Defs.{stem}.", cfg.ns));
+        }
+    }
+    v
+}
+
+/// The Rust types the mirror generated (`pub enum`/`pub struct` of its file).
+fn mirrored_types(cfg: &Config) -> Vec<String> {
+    let Ok(Some(m)) = crate::mirror_rocq::config(cfg) else { return Vec::new() };
+    let text = fs::read_to_string(cfg.crate_dir.join(&m.rust)).unwrap_or_default();
+    text.lines().filter_map(|l| l.strip_prefix("pub enum ").or_else(|| l.strip_prefix("pub struct "))).filter_map(|r| r.split(|c: char| !(c.is_alphanumeric() || c == '_')).next()).map(|s| s.to_string()).collect()
+}
+
+/// Every allowed axiom: djinn's own, the crate's `rocq_axioms`, and what the
+/// specification itself declares (`#[open]` rels and `#[assume]`
+/// properties, which a reader of the specification sees and trusts).
+fn allowed_axioms(cfg: &Config) -> Vec<String> {
+    let mut v: Vec<String> = emit_rocq::ALLOWED_AXIOMS.iter().map(|s| s.to_string()).chain(cfg.rocq_axioms.iter().cloned()).collect();
+    if let Ok(prog) = crate::verify::parse_spec(cfg) {
+        for d in &prog.decls {
+            if d.abstract_rel {
+                v.push(format!("{}.Spec.{}_spec", cfg.ns, d.name));
+            }
+            if d.assumption {
+                v.push(format!("{}.Spec.{}_holds", cfg.ns, d.name));
+            }
+        }
+    }
+    v
 }
 
 pub fn decl_statuses(cfg: &Config, lowered: &[Lowered]) -> Vec<DeclStatus> {
@@ -266,7 +408,8 @@ pub fn decl_statuses(cfg: &Config, lowered: &[Lowered]) -> Vec<DeclStatus> {
     let Ok(prog) = crate::verify::parse_spec(cfg) else { return Vec::new() };
     let tn = type_names(cfg, &prog);
     let (names, fuel) = impl_names(cfg);
-    let cx = rocq_cx(cfg, &prog, &tn, &names, &fuel);
+    let reqs = requires(cfg);
+    let cx = rocq_cx(cfg, &prog, &tn, &names, &fuel, &reqs);
     let entries: HashMap<String, djinn_syntax::project::Entry> = crate::verify::spec_entries(cfg).into_iter().map(|e| (e.name.clone(), e)).collect();
     let mut v: Vec<DeclStatus> = lowered
         .iter()
@@ -313,11 +456,20 @@ fn declared_ids(text: &str) -> HashSet<String> {
 /// Regenerate the trusted files (and write the implementer's `Proofs.v`, or
 /// append the stubs of new obligations to it). Errs, with what to do, when
 /// `Proofs.v` proves an obligation that no longer exists.
-fn write_trusted(cfg: &Config, prog: &Program, lowered: &[Lowered], tn: &TypeNames, log: &mut Log) -> Result<(), String> {
+fn write_trusted(cfg: &Config, prog: &Program, lowered: &[Lowered], tn: &TypeNames, mirror: Option<&crate::mirror_rocq::Mirror>, log: &mut Log) -> Result<(), String> {
     let dir = cfg.rocq_proofs();
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    match mirror {
+        Some(m) => {
+            crate::mirror_rocq::write_rocq(cfg, m, CODE, tn)?;
+        }
+        None => {
+            let _ = fs::remove_file(dir.join("Mirror.v"));
+        }
+    }
     let (names, fuel) = impl_names(cfg);
-    let cx = rocq_cx(cfg, prog, tn, &names, &fuel);
+    let reqs = requires(cfg);
+    let cx = rocq_cx(cfg, prog, tn, &names, &fuel, &reqs);
     let w = |f: &str, text: String| fs::write(dir.join(f), text).map_err(|e| format!("{f}: {e}"));
     w("Primitives.v", PRIMITIVES_V.to_string())?;
     w("Vocab.v", VOCAB_V.to_string())?;
@@ -325,7 +477,9 @@ fn write_trusted(cfg: &Config, prog: &Program, lowered: &[Lowered], tn: &TypeNam
     w("Statements.v", emit_rocq::statements_v(&cx, lowered))?;
     w("Obligations.v", emit_rocq::obligations_v(&cx, lowered))?;
     w("Audit.v", emit_rocq::audit_v(&cx, lowered))?;
-    w("_RocqProject", format!("# generated by `cargo djinn`: for editors (`rocq` LSPs read it)\n-R . {}\n", cfg.ns))?;
+    // relative paths: the file is committed, and must not name a home directory
+    let libs = cfg.rocq_lib_flags()?.chunks(3).map(|c| format!("{} {} {}", c[0], relative_to(&cfg.rocq_proofs(), Path::new(&c[1])).display(), c[2])).map(|l| l + "\n").collect::<String>();
+    w("_RocqProject", format!("# generated by `cargo djinn`: for editors (`rocq` LSPs read it)\n-R . {}\n{libs}", cfg.ns))?;
     let proofs = cfg.proof_main();
     let obligations: Vec<emit_rocq::Obligation> = lowered.iter().flat_map(|d| emit_rocq::obligations(&cx, d)).filter(|o| o.generated_proof.is_none()).collect();
     match fs::read_to_string(&proofs) {
@@ -366,6 +520,7 @@ fn write_trusted(cfg: &Config, prog: &Program, lowered: &[Lowered], tn: &TypeNam
 /// `cargo djinn translate` for Rocq: lower the specification and regenerate the
 /// trusted files (the model itself comes with the next verify).
 pub fn translate_opts(cfg: &Config, log: &mut Log, _archive_rust: bool) -> Result<Vec<Lowered>, String> {
+    let mirror = crate::mirror_rocq::prepare(cfg, log)?;
     let prog = crate::verify::parse_spec(cfg)?;
     let (tn, lowered) = lower(cfg, &prog)?;
     fs::create_dir_all(cfg.solution_dir()).map_err(|e| e.to_string())?;
@@ -373,7 +528,7 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, _archive_rust: bool) -> Resul
         fs::write(cfg.solution_dir().join("mod.rs"), "//! LLM-owned.\n").map_err(|e| e.to_string())?;
     }
     crate::verify::gate_build_script(cfg, log)?;
-    write_trusted(cfg, &prog, &lowered, &tn, log)?;
+    write_trusted(cfg, &prog, &lowered, &tn, mirror.as_ref(), log)?;
     let _ = fs::create_dir_all(cfg.state_dir());
     fs::write(cfg.guide_path(), crate::guide_rocq::guide(cfg, &lowered)).map_err(|e| format!("{}: {e}", cfg.guide_path().display()))?;
     Ok(lowered)
@@ -398,7 +553,9 @@ pub(crate) fn unprintable_literals(v: &serde_json::Value) -> Vec<String> {
             J::Object(m) => {
                 for (k, x) in m {
                     match (k.as_str(), x) {
-                        ("options" | "contents" | "DocComment", _) => {}
+                        // never printed by Aeneas: options, file contents,
+                        // doc comments, an item's source text
+                        ("options" | "contents" | "DocComment" | "source_text", _) => {}
                         ("Str" | "Char", J::String(_)) => out.push("a string or char literal in the solution cannot be translated: the Rocq backend has no string type".into()),
                         ("ByteStr", J::Array(_)) => out.push("a byte string literal (`b\"…\"`) in the solution cannot be translated: Aeneas has no Rocq form for it. Use an array of `u8`".into()),
                         ("Float", J::Object(_)) => out.push("a float literal in the solution cannot be translated: Aeneas has no Rocq form for it".into()),
@@ -460,8 +617,8 @@ fn aeneas_pipeline(cfg: &Config, prog: &Program, log: &mut Log) -> Result<(), (S
         for l in text.lines() {
             if let Some(r) = l.trim_start().strip_prefix("Axiom ") {
                 let n = r.split(|c: char| c.is_whitespace() || c == ':').next().unwrap_or_default();
-                match EXTERNAL_MODELS.iter().find(|(m, _)| *m == n) {
-                    Some((_, d)) => defs.push(d.to_string()),
+                match external_model(n) {
+                    Some(d) => defs.push(d),
                     None => unknown.push(n.to_string()),
                 }
             }
@@ -470,7 +627,7 @@ fn aeneas_pipeline(cfg: &Config, prog: &Program, log: &mut Log) -> Result<(), (S
             return Err(stage("externals", format!("FAIL: the solution calls standard-library functions the Rocq backend has no model of yet: {}. Write them in the solution itself (in safe Rust), or use the Lean backend, whose model library is larger.", unknown.join(", "))));
         }
         let ext = format!(
-            "(** {CODE}_FunsExternal.v — generated by `cargo djinn`: the models of the standard-library\n    functions the solution uses. TRUSTED, like `Primitives.v`. *)\nRequire Import Primitives.\nImport Primitives.\nRequire Import {CODE}_Types.\nInclude {CODE}_Types.\nModule {CODE}_FunsExternal.\n{}\nEnd {CODE}_FunsExternal.\n",
+            "(** {CODE}_FunsExternal.v — generated by `cargo djinn`: the models of the standard-library\n    functions the solution uses. TRUSTED, like `Primitives.v`. *)\nFrom Stdlib Require Import ZArith.\nRequire Import Primitives.\nImport Primitives.\nRequire Import {CODE}_Types.\nInclude {CODE}_Types.\nModule {CODE}_FunsExternal.\n{}\nEnd {CODE}_FunsExternal.\n",
             defs.join("\n")
         );
         fs::write(code_file(cfg, "FunsExternal"), ext).map_err(|e| stage("externals", e.to_string()))?;
@@ -596,6 +753,14 @@ fn banned_in(text: &str) -> Option<&'static str> {
 /// trusted module by its name.
 pub fn audit_sources(cfg: &Config) -> Result<(), String> {
     let trusted: Vec<String> = emit_rocq::TRUSTED_MODULES.iter().map(|s| s.to_string()).chain(["Types", "Funs", "FunsExternal"].iter().map(|w| format!("{CODE}_{w}"))).collect();
+    // the trusted definitions are held to the same rules: no assumptions, no
+    // checker flags (an assumption would show in the audit, but say it here)
+    for f in defs_files(cfg) {
+        let Ok(text) = fs::read_to_string(&f) else { continue };
+        if let Some(b) = banned_in(&strip_comments(&text)).or_else(|| strip_comments(&text).contains("Admitted").then_some("Admitted")) {
+            return Err(format!("FAIL: {} uses `{b}`, which the trusted definitions may not", cfg.rel(&f)));
+        }
+    }
     for f in implementer_files(cfg) {
         let Ok(text) = fs::read_to_string(&f) else { continue };
         if let Some(b) = banned_in(&strip_comments(&text)) {
@@ -613,19 +778,20 @@ pub fn audit_sources(cfg: &Config) -> Result<(), String> {
 
 // ------------------------------------------------------------ compiling
 
+/// `rocq <sub> -R . <ns>` with the libraries' load paths, in the proof project.
 fn rocq_cmd(cfg: &Config, sub: &str) -> Command {
     let mut c = Command::new(&cfg.rocq);
-    c.arg(sub).current_dir(cfg.rocq_proofs());
+    c.arg(sub).args(["-R", ".", &cfg.ns]).args(cfg.rocq_lib_flags().unwrap_or_default()).current_dir(cfg.rocq_proofs());
     c
 }
 
 /// Remove what an earlier build left (so that everything is compiled from the
 /// sources, and nothing stale is loaded).
-fn clean(dir: &Path) {
+pub fn clean_build(dir: &Path) {
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
-            clean(&p);
+            clean_build(&p);
         } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| [".vo", ".vok", ".vos", ".glob", ".aux"].iter().any(|x| n.ends_with(x))) {
             let _ = fs::remove_file(&p);
         }
@@ -637,7 +803,7 @@ fn clean(dir: &Path) {
 fn compile(cfg: &Config, log: &mut Log) -> Result<String, (String, String)> {
     let stage = |s: &str, e: String| (s.to_string(), e);
     let dir = cfg.rocq_proofs();
-    clean(&dir);
+    clean_build(&dir);
     let rel = |p: &Path| p.strip_prefix(&dir).unwrap_or(p).to_string_lossy().replace('\\', "/");
     let mut files: Vec<String> = vec!["Primitives.v".into()];
     for what in ["Types", "FunsExternal", "Funs"] {
@@ -645,30 +811,41 @@ fn compile(cfg: &Config, log: &mut Log) -> Result<String, (String, String)> {
             files.push(format!("{CODE}_{what}.v"));
         }
     }
-    files.extend(["Vocab.v", "Spec.v", "Statements.v"].iter().map(|s| s.to_string()));
-    // the implementer's files, in the order their `Require`s need
-    let mine: Vec<String> = implementer_files(cfg).iter().filter(|p| p.exists()).map(|p| rel(p)).collect();
-    let (ok, sorted) = run_capture(rocq_cmd(cfg, "dep").args(["-R", ".", &cfg.ns, "-sort"]).args(&mine), "rocq dep", log).map_err(|e| stage("rocq", e))?;
-    if !ok {
-        return Err(stage("rocq", format!("FAIL: rocq dep\n{sorted}")));
+    if dir.join("Mirror.v").exists() {
+        files.push("Mirror.v".into());
     }
-    let order: Vec<String> = sorted.split_whitespace().map(|f| f.trim_end_matches(".vo").trim_start_matches("./").to_string()).map(|f| if f.ends_with(".v") { f } else { format!("{f}.v") }).filter(|f| mine.contains(f)).collect();
-    files.extend(order.iter().cloned());
-    for f in &mine {
-        if !files.contains(f) {
-            files.push(f.clone());
+    // files in the order their `Require`s need
+    let mut sorted = |list: Vec<String>, files: &mut Vec<String>| -> Result<(), (String, String)> {
+        if list.is_empty() {
+            return Ok(());
         }
-    }
+        let (ok, out) = run_capture(rocq_cmd(cfg, "dep").arg("-sort").args(&list), "rocq dep", log).map_err(|e| stage("rocq", e))?;
+        if !ok {
+            return Err(stage("rocq", format!("FAIL: rocq dep\n{out}")));
+        }
+        let order: Vec<String> = out.split_whitespace().map(|f| f.trim_end_matches(".vo").trim_start_matches("./").to_string()).map(|f| if f.ends_with(".v") { f } else { format!("{f}.v") }).filter(|f| list.contains(f)).collect();
+        files.extend(order.iter().cloned());
+        for f in &list {
+            if !files.contains(f) {
+                files.push(f.clone());
+            }
+        }
+        Ok(())
+    };
+    sorted(defs_files(cfg).iter().map(|p| rel(p)).collect(), &mut files)?;
+    files.extend(["Vocab.v", "Spec.v", "Statements.v"].iter().map(|s| s.to_string()));
+    let mine: Vec<String> = implementer_files(cfg).iter().filter(|p| p.exists()).map(|p| rel(p)).collect();
+    sorted(mine.clone(), &mut files)?;
     files.push("Obligations.v".into());
     for f in &files {
-        let (ok, out) = run_capture(rocq_cmd(cfg, "compile").args(["-R", ".", &cfg.ns]).arg(f), &format!("rocq compile {f}"), log).map_err(|e| stage("rocq", e))?;
+        let (ok, out) = run_capture(rocq_cmd(cfg, "compile").arg(f), &format!("rocq compile {f}"), log).map_err(|e| stage("rocq", e))?;
         if !ok {
             let st = if mine.contains(f) { "proofs" } else if f == "Obligations.v" { "obligations" } else { "rocq" };
             let hint = if f == "Obligations.v" { "\n(a theorem of Proofs does not prove exactly its obligation's statement)" } else { "" };
             return Err(stage(st, format!("FAIL: {f} does not compile{hint}\n{}", out.lines().take(60).collect::<Vec<_>>().join("\n"))));
         }
     }
-    let (ok, out) = run_capture(rocq_cmd(cfg, "compile").args(["-R", ".", &cfg.ns]).arg("Audit.v"), "axiom audit", log).map_err(|e| stage("axiom audit", e))?;
+    let (ok, out) = run_capture(rocq_cmd(cfg, "compile").arg("Audit.v"), "axiom audit", log).map_err(|e| stage("axiom audit", e))?;
     if !ok {
         return Err(stage("axiom audit", format!("FAIL: Audit.v\n{out}")));
     }
@@ -680,13 +857,14 @@ fn compile(cfg: &Config, log: &mut Log) -> Result<String, (String, String)> {
 fn rocqchk(cfg: &Config, log: &mut Log) -> Result<(), (String, String)> {
     let stage = |s: &str, e: String| (s.to_string(), e);
     let mut c = Command::new(cfg.rocqchk());
-    c.args(["-o", "-silent", "-R", ".", &cfg.ns]).arg(format!("{}.Obligations", cfg.ns)).current_dir(cfg.rocq_proofs());
+    c.args(["-o", "-silent", "-R", ".", &cfg.ns]).args(cfg.rocq_lib_flags().map_err(|e| stage("rocqchk", e))?).arg(format!("{}.Obligations", cfg.ns)).current_dir(cfg.rocq_proofs());
     let (ok, out) = run_capture(&mut c, "rocqchk", log).map_err(|e| stage("rocqchk", e))?;
     if !ok {
         return Err(stage("rocqchk", format!("FAIL: rocqchk rejects the compiled library\n{}", out.lines().take(40).collect::<Vec<_>>().join("\n"))));
     }
     let summary = parse_rocqchk(&out);
-    let bad_axioms: Vec<&String> = summary.axioms.iter().filter(|a| !emit_rocq::ALLOWED_AXIOMS.contains(&a.as_str())).collect();
+    let allowed = allowed_axioms(cfg);
+    let bad_axioms: Vec<&String> = summary.axioms.iter().filter(|a| !allowed.contains(a)).collect();
     if !bad_axioms.is_empty() {
         return Err(stage("axiom audit", format!("FAIL: rocqchk: axioms beyond the allowed ones: {}", bad_axioms.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))));
     }
@@ -749,7 +927,7 @@ fn parse_rocqchk(out: &str) -> ChkSummary {
 
 pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log, mut report: Report) -> Report {
     let start = now();
-    let result = if jail.is_some() { Err(("usage".to_string(), "the Rocq backend has no agent jail yet: run `cargo djinn verify --backend rocq` in the crate".to_string())) } else { verify_inner(cfg, log, &mut report) };
+    let result = verify_inner(cfg, jail, log, &mut report);
     match result {
         Ok(()) => {
             report.pass = true;
@@ -776,6 +954,12 @@ pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log, mut report: Repo
     report.log_tail = log.text.lines().rev().take(80).map(|s| s.to_string()).collect::<Vec<_>>().into_iter().rev().collect();
     report.finalize();
     report.save(cfg);
+    // the jail gets the regenerated files (and their compiled form), whatever the verdict
+    if let Some(j) = jail {
+        if let Err(e) = crate::jail::sync_forward(cfg, j) {
+            log.line(&format!("warning: could not refresh the jail: {e}"));
+        }
+    }
     report
 }
 
@@ -789,9 +973,16 @@ fn set_statuses(report: &mut Report, decls: Vec<DeclStatus>) {
     }
 }
 
-fn verify_inner(cfg: &Config, log: &mut Log, report: &mut Report) -> Result<(), (String, String)> {
+fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut Report) -> Result<(), (String, String)> {
     let stage = |s: &str, e: String| (s.to_string(), e);
-    // 0. the specification itself
+    // the agent's files, from its jail
+    if let Some(j) = jail {
+        for note in crate::jail::sync_back(cfg, j).map_err(|e| stage("jail sync", e))? {
+            log.line(&note);
+        }
+    }
+    // 0. the mirror's Rust types (a specification file), then the specification
+    crate::mirror_rocq::prepare(cfg, log).map_err(|e| stage("mirror", e))?;
     let prog = crate::verify::parse_spec(cfg).map_err(|e| stage("specification", e))?;
     let (_, lowered) = lower(cfg, &prog).map_err(|e| stage("specification", e))?;
     set_statuses(report, decl_statuses(cfg, &lowered));
@@ -818,13 +1009,14 @@ fn verify_inner(cfg: &Config, log: &mut Log, report: &mut Report) -> Result<(), 
     // 5. compile; 6. the audit
     let out = compile(cfg, log)?;
     let verdicts = emit_rocq::parse_audit(&out);
+    let allowed = allowed_axioms(cfg);
     let expected: Vec<String> = report.obligations.keys().cloned().collect();
     let mut bad = Vec::new();
     let mut seen = HashSet::new();
     for (name, assumptions) in &verdicts {
         seen.insert(name.clone());
         let admitted: Vec<&String> = assumptions.iter().filter(|a| a.starts_with("Proofs.") || a.starts_with(&format!("{}.Proofs", cfg.ns)) || a.contains(".Proofs.")).collect();
-        let other: Vec<&String> = assumptions.iter().filter(|a| !admitted.contains(a) && !emit_rocq::ALLOWED_AXIOMS.iter().any(|x| x == *a || x.ends_with(&format!(".{a}")))).collect();
+        let other: Vec<&String> = assumptions.iter().filter(|a| !admitted.contains(a) && !allowed.iter().any(|x| x == *a || x.ends_with(&format!(".{a}")))).collect();
         let st = if !admitted.is_empty() {
             "admitted".to_string()
         } else if !other.is_empty() {
@@ -855,6 +1047,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn relative_paths() {
+        use std::path::Path;
+        assert_eq!(super::relative_to(Path::new("/a/ex/c/djinn/rocq/proofs"), Path::new("/a/ex/c/../../tools/cc/lib")), Path::new("../../../../../tools/cc/lib"));
+        assert_eq!(super::relative_to(Path::new("/a/b"), Path::new("/a/b/./c")), Path::new("c"));
+        assert_eq!(super::relative_to(Path::new("/a/b"), Path::new("/a/b")), Path::new("."));
+    }
+
+    #[test]
+    fn items_of_a_mutual_group() {
+        // the second member starts with `with`; each member keeps its own
+        // constructors (Aeneas drops the `_` of `EXPR_SIZEOF`)
+        let mutual = "(** [p::Expr]\n    Source: x *)\nInductive Expr_t :=\n| Expr_EXPRSIZEOF : Ty_t -> Expr_t\n| Expr_Var : u64 -> Expr_t\n\n(** [p::Ty]\n    Source: y *)\nwith Ty_t :=\n| Ty_TYPEOF : Expr_t -> Ty_t\n| Ty_Tint : Ty_t\n.\n\n(** [p::Size]\n    Source: z *)\nInductive Size_t := | Size_I32 : Size_t.\n";
+        let it = parse_items(mutual);
+        assert_eq!(
+            it.iter().map(|i| (i.path.as_str(), i.name.as_str(), i.ctors.clone())).collect::<Vec<_>>(),
+            vec![
+                ("p::Expr", "Expr_t", vec!["Expr_EXPRSIZEOF".to_string(), "Expr_Var".to_string()]),
+                ("p::Ty", "Ty_t", vec!["Ty_TYPEOF".to_string(), "Ty_Tint".to_string()]),
+                ("p::Size", "Size_t", vec!["Size_I32".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
     fn items_of_an_aeneas_file() {
         let types = "(** [probe::Point]\n    Source: 'src/lib.rs', lines 1:0-1:42\n    Visibility: public *)\nRecord Point_t := mkPoint_t { point_x : i32; point_y : u8; }.\n\n(** [probe::Shape]\n    Source: 'src/lib.rs', lines 2:0-2:60\n    Visibility: public *)\nInductive Shape_t :=\n| Shape_Dot : Shape_t\n| Shape_Circle : u32 -> Shape_t\n.\n";
         let it = parse_items(types);
@@ -863,6 +1079,12 @@ mod tests {
         assert_eq!(it[0].mk.as_deref(), Some("mkPoint_t"));
         assert_eq!(it[0].fields, vec!["point_x", "point_y"]);
         assert_eq!(it[1].ctors, vec!["Shape_Dot", "Shape_Circle"]);
+        // the file's header comment heads no definition
+        let headed = "(** THIS FILE WAS AUTOMATICALLY GENERATED BY AENEAS *)\n(** [p]: type definitions *)\nRequire Import Primitives.\nModule Code_Types.\n\n(** [p::Init]\n    Source: x *)\nInductive Init_t :=\n| Init_InitInt8 : i32 -> Init_t\n.\n";
+        assert_eq!(parse_items(headed).iter().map(|i| (i.path.clone(), i.ctors.clone())).collect::<Vec<_>>(), vec![("p::Init".to_string(), vec!["Init_InitInt8".to_string()])]);
+        let one = "(** [p::Size]\n    Source: x *)\nInductive Size_t := | Size_I32 : Size_t.\n\n(** [p::Ty]\n    Source: y *)\nInductive Ty_t :=\n| Ty_Tint :\n  Size_t -> Ty_t\n| Ty_Tvoid : Ty_t\n.\n";
+        let it = parse_items(one);
+        assert_eq!(it.iter().map(|i| i.ctors.clone()).collect::<Vec<_>>(), vec![vec!["Size_I32"], vec!["Ty_Tint", "Ty_Tvoid"]]);
         let funs = "(** [c::solution::count]: loop 0:\n    Source: x *)\nFixpoint solution_count_loop\n  (n : nat) (v : slice i32) : result usize :=\n  x.\n\n(** [c::spec::count]:\n    Source: y *)\nDefinition spec_count (n : nat) (v : slice i32) : result usize :=\n  z.\n(** [c::spec::id]:\n    Source: y *)\nDefinition spec_id (x : i32) : result i32 :=\n  Ok x.\n";
         let it = parse_items(funs);
         assert_eq!(it.iter().map(|i| (i.path.as_str(), i.name.as_str(), i.fuel)).collect::<Vec<_>>(), vec![("c::spec::count", "spec_count", true), ("c::spec::id", "spec_id", false)]);
@@ -871,7 +1093,7 @@ mod tests {
     #[test]
     fn literals_for_rocq() {
         let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
-        assert!(super::unprintable_literals(&j(r#"{"options": {"dest_file": "/tmp/(*x"}, "files": [{"name": {"Local": "src/lib.rs"}, "contents": "a (* b"}], "attr_info": {"attributes": [{"DocComment": " x /- (* y"}]}, "n": "a/-b", "t": {"Float": "F64"}}"#)).is_empty());
+        assert!(super::unprintable_literals(&j(r#"{"options": {"dest_file": "/tmp/(*x"}, "files": [{"name": {"Local": "src/lib.rs"}, "contents": "a (* b"}], "attr_info": {"attributes": [{"DocComment": " x /- (* y"}]}, "item_meta": {"source_text": "Some(*n)"}, "n": "a/-b", "t": {"Float": "F64"}}"#)).is_empty());
         for bad in [r#"{"v": {"Value": {"Str": "q"}}}"#, r#"{"v": {"Value": {"Char": "q"}}}"#, r#"{"t": {"Float": {"value": "1.0"}}}"#, r#"{"b": {"ByteStr": [1]}}"#, r#"{"n": "x*)y"}"#, r#"["(*"]"#] {
             assert_eq!(super::unprintable_literals(&j(bad)).len(), 1, "{bad}");
         }
