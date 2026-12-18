@@ -534,10 +534,9 @@ fn main() -> ExitCode {
             }
         }
     }
-    // the agent harness (jails, implement, optimize, its MCP server) knows the
-    // Lean and Verus projects only so far
-    if cfg.is_rocq() && matches!(cmd.as_deref(), Some("implement" | "optimize" | "supervise" | "mcp" | "smoke-test")) {
-        eprintln!("error: `cargo djinn {}` is not available for the Rocq backend yet: write the solution under {} and the proofs in {}, and run `cargo djinn verify --backend rocq` (docs/ROCQ.md)", cmd.as_deref().unwrap_or_default(), cfg.sol_rel(), cfg.proof_main_rel());
+    // the optimizer and the smoke test know the Lean and Verus projects only so far
+    if cfg.is_rocq() && matches!(cmd.as_deref(), Some("optimize" | "smoke-test")) {
+        eprintln!("error: `cargo djinn {}` is not available for the Rocq backend yet: use `cargo djinn implement --backend rocq` or `cargo djinn verify --backend rocq` (docs/ROCQ.md)", cmd.as_deref().unwrap_or_default());
         return ExitCode::from(2);
     }
     // one held round at a time: nothing else may move the checkpoint under it

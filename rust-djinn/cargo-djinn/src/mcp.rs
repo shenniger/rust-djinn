@@ -8,13 +8,15 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 fn tools(cfg: &Config) -> Value {
-    let verify_desc = if cfg.is_verus() {
+    let verify_desc = if cfg.is_rocq() {
+        format!("Run the Djinn verifier on your current solution and proofs: syncs the solution directory, {} and {}/ from this jail into the real crate, then cargo build → charon → aeneas → regenerate the trusted Rocq files → rocq compile of everything → axiom audit → rocqchk. Returns PASS or the failing stage with the errors. Also refreshes the generated files in the jail (Code_Funs.v, Spec.v, Statements.v, …, with their .vo). Takes one to a few minutes: iterate with ./rocq-check and call this when that is clean.", cfg.proof_main_rel(), cfg.proof_helpers_rel())
+    } else if cfg.is_verus() {
         format!("Run the Djinn verifier on your current solution and proofs: syncs the solution directory and {} from this jail into the real crate, then cargo build → audit of your files → regenerate the trusted files → verus --no-cheating on the whole verification crate. Returns PASS or the failing stage with the errors. Also refreshes the generated files in the jail. Takes about a minute on a small specification and 5-15 minutes on a large one (a failing function burns its whole resource limit first): iterate with ./verus-check and call this when that is clean.", cfg.proof_main_rel())
     } else {
         "Run the Djinn verifier on your current solution and proofs: syncs the solution directory and Proofs.lean from this jail into the real crate, then cargo build → charon → aeneas → regenerate trusted Lean → lake build → axiom audit. Returns PASS or the failing stage with the errors. Also refreshes the generated files in the jail (Code/, Spec.lean, Obligations.lean). Takes 10 s to a few minutes.".to_string()
     };
     // Lean only: `quick` = `./verify --quick` (verify::verify_quick), a non-authoritative pre-check
-    let quick_prop = if cfg.is_verus() {
+    let quick_prop = if cfg.is_verus() || cfg.is_rocq() {
         json!({})
     } else {
         json!({
@@ -80,13 +82,13 @@ pub fn serve(cfg: &Config, jail: &Path) {
             "tools/call" => {
                 let name = req["params"]["name"].as_str().unwrap_or("");
                 let (text, is_error) = match name {
-                    "verify" if !cfg.is_verus() && req["params"]["arguments"]["quick"].as_bool() == Some(true) => {
+                    "verify" if !cfg.is_verus() && !cfg.is_rocq() && req["params"]["arguments"]["quick"].as_bool() == Some(true) => {
                         let mut log = Log::new(false);
                         let ok = verify::verify_quick(cfg, Some(jail), &mut log);
                         let tail: Vec<&str> = log.text.lines().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect();
                         (format!("QUICK CHECK (non-authoritative, lake build only, no audit): {}\n--- verifier output (tail) ---\n{}", if ok { "passed" } else { "FAILED" }, tail.join("\n")), !ok)
                     }
-                    "verify" if !cfg.is_verus() && req["params"]["arguments"]["no_replay"].as_bool() == Some(true) => {
+                    "verify" if !cfg.is_verus() && !cfg.is_rocq() && req["params"]["arguments"]["no_replay"].as_bool() == Some(true) => {
                         let mut log = Log::new(false);
                         let report = verify::verify_no_replay(cfg, Some(jail), &mut log);
                         let tail: Vec<&str> = log.text.lines().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect();

@@ -107,7 +107,7 @@ pub(crate) fn jail_cargo_toml(cfg: &Config) -> Result<String, String> {
         }
     }
     if let Some(meta) = doc.get_mut("package").and_then(|p| p.get_mut("metadata")).and_then(|m| m.get_mut("djinn")).and_then(|d| d.as_table_mut()) {
-        for k in ["charon", "aeneas", "spec", "lake_packages", "verus", "expand"] {
+        for k in ["charon", "aeneas", "spec", "lake_packages", "verus", "expand", "rocq", "rocq_libs"] {
             if let Some(v) = meta.get_mut(k) {
                 absolutize(v, &cfg.crate_dir);
             }
@@ -162,7 +162,18 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     if cfg.proof_root().is_dir() {
         copy_dir(&cfg.proof_root(), &jproofs)?;
     }
-    if !cfg.is_verus() {
+    if cfg.is_rocq() {
+        // the load paths, absolute (the project file's are relative to the crate's copy)
+        let flags = cfg.rocq_lib_flags()?;
+        let mut rp = format!("# written for this jail by `cargo djinn`: for editors (`rocq` LSPs read it)\n-R . {}\n", cfg.ns);
+        for c in flags.chunks(3) {
+            rp.push_str(&c.join(" "));
+            rp.push('\n');
+        }
+        fs::create_dir_all(&jproofs).map_err(|e| e.to_string())?;
+        fs::write(jproofs.join("_RocqProject"), rp).map_err(|e| e.to_string())?;
+    }
+    if !cfg.is_verus() && !cfg.is_rocq() {
         // Lean: packages shared read-only through a symlink
         let pk = cfg.proofs.join(".lake").join("packages");
         if let Ok(real) = pk.canonicalize() {
@@ -269,6 +280,28 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(dir.join("verus-check"), fs::Permissions::from_mode(0o755));
+        }
+    }
+    if cfg.is_rocq() {
+        // `./rocq-check`: the implementer's files compiled in the jail, against the
+        // trusted files' compiled form that each verify refreshes
+        let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let mut flags = vec!["-R".to_string(), ".".into(), q(&cfg.ns)];
+        flags.extend(cfg.rocq_lib_flags()?.iter().map(|f| q(f)));
+        let flags = flags.join(" ");
+        let check = format!(
+            "#!/bin/sh\n# compile your proof files in this jail (nothing synced, nothing regenerated; each verify refreshes the trusted files and their .vo):\n# no arguments: the files under {h}/ in dependency order, then {m}; or the files named, relative to {p}/\ncd {dir} || exit 1\nR={rocq}\nif [ $# -eq 0 ]; then\n  mine=\" $(find Proofs -name '*.v' 2>/dev/null | sort | tr '\\n' ' ') Proofs.v \"\n  order=\n  # (rocq dep lists the whole closure: keep your files)\n  for f in $(\"$R\" dep -sort {flags} $mine); do\n    f=${{f#./}}; f=${{f%.vo}}; f=${{f%.v}}.v\n    case \"$mine\" in *\" $f \"*) order=\"$order $f\";; esac\n  done\n  set -- $order\nfi\nfor f in \"$@\"; do\n  f=${{f#./}}; f=${{f%.vo}}; f=${{f%.v}}.v\n  case \"$f\" in /*|*..*) echo \"$f: not a file of this project; skipped\"; continue;; esac\n  echo \"== rocq compile $f\"\n  \"$R\" compile {flags} \"$f\" || exit 1\ndone\n",
+            h = cfg.proof_helpers_rel(),
+            m = cfg.proof_main_rel(),
+            p = cfg.proof_root_rel(),
+            dir = q(&jproofs.to_string_lossy()),
+            rocq = q(&cfg.rocq),
+        );
+        fs::write(dir.join("rocq-check"), check).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(dir.join("rocq-check"), fs::Permissions::from_mode(0o755));
         }
     }
     let mut mcp_args: Vec<String> = vec!["mcp".into(), "--backend".into(), cfg.backend.name().into()];
@@ -397,6 +430,12 @@ fn protect(cfg: &Config, jail: &Path) {
         for f in generated_verus(&jp) {
             set_readonly(&f, true);
         }
+    } else if cfg.is_rocq() {
+        for f in generated_rocq(&jp) {
+            if f.extension().is_some_and(|x| x == "v") {
+                set_readonly(&f, true);
+            }
+        }
     } else {
         let ld = jp.join(&cfg.ns);
         for f in ["Spec.lean", "Obligations.lean", "Audit.lean"] {
@@ -426,6 +465,30 @@ fn generated_verus(root: &Path) -> Vec<PathBuf> {
         }
     }
     walk(&src, &src.join("proofs.rs"), &src.join("proofs"), &mut v);
+    v
+}
+
+/// The files of a Rocq project that are not the implementer's: the generated
+/// files, the specification's `Defs/`, and their compiled form. Everything but
+/// `Proofs.v` (and its outputs), `Proofs/`, `_RocqProject` and the agent's
+/// `Scratch*.v` experiments.
+fn generated_rocq(root: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    fn walk(d: &Path, top: bool, v: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if top && (name == "Proofs" || name.starts_with("Proofs.") || name.starts_with(".Proofs.") || name.starts_with("Scratch") || name.starts_with(".Scratch") || name == "_RocqProject") {
+                continue;
+            }
+            if p.is_dir() {
+                walk(&p, false, v);
+            } else {
+                v.push(p);
+            }
+        }
+    }
+    walk(root, true, &mut v);
     v
 }
 
@@ -506,6 +569,30 @@ pub fn sync_forward(cfg: &Config, jail: &Path) -> Result<(), String> {
             let rel = f.strip_prefix(&cfg.proof_root()).unwrap_or(&f);
             unprotect_copy(&f, &jproofs.join(rel))?;
         }
+    } else if cfg.is_rocq() {
+        // the generated files and `Defs/`, compiled form included; what the real
+        // project no longer has goes
+        let root = cfg.proof_root();
+        let theirs = generated_rocq(&root);
+        for f in generated_rocq(&jproofs) {
+            let rel = f.strip_prefix(&jproofs).unwrap_or(&f);
+            if !root.join(rel).exists() {
+                set_readonly(&f, false);
+                let _ = fs::remove_file(&f);
+            }
+        }
+        for f in &theirs {
+            let rel = f.strip_prefix(&root).unwrap_or(f);
+            let dst = jproofs.join(rel);
+            if let Some(d) = dst.parent() {
+                fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            set_readonly(&dst, false);
+            fs::copy(f, &dst).map_err(|e| copy_err(f, &dst, e))?;
+            if f.extension().is_some_and(|x| x == "v") {
+                set_readonly(&dst, true);
+            }
+        }
     } else {
         fs::create_dir_all(&jd).map_err(|e| e.to_string())?;
         for f in ["Spec.lean", "Obligations.lean", "Audit.lean"] {
@@ -549,7 +636,7 @@ pub fn sync_forward(cfg: &Config, jail: &Path) -> Result<(), String> {
     // the build artifacts of the trusted modules, so that the agent's next
     // `lake env lean` does not have to recompile Spec/Code/Obligations
     let bd = cfg.proofs.join(".lake").join("build");
-    if !cfg.is_verus() && bd.is_dir() {
+    if !cfg.is_verus() && !cfg.is_rocq() && bd.is_dir() {
         let _ = copy_dir(&bd, &jproofs.join(".lake").join("build"));
     }
     // the specification, restored
