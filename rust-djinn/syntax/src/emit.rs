@@ -1475,6 +1475,201 @@ def main (args : List String) : IO UInt32 := do
   return 0
 "#;
 
+/// `Audit.lean` (either template, as [`audit_lean`] writes it) with its replay phase split over
+/// `N` threads of one process: `replay N` instead of `replay` (`cargo djinn verify` with
+/// `DJINN_REPLAY_SHARDS=N`). Everything else is the same text: the statements phase, which
+/// constants are read and which are replayed (`replayUntrusted`'s walk), and the output. The
+/// one call `Kernel.Environment.replay newC base.toKernelEnv` becomes `replayShards newC base N`
+/// ([`REPLAY_SHARDS_LEAN`]); `replay 1` makes that very call. `Err` when the
+/// text does not have the expected shape (each place it changes, exactly once).
+pub fn audit_lean_sharded(audit: &str) -> std::result::Result<String, String> {
+    const USAGE: &str = "IO.println \"djinn-audit usage: statements | replay N\"";
+    let edits: [(&str, String); 6] = [
+        ("/-- Phase `replay`:", format!("{REPLAY_SHARDS_LEAN}/-- Phase `replay`:")),
+        ("def replayUntrusted (build : String) : IO Nat := do", "def replayUntrusted (build : String) (shards : Nat) : IO Nat := do".into()),
+        (
+            "  discard <| Lean.Kernel.Environment.replay newC base.toKernelEnv\n  return newC.size",
+            "  replayShards newC base shards\n  return newC.size".into(),
+        ),
+        ("def phaseReplay : IO Unit := do", "def phaseReplay (shards : Nat) : IO Unit := do".into()),
+        ("(replayUntrusted build)", "(replayUntrusted build shards)".into()),
+        (
+            "  | [\"replay\"] => phaseReplay\n",
+            format!("  | [\"replay\", n] => match n.toNat? with\n    | some s => if 0 < s then phaseReplay s else {USAGE}\n    | none => {USAGE}\n"),
+        ),
+    ];
+    let mut out = audit.to_string();
+    for (from, to) in &edits {
+        let n = out.matches(from).count();
+        if n != 1 {
+            return Err(format!("Audit.lean: `{}` occurs {n} times, not once", from.lines().next().unwrap_or(from)));
+        }
+        out = out.replacen(from, to, 1);
+    }
+    Ok(out)
+}
+
+/// The sharded kernel replay ([`audit_lean_sharded`]), inserted before `replayUntrusted`: Lean's
+/// own `Kernel.Environment.replay` (`Lean/Replay.lean`, the same in v4.35 and v4.36), copied, with one change. Thread
+/// `k` of `N` walks all of `newC` in the very order `replay` does, but it hands the kernel for
+/// checking only the definitions, theorems, opaques and axioms whose `hash name % N` is `k` (and
+/// every inductive type and `Quot`, as `replay` does: the kernel derives their constructors and
+/// recursors, which are compared as `replay` compares them); every other one it adds unchecked
+/// (`addDeclWithoutChecking`). Either way the kernel must have stored the declaration as read
+/// (asserted after each). So every thread builds, step by step, the environment the one-process
+/// replay builds, and checks its share of the steps on exactly the environment the one-process
+/// replay checks them on: each constant passes in its thread iff it passes in the one process,
+/// each is checked by one thread, and all threads must succeed. `N = 1` calls `replay` itself.
+pub const REPLAY_SHARDS_LEAN: &str = r#"/- The kernel replay split over threads (`DJINN_REPLAY_SHARDS`; generated only then): Lean's
+   `Kernel.Environment.replay` (`Lean/Replay.lean`, v4.35 = v4.36), copied; the one change is `addConst`. -/
+namespace ShardReplay
+
+structure Context where
+  newConstants : Std.HashMap Name ConstantInfo
+  /-- Whether this thread has the kernel check a definition, theorem, opaque or axiom. -/
+  checks : Name → Bool
+
+structure State where
+  env : Kernel.Environment
+  remaining : NameSet := {}
+  pending : NameSet := {}
+  postponedConstructors : NameSet := {}
+  postponedRecursors : NameSet := {}
+
+abbrev M := ReaderT Context <| StateRefT State IO
+
+def isTodo (name : Name) : M Bool := do
+  let r := (← get).remaining
+  if r.contains name then
+    modify fun s => { s with remaining := s.remaining.erase name, pending := s.pending.insert name }
+    return true
+  else
+    return false
+
+def throwKernelException (ex : Kernel.Exception) : M Unit := do
+  throw <| .userError <| (← ex.toMessageData {} |>.toString)
+
+def addDecl (d : Declaration) : M Unit := do
+  match (← get).env.addDeclCore 0 0 d (cancelTk? := none) with
+  | .ok env => modify fun s => { s with env := env }
+  | .error ex => throwKernelException ex
+
+/-- The change: `addDecl` of a definition, theorem, opaque or axiom `ci` (as `d`), checked by the
+    kernel when this thread checks it and added unchecked otherwise; either way the kernel must now
+    hold `ci` itself under its name. -/
+def addConst (ci : ConstantInfo) (d : Declaration) : M Unit := do
+  if (← read).checks ci.name then
+    addDecl d
+  else
+    match (← get).env.addDeclWithoutChecking d with
+    | .ok env => modify fun s => { s with env := env }
+    | .error ex => throwKernelException ex
+  if (← get).env.find? ci.name != some ci then
+    throw <| .userError s!"the kernel holds another declaration of {ci.name}"
+
+mutual
+partial def replayConstant (name : Name) : M Unit := do
+  if ← isTodo name then
+    let some ci := (← read).newConstants[name]? | unreachable!
+    replayConstants ci.getUsedConstantsAsSet
+    if (← get).pending.contains name then
+      try
+        match ci with
+        | .defnInfo   info =>
+          addConst ci (Declaration.defnDecl   info)
+        | .thmInfo    info =>
+          if let some (.thmInfo info') := (← get).env.find? ci.name then
+            if info.name == info'.name &&
+              info.type == info'.type &&
+              info.levelParams == info'.levelParams &&
+              info.all == info'.all
+            then
+              return
+          addConst ci (Declaration.thmDecl    info)
+        | .axiomInfo  info =>
+          addConst ci (Declaration.axiomDecl  info)
+        | .opaqueInfo info =>
+          addConst ci (Declaration.opaqueDecl info)
+        | .inductInfo info =>
+          let lparams := info.levelParams
+          let nparams := info.numParams
+          let all ← info.all.mapM fun n => do pure <| ((← read).newConstants[n]!)
+          for o in all do
+            modify fun s =>
+              { s with remaining := s.remaining.erase o.name, pending := s.pending.erase o.name }
+          let ctorInfo ← all.mapM fun ci => do
+            pure (ci, ← ci.inductiveVal!.ctors.mapM fun n => do
+              pure ((← read).newConstants[n]!))
+          for (_, ctors) in ctorInfo do
+            for ctor in ctors do
+              replayConstants ctor.getUsedConstantsAsSet
+          let types : List InductiveType := ctorInfo.map fun ⟨ci, ctors⟩ =>
+            { name := ci.name
+              type := ci.type
+              ctors := ctors.map fun ci => { name := ci.name, type := ci.type } }
+          addDecl (Declaration.inductDecl lparams nparams types false)
+        | .ctorInfo info =>
+          modify fun s => { s with postponedConstructors := s.postponedConstructors.insert info.name }
+        | .recInfo info =>
+          modify fun s => { s with postponedRecursors := s.postponedRecursors.insert info.name }
+        | .quotInfo _ =>
+          replayConstant `Eq
+          addDecl (Declaration.quotDecl)
+        modify fun s => { s with pending := s.pending.erase name }
+      catch ex =>
+        throw <| .userError s!"while replaying declaration '{name}':\n{ex}"
+
+partial def replayConstants (names : NameSet) : M Unit := do
+  for n in names do replayConstant n
+end
+
+def checkPostponedConstructors : M Unit := do
+  for ctor in (← get).postponedConstructors do
+    match (← get).env.find? ctor, (← read).newConstants[ctor]? with
+    | some (.ctorInfo info), some (.ctorInfo info') =>
+      if ! (info == info') then throw <| IO.userError s!"Invalid constructor {ctor}"
+    | _, _ => throw <| IO.userError s!"No such constructor {ctor}"
+
+def checkPostponedRecursors : M Unit := do
+  for ctor in (← get).postponedRecursors do
+    match (← get).env.find? ctor, (← read).newConstants[ctor]? with
+    | some (.recInfo info), some (.recInfo info') =>
+      if ! (info == info') then throw <| IO.userError s!"Invalid recursor {ctor}"
+    | _, _ => throw <| IO.userError s!"No such recursor {ctor}"
+
+/-- `Kernel.Environment.replay newConstants env` with the kernel checking only what `checks`
+    names among the definitions, theorems, opaques and axioms (`addConst`). -/
+def replay (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment) (checks : Name → Bool) : IO Unit := do
+  let mut remaining : NameSet := ∅
+  for (n, ci) in newConstants.toList do
+    if !ci.isUnsafe && !ci.isPartial then
+      remaining := remaining.insert n
+  discard <| StateRefT'.run (s := { env, remaining : State }) do
+    ReaderT.run (r := { newConstants, checks : Context }) do
+      for n in remaining do
+        replayConstant n
+      checkPostponedConstructors
+      checkPostponedRecursors
+
+end ShardReplay
+
+/-- The kernel replay of `newC` onto `base`, over `shards` threads: thread `k` checks the
+    definitions, theorems, opaques and axioms whose `hash name % shards` is `k`, and every
+    inductive type (`ShardReplay.replay`); all must succeed. One thread: `replay` itself. -/
+def replayShards (newC : Std.HashMap Name ConstantInfo) (base : Environment) (shards : Nat) : IO Unit := do
+  if shards == 1 then
+    discard <| Lean.Kernel.Environment.replay newC base.toKernelEnv
+    return
+  let kenv := base.toKernelEnv
+  let tasks ← (List.range shards).mapM fun k =>
+    IO.asTask (prio := .dedicated) (ShardReplay.replay newC kenv fun n => (hash n).toNat % shards == k)
+  for t in tasks do
+    match t.get with
+    | .ok () => pure ()
+    | .error e => throw e
+
+"#;
+
 /// `Vocab.lean`: lemmas about the vocabulary's Lean models that proofs keep
 /// needing (DESIGN.md §8). Regenerated with the other trusted files; the
 /// proof skeleton imports it and opens `Djinn.Vocab`.
@@ -2005,6 +2200,158 @@ mod tests {
         assert!(audit.contains("nm [\"T\", \"Obligations\", \"f\", \"ens_0\"]"), "{audit}");
         assert!(!audit.contains("import T"), "the audit must not import the package: {audit}");
     }
+
+    #[test]
+    fn the_sharded_audit_changes_only_the_replay_call_and_its_arguments() {
+        let p = crate::parse_program("djinn! { #[ensures(r >= x)] pub fn f(x: u32) -> r: u32 { r == x; } }").unwrap();
+        let l = crate::lower_program(&p).unwrap();
+        let names = HashMap::new();
+        let tn = TypeNames::new();
+        for kernel in [false, true] {
+            let mut cx = cx_with(&names, &tn);
+            cx.audit_kernel = kernel;
+            let plain = audit_lean(&cx, &l);
+            // the default audit has none of it
+            assert!(!plain.contains("replayShards") && !plain.contains("ShardReplay") && plain.contains("  | [\"replay\"] => phaseReplay\n"), "{plain}");
+            let sharded = audit_lean_sharded(&plain).unwrap();
+            assert!(sharded.contains(REPLAY_SHARDS_LEAN));
+            assert!(sharded.contains("  replayShards newC base shards\n  return newC.size"), "{sharded}");
+            assert!(sharded.contains("(replayUntrusted build shards)") && sharded.contains("  | [\"replay\", n] => match n.toNat? with"), "{sharded}");
+            // `replay` without a number is refused (usage), and nothing else changed: taking out the
+            // inserted block and undoing the five edits gives the default audit back
+            assert!(!sharded.contains("| [\"replay\"] =>"), "{sharded}");
+            let undone = sharded
+                .replacen(REPLAY_SHARDS_LEAN, "", 1)
+                .replacen("def replayUntrusted (build : String) (shards : Nat) : IO Nat := do", "def replayUntrusted (build : String) : IO Nat := do", 1)
+                .replacen("  replayShards newC base shards\n  return newC.size", "  discard <| Lean.Kernel.Environment.replay newC base.toKernelEnv\n  return newC.size", 1)
+                .replacen("def phaseReplay (shards : Nat) : IO Unit := do", "def phaseReplay : IO Unit := do", 1)
+                .replacen("(replayUntrusted build shards)", "(replayUntrusted build)", 1);
+            let usage = "IO.println \"djinn-audit usage: statements | replay N\"";
+            let undone = undone.replacen(&format!("  | [\"replay\", n] => match n.toNat? with\n    | some s => if 0 < s then phaseReplay s else {usage}\n    | none => {usage}\n"), "  | [\"replay\"] => phaseReplay\n", 1);
+            assert_eq!(undone, plain);
+            // a text of another shape is refused, never half-edited
+            assert!(audit_lean_sharded(&sharded).is_err());
+            assert!(audit_lean_sharded(&plain.replacen("(replayUntrusted build)", "(replayUntrusted  build)", 1)).is_err());
+            assert!(audit_lean_sharded(&format!("{plain}\n-- (replayUntrusted build)\n")).is_err());
+        }
+    }
+
+    /// The sharded replay itself, run by Lean on hand-made constants over `Init`: good ones (with a
+    /// theorem whose check unfolds a definition of another thread, which unfolds one of its own) pass
+    /// with every thread count; a false theorem, an ill-typed definition (used by a theorem of
+    /// another thread), a theorem false only through another thread's definition, and a name the base
+    /// declares fail, placed in each thread in turn, and `Kernel.Environment.replay` agrees each time.
+    /// Needs elan's `lean` on the PATH (Lean 4.35; `DJINN_TEST_LEAN_TOOLCHAIN=leanprover/lean4:v4.36.0` for 4.36):
+    /// `cargo test -p djinn-syntax replay_shards_in_lean -- --ignored`.
+    #[test]
+    #[ignore]
+    fn replay_shards_in_lean() {
+        let dir = std::env::temp_dir().join(format!("djinn-replay-shards-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // elan's `lean` follows this file (`DJINN_TEST_LEAN_TOOLCHAIN` to try another)
+        let tc = std::env::var("DJINN_TEST_LEAN_TOOLCHAIN").unwrap_or_else(|_| "leanprover/lean4:v4.35.0".into());
+        std::fs::write(dir.join("lean-toolchain"), format!("{tc}\n")).unwrap();
+        let file = dir.join("ReplayShardsTest.lean");
+        std::fs::write(&file, format!("import Lean\nopen Lean\n\nnamespace Djinn.Audit\n\n{REPLAY_SHARDS_LEAN}{REPLAY_SHARDS_TEST}")).unwrap();
+        let out = std::process::Command::new("lean").arg("--tstack=1048576").arg("--run").arg(&file).current_dir(&dir).output().expect("lean on the PATH");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success() && text.contains("replay-shards-test ok 80"), "{text}");
+    }
+
+    const REPLAY_SHARDS_TEST: &str = r#"
+/-! The test: hand-made constants over `Init`, replayed by `replay` and by `replayShards`. -/
+def natT : Expr := mkConst ``Nat
+def lit (n : Nat) : Expr := mkRawNatLit n
+def eqNat (a b : Expr) : Expr := mkApp3 (mkConst ``Eq [1]) natT a b
+def reflNat (a : Expr) : Expr := mkApp2 (mkConst ``Eq.refl [1]) natT a
+def defn (n : Name) (t v : Expr) : ConstantInfo :=
+  .defnInfo { name := n, levelParams := [], type := t, value := v, hints := .regular 0, safety := .safe, all := [n] }
+def thm (n : Name) (t v : Expr) : ConstantInfo :=
+  .thmInfo { name := n, levelParams := [], type := t, value := v, all := [n] }
+
+/-- A name `base_i` whose shard is `k` of `n`. -/
+def nameIn (base : String) (k n : Nat) (avoid : List Name := []) : Name := Id.run do
+  for i in [0:100000] do
+    let c := Name.mkSimple s!"{base}_{i}"
+    if (hash c).toNat % n == k && !avoid.contains c then return c
+  return .anonymous
+
+/-- Good constants: fillers, and a chain `a := (d = 2 := rfl)`, `d := succ m`, `m := 1`, in which
+    checking `a` unfolds `d` and then `m`, which `a` does not mention (owners chosen by the caller). -/
+def good (m d a : Name) : List ConstantInfo :=
+  (List.range 40).map (fun j => defn (Name.mkSimple s!"filler_{j}") natT (lit j)) ++
+  [defn m natT (lit 1), defn d natT (mkApp (mkConst ``Nat.succ) (mkConst m)), thm a (eqNat (mkConst d) (lit 2)) (reflNat (lit 2))]
+
+def toMap (cs : List ConstantInfo) : Std.HashMap Name ConstantInfo :=
+  cs.foldl (fun m c => m.insert c.name c) {}
+
+def outcome (x : IO Unit) : IO Bool := do
+  match ← x.toBaseIO with
+  | .ok () => pure true
+  | .error _ => pure false
+
+def mainTest : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  let base ← importModules #[{ module := `Init }] {}
+  let mut fails := 0
+  let mut runs := 0
+  for n in [2, 3, 4, 7] do
+    for k in [0:n] do
+      -- the chain with `a` and `m` in shard `k` and `d` in another: `m` must be in place when `a` is checked
+      let m := nameIn "m" k n
+      let a := nameIn "a" k n
+      let d := nameIn "d" ((k + 1) % n) n
+      let g := good m d a
+      let full ← outcome (discard <| Lean.Kernel.Environment.replay (toMap g) base.toKernelEnv)
+      let sh ← outcome (replayShards (toMap g) base n)
+      runs := runs + 1
+      if !full || !sh then
+        IO.println s!"FAIL good n={n} k={k}: replay {full}, shards {sh}"; fails := fails + 1
+      -- a false theorem in shard `k`
+      let t := nameIn "bad_thm" k n
+      let bad := g ++ [thm t (eqNat (lit 1) (lit 2)) (reflNat (lit 1))]
+      let full ← outcome (discard <| Lean.Kernel.Environment.replay (toMap bad) base.toKernelEnv)
+      let sh ← outcome (replayShards (toMap bad) base n)
+      runs := runs + 1
+      if full || sh then
+        IO.println s!"FAIL bad theorem n={n} k={k}: replay {full}, shards {sh}"; fails := fails + 1
+      -- an ill-typed definition in shard `k`, used by a theorem of another shard that holds
+      -- once the definition is taken as given (`u : b = b := rfl`)
+      let b := nameIn "bad_def" k n
+      let u := nameIn "u" ((k + 1) % n) n
+      let bad := g ++ [defn b natT (mkConst ``Bool.true), thm u (eqNat (mkConst b) (mkConst b)) (reflNat (mkConst b))]
+      let full ← outcome (discard <| Lean.Kernel.Environment.replay (toMap bad) base.toKernelEnv)
+      let sh ← outcome (replayShards (toMap bad) base n)
+      runs := runs + 1
+      if full || sh then
+        IO.println s!"FAIL bad definition n={n} k={k}: replay {full}, shards {sh}"; fails := fails + 1
+      -- a theorem whose statement is false only through a definition owned elsewhere
+      let w := nameIn "w" k n
+      let bad := g ++ [thm w (eqNat (mkConst d) (lit 3)) (reflNat (lit 3))]
+      let full ← outcome (discard <| Lean.Kernel.Environment.replay (toMap bad) base.toKernelEnv)
+      let sh ← outcome (replayShards (toMap bad) base n)
+      runs := runs + 1
+      if full || sh then
+        IO.println s!"FAIL bad through a definition n={n} k={k}: replay {full}, shards {sh}"; fails := fails + 1
+      -- a name the base declares (redeclared with another value)
+      let bad := g ++ [defn ``Nat.zero natT (lit 0)]
+      let full ← outcome (discard <| Lean.Kernel.Environment.replay (toMap bad) base.toKernelEnv)
+      let sh ← outcome (replayShards (toMap bad) base n)
+      runs := runs + 1
+      if full || sh then
+        IO.println s!"FAIL redeclared n={n} k={k}: replay {full}, shards {sh}"; fails := fails + 1
+  -- one thread: the very replay
+  let g := good `m1 `d1 `a1
+  if !(← outcome (replayShards (toMap g) base 1)) then
+    IO.println "FAIL good, one thread"; fails := fails + 1
+  if fails == 0 then IO.println s!"replay-shards-test ok {runs}"
+  return (if fails == 0 then 0 else 1)
+
+end Djinn.Audit
+
+def main (_ : List String) : IO UInt32 := Djinn.Audit.mainTest
+"#;
 }
 
 /// What a type mentions by name (`Named`), through sequences, options, maps.

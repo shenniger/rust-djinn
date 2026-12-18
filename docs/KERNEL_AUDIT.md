@@ -1,6 +1,6 @@
 # The kernel audit and shared-guard `wf` statements
 
-Two opt-in speed-ups of the Lean backend's verify that touch the trusted base:
+Opt-in speed-ups of the Lean backend's verify that touch the trusted base:
 
 - `DJINN_AUDIT_KERNEL=1`, the kernel audit: `Obligations.lean` is no longer
   built; the audit checks each proof against the statement `Statements.lean`
@@ -8,10 +8,11 @@ Two opt-in speed-ups of the Lean backend's verify that touch the trusted base:
 - `DJINN_WF_LINEAR=1`, shared-guard `wf` statements: a guard that several
   well-formedness items hold under is written once, as a `let`. It takes
   effect only together with `DJINN_AUDIT_KERNEL=1` (see below).
+- `DJINN_REPLAY_SHARDS=N`, the audit's kernel replay on N threads (§4).
 
-With both unset, the generated files and the audit are the same, byte for
-byte, as without them. This note says what each one changes and argues that
-neither weakens what a `PASS` means.
+With all of them unset, the generated files and the audit are the same, byte
+for byte, as without them. This note says what each one changes and argues
+that none weakens what a `PASS` means.
 
 ## 1. The kernel audit: no `Obligations.lean` build
 
@@ -207,3 +208,53 @@ zeta and beta reduction, was `Expr`-equal to the per-item one. On a big crate
 the critical path loses the Obligations build and most of the Statements
 build (minutes to a quarter of an hour); a small crate saves nothing
 measurable.
+
+## 4. The replay on several threads (`DJINN_REPLAY_SHARDS`)
+
+A third opt-in speed-up, independent of the two above: `DJINN_REPLAY_SHARDS=N`
+(N >= 2) runs the audit's `replay` phase on N threads of its one process (one
+process, because the threads then share the imported library). Unset, 0 or 1,
+`Audit.lean` is byte for byte what it was. With N >= 2 `verify` makes six
+fixed edits to it (`emit::audit_lean_sharded`; each must match exactly once or
+`verify` refuses): it inserts `replayShards`, a copy of Lean's own
+`Kernel.Environment.replay` (`Lean/Replay.lean`) with one function changed,
+the phase takes the thread count (`replay N`; a bare `replay` is refused), and
+the one call `Kernel.Environment.replay newC base.toKernelEnv` becomes
+`replayShards newC base N`. The statements phase, the axiom whitelist, the
+constants that are read and replayed, and the output are unchanged.
+
+How it checks: every thread walks all of `newC` in exactly the order the
+replay does. A definition, theorem, opaque or axiom goes to the kernel for
+checking in the one thread whose number is `hash name % N`; the other threads
+add it unchecked. Inductive types and `Quot` are checked in every thread, as
+the replay checks them (constructors and recursors are compared as it compares
+them). After every addition, checked or not, the thread asserts that the
+kernel now holds exactly the declaration that was read.
+
+Why that is the same check: in every thread, after each step, the environment
+is the one the single-threaded replay has after that step (a checked step adds
+what the replay adds; an unchecked step adds the declaration as read, and the
+assertion confirms it is stored as read). So each constant is checked, by its
+thread, on exactly the environment the replay checks it on. If all threads
+succeed, every constant passed the kernel; if the replay fails, the step it
+fails at is checked by some thread on the same environment, and that thread
+fails. Unsafe and partial constants are skipped as before, and a name that
+clashes with the trusted imports is caught by the owning thread's kernel
+check.
+
+Tests: `emit`'s unit test rebuilds the default `Audit.lean` from the sharded
+one (both templates), so the default path is untouched; an ignored test
+(`cargo test -p djinn-syntax replay_shards_in_lean -- --ignored`, needs `lean`
+on the PATH) runs the Lean code itself on hand-made constants for N = 2, 3, 4
+and 7: good ones pass, and a false theorem, an ill-typed definition used by a
+theorem of another thread, a theorem that is false only through another
+thread's definition and a redeclared base name each fail, placed in every
+thread in turn, as `Kernel.Environment.replay` fails on them. A theorem of
+`False` added past the kernel (`debug.skipKernelTC` + `addDecl`) and used by an
+obligation fails the sharded replay whichever thread owns it.
+
+What it saves: the replay is the longest audit phase on a big crate; with 4
+threads it ran about 3x faster on a loaded 16-core host and about 4x faster
+with 16 threads on an idle large machine, where it levels off (the slowest
+single constants and the import remain). Memory grows little: a few hundred
+MB at 4 threads, about 25% at 16.

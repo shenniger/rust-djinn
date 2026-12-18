@@ -232,6 +232,13 @@ processes at once), `DJINN_LEAN_THREADS=N` for `lake env lean` (the audit, `stat
 and, when `DJINN_LAKE_JOBS` is unset, for `lake build` too. Both reach the agent's own
 `lake` calls and the jail's `./verify` and MCP server. Unset, nothing is set.
 
+`DJINN_REPLAY_SHARDS=N` (N >= 2) runs the axiom audit's kernel replay on N threads of its
+one process instead of one: each thread walks every constant the replay walks, in the same
+order, and has the kernel check its share (and every inductive type), adding the rest
+unchecked, so together they check exactly what the one-thread replay checks
+([KERNEL_AUDIT.md](KERNEL_AUDIT.md) §4 says why). Memory grows little (the imports
+are shared). Unset or 1: the replay as always.
+
 ### Checking the installation
 
 ```sh

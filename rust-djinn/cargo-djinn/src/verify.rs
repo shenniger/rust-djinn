@@ -1708,6 +1708,16 @@ fn knob(v: Option<&str>) -> Option<u32> {
     v.and_then(|s| s.trim().parse::<u32>().ok()).filter(|n| *n > 0)
 }
 
+/// `DJINN_REPLAY_SHARDS=N` with N >= 2: the audit's kernel replay runs on N threads
+/// (`emit::audit_lean_sharded`, which argues it checks the same); unset, invalid or 1: on one.
+pub(crate) fn replay_shards() -> Option<u32> {
+    replay_shards_from(std::env::var("DJINN_REPLAY_SHARDS").ok().as_deref())
+}
+
+fn replay_shards_from(v: Option<&str>) -> Option<u32> {
+    knob(v).filter(|n| *n >= 2)
+}
+
 fn lean_threads_from(build: bool, jobs: Option<&str>, threads: Option<&str>) -> Option<(u32, &'static str)> {
     let j = knob(jobs).map(|n| (n, "DJINN_LAKE_JOBS"));
     let t = knob(threads).map(|n| (n, "DJINN_LEAN_THREADS"));
@@ -1747,6 +1757,18 @@ mod lake_knob_tests {
         assert_eq!(f(true, None, None), None);
         assert_eq!(f(true, Some(""), Some("0")), None);
         assert_eq!(f(false, Some("x"), Some("-2")), None);
+    }
+    #[test]
+    fn replay_shards_need_two_or_more() {
+        use super::replay_shards_from as r;
+        assert_eq!(r(None), None);
+        assert_eq!(r(Some("")), None);
+        assert_eq!(r(Some("0")), None);
+        assert_eq!(r(Some("1")), None);
+        assert_eq!(r(Some("x")), None);
+        assert_eq!(r(Some("-3")), None);
+        assert_eq!(r(Some(" 8 ")), Some(8));
+        assert_eq!(r(Some("2")), Some(2));
     }
     #[test]
     fn jobs_for_builds_threads_for_lean() {
@@ -2812,6 +2834,12 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let tn = type_names(cfg, &prog);
     let cx = emit_cx(cfg, &lowered, &names, &tn);
     let audit_text = emit::audit_lean(&cx, &lowered);
+    // `DJINN_REPLAY_SHARDS=N`: the replay phase over N threads, the same check (`emit::audit_lean_sharded`)
+    let shards = if replay { replay_shards() } else { None };
+    let audit_text = match shards {
+        Some(_) => emit::audit_lean_sharded(&audit_text).map_err(|e| stage("axiom audit", e))?,
+        None => audit_text,
+    };
     let short: Vec<String> = lowered.iter().flat_map(|d| emit::obligations(&cx, d)).map(|o| o.name).collect();
     // 5b. the lakefile is the generated one, and the implementer's Lean runs nothing beyond elaboration
     check_lean_inputs(cfg).map_err(|e| stage("lean check", e))?;
@@ -2841,7 +2869,12 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let phases: &[&str] = if replay { &["statements", "replay"] } else { &["statements"] };
     for phase in phases {
         let mut cmd = audit_command(cfg, &audit_rel, phase).map_err(|e| stage("axiom audit", e))?;
-        let out = run(&mut cmd, &format!("axiom audit ({phase})"), log).map_err(|e| stage("axiom audit", e))?;
+        let mut what = format!("axiom audit ({phase})");
+        if let (Some(n), true) = (shards, *phase == "replay") {
+            cmd.arg(n.to_string());
+            what = format!("axiom audit (replay, {n} threads: DJINN_REPLAY_SHARDS)");
+        }
+        let out = run(&mut cmd, &what, log).map_err(|e| stage("axiom audit", e))?;
         audit.push_str(&out);
         if !audit.ends_with('\n') {
             audit.push('\n');
