@@ -684,8 +684,10 @@ pub fn runner_main(cfg: &Config) -> Result<String, String> {
     // a plain `workload()` is one point (id 0) returning no size; with points
     // the workload takes the point and returns a size
     let (points, call) = match &cfg.bench_points {
-        Some(ps) if !ps.is_empty() => (ps.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "), format!("Some({krate}::{w}(id as usize) as u64)")),
-        _ => ("0".to_string(), format!("{{ {krate}::{w}(); None }}")),
+        // the workload through an opaque function pointer (`black_box`): never inlined into the timing loop, so nothing of
+        // it is specialised on the point or merged across iterations
+        Some(ps) if !ps.is_empty() => (ps.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "), format!("Some((black_box({krate}::{w} as fn(_) -> _))(id as usize) as u64)")),
+        _ => ("0".to_string(), format!("{{ (black_box({krate}::{w} as fn() -> _))(); None }}")),
     };
     let hash = match output_hash_fn(cfg) {
         Some(h) => format!("Some({h}(id as usize))"),
@@ -702,7 +704,11 @@ use std::hint::black_box;
 use std::sync::{{Arc, Mutex}};
 use std::time::Instant;
 
+// the point id is opaque too (black_box): the optimizer cannot treat repeated calls as one call with a known argument
+// and hoist or fold them out of the timing loop; the result is black_boxed as before. Output BUFFERS are the workload's
+// own (the crate's bench code must black_box what it builds before dropping it: the runner only sees the returned size)
 fn run(id: u64) -> Option<u64> {{
+    let id = black_box(id);
     black_box({call})
 }}
 
@@ -1457,9 +1463,13 @@ fn sync_file(src: &Path, dst: &Path) -> Result<(), String> {
         }
         if dm.is_dir() {
             fs::remove_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        } else {
+            // an earlier copy of a read-only source (the jail's generated proofs are read-only) is read-only
+            // itself: `fs::copy` cannot open it for writing, so replace it instead of writing over it
+            fs::remove_file(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
         }
     }
-    fs::copy(src, dst).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))
+    fs::copy(src, dst).map(|_| ()).map_err(|e| format!("{} -> {}: {e}", src.display(), dst.display()))
 }
 
 /// Mirror the crate's tree under `rel` into `dst_root` (`slot_skip` aside): files copied when changed, entries the
@@ -1997,5 +2007,37 @@ mod tests {
         assert!(r.points[0].unstable_output);
         assert!(paired_measurement(&r, 0.0).unwrap().points[0].unstable_output);
         let _ = fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod sync_file_tests {
+    use super::*;
+    #[test]
+    fn a_read_only_copy_is_replaced() {
+        let d = std::env::temp_dir().join(format!("syncfile-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (src, dst) = (d.join("a.lean"), d.join("b.lean"));
+        fs::write(&src, b"one").unwrap();
+        let mut p = fs::metadata(&src).unwrap().permissions();
+        p.set_readonly(true);
+        fs::set_permissions(&src, p.clone()).unwrap();
+        sync_file(&src, &dst).unwrap();
+        assert!(fs::metadata(&dst).unwrap().permissions().readonly());
+        let mut w = p.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        w.set_readonly(false);
+        fs::set_permissions(&src, w).unwrap();
+        fs::write(&src, b"two, longer").unwrap();
+        fs::set_permissions(&src, p).unwrap();
+        sync_file(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"two, longer");
+        let mut w = fs::metadata(&src).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        w.set_readonly(false);
+        fs::set_permissions(&src, w.clone()).unwrap();
+        fs::set_permissions(&dst, w).unwrap();
+        fs::remove_dir_all(&d).unwrap();
     }
 }
