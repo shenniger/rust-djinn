@@ -51,6 +51,14 @@ pub fn djinn(input: TokenStream) -> TokenStream {
     }
 }
 
+/// `#[djinn::ghost]` on a `struct` or `enum`: a specification-only type (its
+/// fields may be `int`, `Stream<T>`, `TotalMap<K, V>`). It is erased from
+/// the Rust program; the Lean backend defines it (Verus refuses it).
+#[proc_macro_attribute]
+pub fn ghost(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
 /// `djinn::solution!();` in `src/lib.rs`: the `solution` module, read from
 /// the solution directory of the backend the build is for (`djinn/solution`
 /// for Lean, `djinn/verus/solution` for Verus; `Backend::resolve`), with
@@ -243,7 +251,7 @@ fn check_calls(decls: &[Decl], whole: Option<&Program>) -> Option<djinn_syntax::
             S::ForRange { lo, hi, body, .. } | S::ExistsRange { lo, hi, body, .. } => we(lo).or_else(|| we(hi)).or_else(|| body.iter().find_map(ws)),
             S::Exists { body, .. } | S::ForAll { body, .. } => body.iter().find_map(ws),
             S::Any { wherec, .. } => we(wherec),
-            S::Cases(v) => v.iter().find_map(ws),
+            S::Cases(v) | S::Block(v) => v.iter().find_map(ws),
             S::If { cond, then, els } => we(cond).or_else(|| then.iter().find_map(ws)).or_else(|| els.iter().flatten().find_map(ws)),
             S::Implies(c, b) => we(c).or_else(|| ws(b)),
             S::Match { scrutinee, arms } => we(scrutinee).or_else(|| arms.iter().find_map(|a| a.body.iter().find_map(ws))),

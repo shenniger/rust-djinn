@@ -91,6 +91,10 @@ fn check_stmt(s: &Stmt, scope: &Scope, muts: &HashSet<String>, output: Option<&s
             check_expr(wherec, &sc, muts, true)?;
             Ok(sc)
         }
+        StmtKind::Block(v) => {
+            check_block(v, scope, muts, output)?;
+            same()
+        }
         StmtKind::Cases(alts) => {
             for a in alts {
                 check_stmt(a, scope, muts, output)?;

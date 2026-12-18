@@ -80,6 +80,8 @@ pub fn aeneas_type(t: &RType, names: &TypeNames) -> String {
         RType::Bool => "Bool".into(),
         RType::Char => "Char".into(),
         RType::MathInt => "ℤ".into(),
+        RType::Stream(e) => format!("(ℕ → {})", aeneas_type(e, names)),
+        RType::Fun(k, v) => format!("({} → {})", aeneas_type(k, names), aeneas_type(v, names)),
         RType::Seq(e, k) => match k {
             SeqKind::Slice => format!("Aeneas.Std.Slice {}", paren(aeneas_type(e, names))),
             SeqKind::Str => "Aeneas.Std.Str".into(),
@@ -170,6 +172,8 @@ pub fn rust_type(t: &RType) -> String {
         RType::Bool => "bool".into(),
         RType::Char => "char".into(),
         RType::MathInt => "int".into(),
+        RType::Stream(e) => format!("Stream<{}>", rust_type(e)),
+        RType::Fun(k, v) => format!("TotalMap<{}, {}>", rust_type(k), rust_type(v)),
         RType::Seq(e, SeqKind::Vec) => format!("Vec<{}>", rust_type(e)),
         RType::Seq(e, SeqKind::Slice) => format!("&[{}]", rust_type(e)),
         RType::Seq(e, SeqKind::Array(n)) => format!("[{}; {n}]", rust_type(e)),

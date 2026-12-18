@@ -208,7 +208,7 @@ impl Snapshot {
 
 /// Identifiers that never name a macro called in a constraint: the same list
 /// as the macro's (`djinn_syntax::parse::macro_call_end`).
-const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "exists", "any", "cases", "where", "not", "true", "false", "fn", "rel", "lemma", "pub"];
+const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "exists", "any", "cases", "where", "not", "true", "false", "fn", "rel", "lemma", "pub", "vec"];
 
 fn is_ident(u: &str) -> bool {
     let mut c = u.chars();

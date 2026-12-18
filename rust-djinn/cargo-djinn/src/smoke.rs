@@ -867,6 +867,7 @@ impl<'a> Lo<'a> {
                 }
                 Ok(format!("(exists ({}) {})", qvars.join(" "), inner))
             }
+            StmtKind::Block(v) => self.stmts(v),
             StmtKind::Cases(alts) => {
                 let mut v = Vec::new();
                 for a in alts {
@@ -2386,7 +2387,7 @@ fn len_literals(d: &Decl) -> Vec<usize> {
             StmtKind::Constraint(e) => walk_e(e, out),
             StmtKind::ForIn { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::ExistsIn { body, .. } | StmtKind::ExistsRange { body, .. } | StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter().for_each(|x| walk_s(x, out)),
             StmtKind::Any { wherec, .. } => walk_e(wherec, out),
-            StmtKind::Cases(v) => v.iter().for_each(|x| walk_s(x, out)),
+            StmtKind::Cases(v) | StmtKind::Block(v) => v.iter().for_each(|x| walk_s(x, out)),
             StmtKind::If { cond, then, els } => {
                 walk_e(cond, out);
                 then.iter().for_each(|x| walk_s(x, out));

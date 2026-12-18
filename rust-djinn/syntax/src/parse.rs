@@ -157,9 +157,10 @@ pub fn parse_block_full(tokens: TokenStream, features: &Features) -> Result<Bloc
             i = end + 1;
             continue;
         }
-        // the item ends with its body: the first brace group after the keyword
+        // the item ends with its body: the first brace group after the
+        // keyword (or a `;`, for a body-less `#[open]` rel)
         let mut j = kw_pos + 1;
-        while j < tts.len() && is_brace(&tts[j]).is_none() {
+        while j < tts.len() && is_brace(&tts[j]).is_none() && !is_punct(&tts[j], ';') {
             j += 1;
         }
         if j >= tts.len() {
@@ -222,7 +223,7 @@ fn use_imports(t: &syn::UseTree, krate: Option<&str>, out: &mut Vec<(String, Str
 
 /// Identifiers that are never the name of a macro called in a constraint
 /// (`if !(c) { … }` is no call of `if!`).
-const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "exists", "any", "cases", "where", "not", "true", "false", "fn", "rel", "lemma", "pub"];
+const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "exists", "any", "cases", "where", "not", "true", "false", "fn", "rel", "lemma", "pub", "vec"];
 
 /// Is a macro call at `at`: `a::b ! (…)` / `[…]` / `{…}`? The index past its
 /// group. The same rule as `cargo djinn`'s when it fills the calls back in.
@@ -343,9 +344,15 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
             let ty: syn::Type = input.parse()?;
             ret = Some((out_name, ty));
         }
-        let body;
-        syn::braced!(body in input);
-        let body_tokens: TokenStream = body.parse()?;
+        // `;` in place of a body: an `#[open]` rel (checked below)
+        let body_tokens: TokenStream = if input.peek(syn::Token![;]) {
+            input.parse::<syn::Token![;]>()?;
+            TokenStream::new()
+        } else {
+            let body;
+            syn::braced!(body in input);
+            body.parse()?
+        };
         Ok(Header { attrs, vis, name, params_tokens, params: params.into_iter().collect(), ret, body_tokens })
     })
     .parse2(tokens)
@@ -406,8 +413,11 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     let mut ensures = Vec::new();
     let mut decreases = Vec::new();
     let mut total = false;
+    let mut inductive = false;
     let mut override_smoke_test = false;
     let mut weakly_specified = false;
+    let mut abstract_rel = false;
+    let mut assumption = false;
     for attr in &expanded_attrs {
         let path = attr.path().segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         match (path.as_str(), &attr.meta) {
@@ -429,12 +439,15 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
                 }
             }
             ("total", syn::Meta::Path(_)) => total = true,
+            ("inductive", syn::Meta::Path(_)) => inductive = true,
+            ("open", syn::Meta::Path(_)) => abstract_rel = true,
+            ("assume", syn::Meta::Path(_)) => assumption = true,
             ("override_smoke_test", syn::Meta::Path(_)) => override_smoke_test = true,
             ("weakly_specified", syn::Meta::Path(_)) => weakly_specified = true,
             _ => {
                 return Err(Error::new(
                     attr.span(),
-                    "unknown attribute: expected #[requires(..)], #[ensures(..)], #[total], #[decreases(..)], #[override_smoke_test], #[weakly_specified], #[cfg(..)] or #[cfg_attr(..)]",
+                    "unknown attribute: expected #[requires(..)], #[ensures(..)], #[total], #[decreases(..)], #[inductive], #[open], #[assume], #[override_smoke_test], #[weakly_specified], #[cfg(..)] or #[cfg_attr(..)]",
                 ))
             }
         }
@@ -445,10 +458,27 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     if total && kind == Kind::Func {
         return Err(Error::new(span, "`total` applies to rels only; a func is total by construction"));
     }
+    if inductive && kind != Kind::Rel {
+        return Err(Error::new(span, "`inductive` applies to rels only: a fn's relation is what its implementation computes"));
+    }
+    if inductive && (!decreases.is_empty() || total) {
+        return Err(Error::new(span, "an `#[inductive]` rel takes no `#[decreases(..)]` or `#[total]`: it holds exactly where its rules derive it"));
+    }
     if weakly_specified && kind == Kind::Rel {
         return Err(Error::new(span, "`weakly_specified` applies to fns only; a rel is ambiguous by nature"));
     }
     if kind == Kind::Func {
+        fn has_stream(t: &RType) -> bool {
+            match t {
+                RType::Stream(_) | RType::Fun(..) => true,
+                RType::Seq(e, _) | RType::Option(e) => has_stream(e),
+                RType::Result(a, b) | RType::Map(a, b) => has_stream(a) || has_stream(b),
+                _ => false,
+            }
+        }
+        if params.iter().any(|p| has_stream(&p.ty)) || ret.as_ref().map(|(_, t)| has_stream(t)).unwrap_or(false) {
+            return Err(Error::new(name_span, "`Stream` and `TotalMap` are only allowed in `rel` signatures: a `fn` must be implementable"));
+        }
         let uses_int = params.iter().any(|p| p.ty == RType::MathInt) || matches!(&ret, Some((_, RType::MathInt)));
         if uses_int {
             return Err(Error::new(name_span, "`int` is only allowed in `rel` signatures: a `fn` must be implementable, so its types must be Rust types"));
@@ -461,8 +491,19 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     let body_tts: Vec<TokenTree> = header.body_tokens.into_iter().collect();
     let mut warnings = Vec::new();
     let body = parse_stmts_with_features(&body_tts, span, features, &mut warnings)?;
-    if body.is_empty() {
+    if abstract_rel {
+        // a relation left open: `#[open] pub rel r(..);`
+        if kind != Kind::Rel || !body.is_empty() || !body_tts.is_empty() {
+            return Err(Error::new(name_span, "an `#[open]` rel has no body: the specification leaves it open (write `;` in place of `{ .. }`)"));
+        }
+        if !requires.is_empty() || !ensures.is_empty() || !decreases.is_empty() || total || weakly_specified || inductive || assumption {
+            return Err(Error::new(name_span, "an `#[open]` rel takes no other attributes: state what is known of it in an `#[assume]` rel"));
+        }
+    } else if body.is_empty() {
         return Err(Error::new(span, "the body must contain at least one constraint"));
+    }
+    if assumption && (kind != Kind::Rel || !params.is_empty() || ret.is_some() || !requires.is_empty() || !ensures.is_empty() || !decreases.is_empty() || total || inductive) {
+        return Err(Error::new(name_span, "an `#[assume]` rel has no parameters, no output and no other attributes: `#[assume] pub rel name() { … }`"));
     }
 
     let decl = Decl {
@@ -474,6 +515,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         requires,
         ensures,
         total,
+        inductive,
         override_smoke_test,
         weakly_specified,
         decreases,
@@ -490,6 +532,8 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         source,
         tokens: written,
         calls,
+        abstract_rel,
+        assumption,
     };
     if decl.kind == Kind::Rel && !decl.choices().is_empty() {
         return Err(Error::new(name_span, "`any` is for fns: a rel is ambiguous by nature, say `exists`"));
@@ -500,8 +544,8 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
     if !decl.choices().is_empty() && !decl.weakly_specified {
         return Err(Error::new(name_span, format!("`{}` leaves a choice to the implementer (`any`): mark it `#[weakly_specified]`, so that a human reviews it", decl.name)));
     }
-    if decl.is_recursive() && decl.decreases.is_empty() {
-        return Err(Error::new(name_span, format!("`{}` is recursive: give a measure that decreases at every recursive call with `#[decreases(..)]` (mathematical integers, lexicographic)", decl.name)));
+    if decl.is_recursive() && decl.decreases.is_empty() && !decl.inductive {
+        return Err(Error::new(name_span, format!("`{}` is recursive: give a measure that decreases at every recursive call with `#[decreases(..)]` (mathematical integers, lexicographic), or mark the rel `#[inductive]` (the least relation its body is closed under)", decl.name)));
     }
     // a recursive call may hide in a macro call's expansion (`conde!`, say):
     // then the expanded text, which `cargo djinn` reads, settles it
@@ -523,6 +567,39 @@ struct Header {
 }
 
 /// Rust type → `RType`; the bool says whether it was `&mut T`.
+/// The type of a struct or enum field. `Box<T>` is `T` here: a recursive type
+/// needs the box in Rust, and the specification (like Aeneas's model) sees
+/// the value. Elsewhere (signatures) a `Box` is refused as before.
+pub fn convert_field_type(ty: &syn::Type) -> Result<RType> {
+    /// `ty` with every `Box<T>` replaced by `T` (in `Option<Box<T>>` too).
+    fn unbox(ty: &syn::Type) -> syn::Type {
+        match ty {
+            syn::Type::Path(p) if p.qself.is_none() => {
+                if p.path.segments.len() == 1 && p.path.segments[0].ident == "Box" {
+                    if let syn::PathArguments::AngleBracketed(ab) = &p.path.segments[0].arguments {
+                        if let (1, Some(syn::GenericArgument::Type(t))) = (ab.args.len(), ab.args.first()) {
+                            return unbox(t);
+                        }
+                    }
+                }
+                let mut q = p.clone();
+                for seg in q.path.segments.iter_mut() {
+                    if let syn::PathArguments::AngleBracketed(ab) = &mut seg.arguments {
+                        for a in ab.args.iter_mut() {
+                            if let syn::GenericArgument::Type(t) = a {
+                                *t = unbox(t);
+                            }
+                        }
+                    }
+                }
+                syn::Type::Path(q)
+            }
+            other => other.clone(),
+        }
+    }
+    Ok(convert_type(&unbox(ty))?.0)
+}
+
 pub fn convert_type(ty: &syn::Type) -> Result<(RType, bool)> {
     match ty {
         syn::Type::Reference(r) => {
@@ -579,6 +656,8 @@ fn convert_type_noref(ty: &syn::Type) -> Result<(RType, bool)> {
                 "str" => Ok((RType::Seq(Box::new(RType::Int { signed: false, bits: 8 }), SeqKind::Str), false)),
                 "Vec" => Ok((RType::Seq(Box::new(generic(0)?), SeqKind::Vec), false)),
                 "Option" => Ok((RType::Option(Box::new(generic(0)?)), false)),
+                "Stream" => Ok((RType::Stream(Box::new(generic(0)?)), false)),
+                "TotalMap" => Ok((RType::Fun(Box::new(generic(0)?), Box::new(generic(1)?)), false)),
                 "Result" => Ok((RType::Result(Box::new(generic(0)?), Box::new(generic(1)?)), false)),
                 "String" => Ok((RType::Seq(Box::new(RType::Int { signed: false, bits: 8 }), SeqKind::String), false)),
                 "HashMap" => Ok((RType::Map(Box::new(generic(0)?), Box::new(generic(1)?)), false)),
@@ -712,6 +791,12 @@ fn parse_one(tts: &[TokenTree], pos: &mut usize, span: Span, features: &Features
         let body = group_stmts(group, features, warns)?;
         *pos = end + 1;
         return mk(if kw == "for" { StmtKind::ForAll { binders, body } } else { StmtKind::Exists { binders, body } });
+    }
+    // { s1; s2; … }: a block, all of its statements
+    if let Some(g) = is_brace(first) {
+        let body = group_stmts(g, features, warns)?;
+        *pos += 1;
+        return mk(StmtKind::Block(body));
     }
     // cases { s1; s2; … }
     if is_ident(first, "cases") {
@@ -1520,6 +1605,21 @@ fn convert_expr(e: &syn::Expr) -> Result<Expr> {
             }
             mk(ExprKind::Bin(op, Box::new(l), Box::new(r)))
         }
+        // `S { f: e, .. }` and `S { f: e, ..base }`: a struct value
+        S::Struct(st) if st.path.segments.len() == 1 && st.path.segments[0].arguments.is_empty() => {
+            let mut fields = Vec::new();
+            for f in &st.fields {
+                let name = match &f.member {
+                    syn::Member::Named(i) => i.to_string(),
+                    syn::Member::Unnamed(_) => return err("tuple fields are not supported in constructor expressions"),
+                };
+                fields.push((Some(name), convert_expr(&f.expr)?));
+            }
+            if let Some(base) = &st.rest {
+                fields.push((Some("..".into()), convert_expr(base)?));
+            }
+            mk(ExprKind::Variant { enum_name: st.path.segments[0].ident.to_string(), variant: String::new(), fields })
+        }
         S::Struct(st) => {
             let Some((en, v)) = variant_path(&st.path) else {
                 return err("struct literals are written `Enum::Variant { field: value, … }`");
@@ -1546,6 +1646,14 @@ fn convert_expr(e: &syn::Expr) -> Result<Expr> {
         }
         S::Call(c) => {
             if let S::Path(p) = &*c.func {
+                let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                // `Box::new(e)`: the value (specifications describe values, not ownership)
+                if segs.len() == 2 && segs[0] == "Box" && segs[1] == "new" && c.args.len() == 1 {
+                    return convert_expr(&c.args[0]);
+                }
+                if segs.len() == 2 && segs[0] == "TotalMap" && segs[1] == "constant" && c.args.len() == 1 {
+                    return mk(ExprKind::Method(Box::new(Method::MapConst(convert_expr(&c.args[0])?))));
+                }
                 if let Some((en, v)) = variant_path(&p.path) {
                     let mut fields = Vec::new();
                     for a in &c.args {
@@ -1674,7 +1782,11 @@ fn convert_expr(e: &syn::Expr) -> Result<Expr> {
                 "println" | "print" | "eprintln" | "eprint" | "dbg" | "write" | "writeln" | "panic" | "assert" | "assert_eq" | "todo" | "unimplemented" => {
                     err(&format!("`{name}!` is not a constraint: a specification describes values and has no side effects — nothing in it is executed. Printing and I/O belong in a driver function written beside the block in plain Rust (DESIGN.md §7)"))
                 }
-                "format" | "vec" => err(&format!("`{name}!` is not part of the specification vocabulary; state the sequence's length and elements instead (`s.len() == …`, `s[i] == …`), or use a byte-string literal `b\"…\"`")),
+                "vec" => {
+                    let elems = m.mac.parse_body_with(syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated).map_err(|e| Error::new(span, format!("`vec![..]`: {e}")))?;
+                    mk(ExprKind::Method(Box::new(Method::ListLit(elems.iter().map(convert_expr).collect::<Result<_>>()?))))
+                }
+                "format" => err(&format!("`{name}!` is not part of the specification vocabulary; state the sequence's length and elements instead (`s.len() == …`, `s[i] == …`), or use a byte-string literal `b\"…\"`")),
                 _ => err(&format!("`{name}!`: macros are not constraints; a specification is a set of relations over values")),
             }
         }
@@ -1839,6 +1951,16 @@ fn convert_method(m: &syn::ExprMethodCall) -> Result<Expr> {
             return mk(Method::Windows2All { seq, var, pred });
         }
     }
+    // `.clone()`: the value itself
+    if name == "clone" && m.args.is_empty() {
+        return convert_expr(&m.receiver);
+    }
+    if name == "concat" {
+        return match m.receiver.as_ref() {
+            S::Array(a) if m.args.is_empty() => mk(Method::Concat(a.elems.iter().map(convert_expr).collect::<Result<_>>()?)),
+            _ => err("`.concat()` is written `[a, b, ..].concat()`".into()),
+        };
+    }
     let recv = convert_expr(&m.receiver)?;
     mk(match name.as_str() {
         "len" => Method::Len(recv),
@@ -1856,6 +1978,8 @@ fn convert_method(m: &syn::ExprMethodCall) -> Result<Expr> {
         "as_bytes" => Method::AsBytes(recv),
         "get" => Method::MapGet(recv, arg(0)?),
         "contains_key" => Method::ContainsKey(recv, arg(0)?),
+        "set" => Method::MapSet(recv, arg(0)?, arg(1)?),
+
         "rotate_left" => Method::Rotate(true, recv, arg(0)?),
         "rotate_right" => Method::Rotate(false, recv, arg(0)?),
         "wrapping_add" => Method::Wrapping(BinOp::Add, recv, arg(0)?),
@@ -1876,7 +2000,7 @@ fn ambient_type_ok(t: &RType) -> bool {
         RType::Int { .. } | RType::Bool | RType::Char | RType::Named(_) | RType::Unit => true,
         RType::Option(e) => ambient_type_ok(e),
         RType::Result(a, b) => ambient_type_ok(a) && ambient_type_ok(b),
-        RType::MathInt | RType::Seq(..) | RType::Map(..) => false,
+        RType::MathInt | RType::Seq(..) | RType::Map(..) | RType::Stream(_) | RType::Fun(..) => false,
     }
 }
 
@@ -1925,6 +2049,11 @@ fn derives_structural(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+/// `#[ghost]` / `#[djinn::ghost]`: a specification-only type.
+fn is_ghost(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| s.ident == "ghost"))
+}
+
 pub fn collect_types(file: &syn::File) -> Result<TypeDefs> {
     collect_types_with_features(file, &Features::new())
 }
@@ -1947,13 +2076,16 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                     }
                     let fields = match &v.fields {
                         syn::Fields::Unit => vec![],
-                        syn::Fields::Unnamed(u) => u.unnamed.iter().map(|f| convert_type(&f.ty).map(|(t, _)| (None, t))).collect::<Result<Vec<_>>>()?,
-                        syn::Fields::Named(n) => n.named.iter().map(|f| convert_type(&f.ty).map(|(t, _)| (f.ident.as_ref().map(|i| i.to_string()), t))).collect::<Result<Vec<_>>>()?,
+                        syn::Fields::Unnamed(u) => u.unnamed.iter().map(|f| convert_field_type(&f.ty).map(|t| (None, t))).collect::<Result<Vec<_>>>()?,
+                        syn::Fields::Named(n) => n.named.iter().map(|f| convert_field_type(&f.ty).map(|t| (f.ident.as_ref().map(|i| i.to_string()), t))).collect::<Result<Vec<_>>>()?,
                     };
                     variants.push(VariantDef { name: v.ident.to_string(), fields });
                 }
                 if derives_structural(&e.attrs) {
                     t.structural.insert(e.ident.to_string());
+                }
+                if is_ghost(&e.attrs) {
+                    t.ghost.insert(e.ident.to_string());
                 }
                 t.enums.insert(e.ident.to_string(), EnumDef { name: e.ident.to_string(), variants });
             }
@@ -1971,7 +2103,7 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                             if !cfg::attrs_enabled(&f.attrs, features, cfg::CfgScope::Item)? {
                                 continue;
                             }
-                            let (ty, _) = convert_type(&f.ty)?;
+                            let ty = convert_field_type(&f.ty)?;
                             fs.push((f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), ty));
                         }
                         fs
@@ -1992,6 +2124,9 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                 }
                 if derives_structural(&s.attrs) {
                     t.structural.insert(s.ident.to_string());
+                }
+                if is_ghost(&s.attrs) {
+                    t.ghost.insert(s.ident.to_string());
                 }
                 t.structs.insert(s.ident.to_string(), StructDef { name: s.ident.to_string(), fields });
             }
