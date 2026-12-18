@@ -67,6 +67,13 @@ pub fn price_known(model: &str) -> bool {
         || price_overrides().map(|o| o.iter().any(|(k, _)| m.contains(&k.to_lowercase()))).unwrap_or(false)
 }
 
+/// The price `[package.metadata.djinn.prices]` gives the model, if any (an agy run's only estimate: agy reports
+/// tokens, not money, and its models are used through a Google plan whose price is not per token).
+pub fn price_override(model: &str) -> Option<(f64, f64, f64)> {
+    let m = model.to_lowercase();
+    price_overrides()?.into_iter().find(|(k, _)| !m.is_empty() && m.contains(&k.to_lowercase())).map(|(_, v)| v)
+}
+
 fn price_overrides() -> Option<Vec<(String, (f64, f64, f64))>> {
     let text = fs::read_to_string("Cargo.toml").ok()?;
     let doc: toml::Value = toml::from_str(&text).ok()?;
@@ -223,8 +230,88 @@ pub fn summarize_log(path: &PathBuf, model_hint: Option<&str>) -> Usage {
     let (mut acc_in, mut acc_cached, mut acc_out) = (0u64, 0u64, 0u64);
     let mut have_result = false;
     let mut codex_thread: Option<String> = None;
+    // Antigravity (`agy --output-format stream-json`): this run's usage is the sum of its steps' (the `result`
+    // event's is the conversation's, earlier runs of a resumed one included); a response arrives as `text_delta`
+    // fragments of one step
+    let mut agy = false;
+    let (mut agy_in, mut agy_cached, mut agy_out) = (0u64, 0u64, 0u64);
+    let mut agy_text: (Option<u64>, String) = (None, String::new());
     for line in text.lines() {
+        // agy's stderr (merged into the log): a model or agent API failure ends the run with this line
+        if let Some(e) = line.strip_prefix("AGY_ERROR:") {
+            let e = e.trim();
+            let msg = serde_json::from_str::<serde_json::Value>(e).ok().and_then(|v| v["message"].as_str().or_else(|| v["error"].as_str()).map(String::from));
+            u.api_error = Some(msg.unwrap_or_else(|| e.to_string()));
+            continue;
+        }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if let Some(ev) = v["event"].as_str() {
+            agy = true;
+            match ev {
+                "init" => {
+                    if let Some(c) = v["conversation_id"].as_str().filter(|s| !s.is_empty()) {
+                        u.session_id = Some(c.to_string());
+                    }
+                    if let Some(m) = v["init"]["model"].as_str() {
+                        u.model = Some(m.to_string());
+                    }
+                    u.api_error = None;
+                }
+                "step_update" => {
+                    let s = &v["step_update"];
+                    let state = s["state"].as_str().unwrap_or("");
+                    let us = &s["usage"];
+                    if state != "ACTIVE" && us.is_object() {
+                        let cached = us["cache_read_tokens"].as_u64().unwrap_or(0);
+                        agy_in += us["input_tokens"].as_u64().unwrap_or(0) + cached;
+                        agy_cached += cached;
+                        agy_out += us["output_tokens"].as_u64().unwrap_or(0);
+                    }
+                    match s["step_type"].as_str().unwrap_or("") {
+                        "agent_response" => {
+                            let idx = s["step_index"].as_u64();
+                            if agy_text.0 != idx {
+                                agy_text = (idx, String::new());
+                            }
+                            if let Some(t) = s["text_delta"].as_str() {
+                                agy_text.1.push_str(t);
+                            }
+                            if state == "DONE" {
+                                u.turns += 1;
+                                if !agy_text.1.trim().is_empty() {
+                                    *last = agy_text.1.trim_end().to_string();
+                                }
+                            }
+                        }
+                        "tool" if state != "ACTIVE" => {
+                            *tool_calls += 1;
+                            let p = &s["tool_info"]["parameters"];
+                            let name = s["tool_name"].as_str().unwrap_or("");
+                            let what = [p["CommandLine"].as_str(), p["ToolName"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+                            if name.contains("verify") || what.contains("verify") {
+                                *verifies += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "result" => {
+                    u.ended_turn = true;
+                    let r = &v["result"];
+                    if let Some(t) = r["response"].as_str().filter(|t| !t.trim().is_empty()) {
+                        *last = t.trim_end().to_string();
+                    }
+                    // a run the harness stopped is not an API error
+                    if r["status"] != "SUCCESS" && r["finished_reason"] != "interrupted" {
+                        u.api_error = Some(r["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("agy: the run ended with an error").to_string());
+                    } else {
+                        u.api_error = None;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
         if v["type"] == "thread.started" {
             if let Some(t) = v["thread_id"].as_str() {
                 codex_thread = Some(t.to_string());
@@ -393,6 +480,11 @@ pub fn summarize_log(path: &PathBuf, model_hint: Option<&str>) -> Usage {
         u.cached_tokens = acc_cached;
         u.output_tokens = acc_out;
     }
+    if agy {
+        u.input_tokens = agy_in;
+        u.cached_tokens = agy_cached;
+        u.output_tokens = agy_out;
+    }
     if let Some(t) = &codex_thread {
         if let Some((i, c, o, m)) = codex_rollout_usage(t) {
             if i >= u.input_tokens {
@@ -406,10 +498,10 @@ pub fn summarize_log(path: &PathBuf, model_hint: Option<&str>) -> Usage {
         }
     }
     let model = u.model.clone().unwrap_or_else(|| if path.to_string_lossy().contains("codex") { "gpt-5".into() } else { String::new() });
-    if let Some((pi, pc, po)) = price(&model) {
+    if let Some((pi, pc, po)) = if agy { price_override(&model) } else { price(&model) } {
         let uncached = u.input_tokens.saturating_sub(u.cached_tokens) as f64;
         u.est_cost_usd = Some((uncached * pi + u.cached_tokens as f64 * pc + u.output_tokens as f64 * po) / 1e6);
-        u.est_approx = !price_known(&model);
+        u.est_approx = !agy && !price_known(&model);
     }
     u
 }
@@ -988,6 +1080,62 @@ pub fn diff_views(old: &[DeclView], new: &[DeclView]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agy stream-json log (Antigravity CLI 1.6.0's events, the tool list cut): a run with a tool step, then the
+    /// same conversation resumed in another run whose `result` usage is the conversation's total.
+    const AGY_LOG: &str = r#"{"event":"init","conversation_id":"86ab3c1b","init":{"model":"gemini-4-hydrogen-low","cwd":"/j","tools":["run_command"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":2.07,"usage":{"input_tokens":10311,"output_tokens":161,"thinking_tokens":122,"cache_read_tokens":0,"total_tokens":10472}}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":4,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"Arguments":{},"ServerName":"djinn","ToolName":"verify"}}}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":4,"state":"DONE","step_type":"tool","tool_name":"call_mcp_tool","duration_seconds":1.41,"tool_info":{"name":"call_mcp_tool","parameters":{"Arguments":{},"ServerName":"djinn","ToolName":"verify"},"output":"PASS"}}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":5,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls -la"},"error":{"type":"TOOL_ERROR","message":"denied"}}}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":6,"state":"ACTIVE","step_type":"agent_response","text_delta":"All obligations "}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":6,"state":"ACTIVE","step_type":"agent_response","text_delta":"verified."}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":6,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":1.69,"usage":{"input_tokens":2147,"output_tokens":35,"thinking_tokens":24,"cache_read_tokens":8485,"total_tokens":2182}}}
+{"event":"result","result":{"conversation_id":"86ab3c1b","status":"SUCCESS","response":"All obligations verified.\n","duration_seconds":6.87,"num_turns":1,"usage":{"input_tokens":12458,"output_tokens":196,"thinking_tokens":146,"cache_read_tokens":8485,"total_tokens":12654}}}"#;
+
+    #[test]
+    fn agy_logs_are_read() {
+        let dir = std::env::temp_dir().join(format!("djinn-status-agy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("agent.log");
+        fs::write(&log, AGY_LOG).unwrap();
+        let u = summarize_log(&log, None);
+        assert_eq!(u.session_id.as_deref(), Some("86ab3c1b"));
+        assert_eq!(u.model.as_deref(), Some("gemini-4-hydrogen-low"));
+        // the steps' usage: input with the cached part, output with the thinking
+        assert_eq!((u.input_tokens, u.cached_tokens, u.output_tokens), (10311 + 2147 + 8485, 8485, 161 + 35));
+        assert_eq!((u.tool_calls, u.verifies, u.turns), (2, 1, 2));
+        assert!(u.ended_turn && u.api_error.is_none());
+        assert_eq!(u.last_message, "All obligations verified.");
+        // agy reports no money and its models have no list price here: unknown, not a guess
+        assert!(u.cost_usd.is_none() && u.est_cost_usd.is_none(), "{}", u.line());
+        assert!(u.line().contains("cost n/a"));
+        // a resumed run's log: its `result` totals the conversation, the run is its own steps
+        let resumed = r#"{"event":"init","conversation_id":"86ab3c1b","init":{"cwd":"/j"}}
+{"event":"step_update","step_update":{"conversation_id":"86ab3c1b","step_index":8,"state":"DONE","step_type":"agent_response","text_delta":"done\n","usage":{"input_tokens":2303,"output_tokens":61,"thinking_tokens":50,"cache_read_tokens":8583,"total_tokens":2364}}}
+{"event":"result","result":{"conversation_id":"86ab3c1b","status":"SUCCESS","response":"done\n","num_turns":2,"usage":{"input_tokens":17198,"output_tokens":323,"thinking_tokens":229,"cache_read_tokens":25165,"total_tokens":17521}}}"#;
+        fs::write(&log, resumed).unwrap();
+        let u = summarize_log(&log, Some("m"));
+        assert_eq!((u.input_tokens, u.cached_tokens, u.output_tokens), (2303 + 8583, 8583, 61));
+        // still going: the steps so far, no turn end
+        fs::write(&log, AGY_LOG.lines().take(5).collect::<Vec<_>>().join("\n")).unwrap();
+        let u = summarize_log(&log, None);
+        assert!(!u.ended_turn && u.input_tokens == 10311 && u.tool_calls == 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_errors_are_api_errors_but_a_stop_is_not() {
+        let dir = std::env::temp_dir().join(format!("djinn-status-agy-err-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("agent.log");
+        fs::write(&log, "{\"event\":\"init\",\"conversation_id\":\"c1\",\"init\":{}}\nAGY_ERROR: {\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"quota exhausted\"}\n{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"ERROR\",\"error\":\"quota exhausted\",\"finished_reason\":\"error\"}}\n").unwrap();
+        assert_eq!(summarize_log(&log, None).api_error.as_deref(), Some("quota exhausted"));
+        fs::write(&log, "{\"event\":\"init\",\"conversation_id\":\"c1\",\"init\":{}}\n{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"INTERRUPTED\",\"finished_reason\":\"interrupted\"}}\n").unwrap();
+        assert!(summarize_log(&log, None).api_error.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn api_error_cleared_by_a_later_run() {

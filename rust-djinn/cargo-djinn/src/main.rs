@@ -42,7 +42,7 @@ fn usage() -> ExitCode {
                                                statements phase included (sorry, axioms, statement mismatches), but no
                                                kernel replay; report.toml untouched. For intermediate checks: the
                                                harness's own verify always replays
-  implement [--agent codex|claude|omp|custom] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
+  implement [--agent codex|claude|omp|agy|custom] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
             [--limit USD] [--max-budget-usd N] [--args \"...\"] [--prompt TEXT | --prompt-file F] [--prompt-extra F]
             (reuses existing solution/proofs and only completes what is missing; -B starts over)
   agent selection (implement, optimize):
@@ -81,9 +81,9 @@ fn usage() -> ExitCode {
   bench --heldout                              the same over the held-out set (bench_heldout = \"bench::workload_heldout\"),
                                                which optimize never measures; refused from a jail
   optimize (--cycles N | --limit USD) [--min-time S] [--batches K] [--jobs J] [--threshold PCT]
-           [--agent codex|claude|omp] [--model M] [--args \"...\"] [--prompt TEXT]
-           [--postmortem-agent claude|codex|none] [--postmortem-model M] [--postmortem-effort E] [--postmortem-max-turns N]
-           [--ideator-agent claude|codex|none] [--ideator-every K] [--ideator-after-stalls M] [--ideator-model M]
+           [--agent codex|claude|omp|agy] [--model M] [--args \"...\"] [--prompt TEXT]
+           [--postmortem-agent claude|codex|agy|none] [--postmortem-model M] [--postmortem-effort E] [--postmortem-max-turns N]
+           [--ideator-agent claude|codex|agy|none] [--ideator-every K] [--ideator-after-stalls M] [--ideator-model M]
            [--ideator-effort E] [--ideator-max-turns N]
            [--judge default|weighted] [--weights FILE] [--class-slack PCT] [--prompt-extra FILE] [--bench-wrapper CMD]
            [--paired [--rounds N]] [--max-minutes N] [--prompt-template FILE] [--no-history]
@@ -95,7 +95,7 @@ fn usage() -> ExitCode {
                                                is advice) for accept/reject. Exit: 0 accepted, 10 rejected, 11 held,
                                                12 refused (a round is held), 14 interrupted, 5 agent API error, 1 error
   optimize --round --resume [--json] [opts]   continue the round an API error (exit 5) or --max-minutes (exit 14) cut
-                                               short: the same jail and agent session (claude --resume), on the
+                                               short: the same jail and agent session (claude --resume, agy --conversation), on the
                                                credentials given now (--agent-env-file); refused (13) if the checkpoint moved
   optimize pending [--json]                    the held round (exit 11), or none (exit 0)
   optimize accept [--json]                     land the held round: verify its jail against the checkpoint, checkpoint it
@@ -256,12 +256,13 @@ fn main() -> ExitCode {
     let mut no_replay = false;
     let mut show: Option<String> = None;
     let mut side = optimize::Side::default();
-    // `claude|codex|omp`, `none`/`off`
+    // `claude|codex|omp|agy`, `none`/`off`
     let parse_agent = |v: &str| -> Option<Option<agent::Agent>> {
         match v {
             "claude" => Some(Some(agent::Agent::Claude)),
             "codex" => Some(Some(agent::Agent::Codex)),
             "omp" => Some(Some(agent::Agent::Omp)),
+            "agy" | "antigravity" => Some(Some(agent::Agent::Agy)),
             "none" | "off" => Some(None),
             _ => None,
         }
@@ -335,6 +336,7 @@ fn main() -> ExitCode {
                     Ok("claude") => agent::Agent::Claude,
                     Ok("codex") => agent::Agent::Codex,
                     Ok("omp") => agent::Agent::Omp,
+                    Ok("agy" | "antigravity") => agent::Agent::Agy,
                     Ok("custom") => agent::Agent::Custom,
                     _ => return usage(),
                 }
@@ -485,6 +487,9 @@ fn main() -> ExitCode {
     } else if opts.agent == agent::Agent::Custom {
         eprintln!("--agent custom needs --agent-cmd \"CMD ARGS\"");
         return ExitCode::from(2);
+    }
+    if opts.agent == agent::Agent::Agy && opts.limit_usd.is_some() {
+        eprintln!("warning: agy reports tokens, not money: --limit counts only an estimate from a price in [package.metadata.djinn.prices] matching the model (without one its runs count $0)");
     }
     // only `optimize` has subcommands
     match (cmd.as_deref(), sub.as_deref()) {

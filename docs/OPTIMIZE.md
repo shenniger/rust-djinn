@@ -51,7 +51,7 @@ only serves the prompt's timing.
 | `--judge default\|weighted` | the acceptance rule (below) |
 | `--weights FILE` | point classes and weights for the statistics (default: `bench-weights.tsv` in the crate, if present) |
 | `--class-slack PCT` | `--judge weighted`: how much slower a class may be with confidence (default 1%) |
-| `--agent codex\|claude\|omp`, `--model M`, `--effort E`, `--args "..."` | the agent |
+| `--agent codex\|claude\|omp\|agy`, `--model M`, `--effort E`, `--args "..."` | the agent |
 | `--agent-cmd "CMD ARGS"` | a custom agent (see [Agents](#agents-and-credentials)) |
 | `--agent-env KEY=VALUE`, `--agent-env-file FILE` | the agent's credentials and configuration |
 | `--prompt TEXT`, `--prompt-file F` | extra instructions in every round's prompt |
@@ -292,7 +292,7 @@ which an operating-system sandbox around the agent (another user, bubblewrap) cl
 
 ## Agents and credentials
 
-`--agent claude|codex|omp` runs that CLI in the jail with the verifier as an
+`--agent claude|codex|omp|agy` runs that CLI in the jail with the verifier as an
 MCP tool. `--agent-cmd "CMD ARGS"` (which implies `--agent custom`) runs any
 command instead. The command:
 
@@ -460,10 +460,44 @@ Two conditions refuse or discard a resume:
   refuses with exit 13 (stale `checkpoint`).
 - A new round without `--resume` discards the resumable round.
 
-Resuming a session works for `claude` and custom agents. Codex and omp
+Resuming a session works for `claude`, `agy` (its conversation, with
+`--conversation`) and custom agents. Codex and omp
 rounds are continued in a fresh session in the same jail: the recorded
 `session_id` (for Codex, its thread id) is dropped, and so is any session
 when the resume runs another agent than the round did. The start says so.
+
+### Antigravity (`--agent agy`)
+
+`agy` runs headless with its NDJSON event stream: the prompt goes in on its
+standard input as one `stream-json` message (`PROMPT.md.jsonl` beside
+`PROMPT.md`), the events go to `agent.log`. `--no-server` keeps its language
+server, which runs the tools, inside the run's process group. Two files in the
+jail's `.agents/` configure it, rewritten before every start: `mcp_config.json`
+(the djinn server of `.mcp.json`, with a 2-hour tool timeout instead of agy's
+180 s) and `djinn-settings.json` (`--settings`: accept-edits mode, the jail's
+permission list as `command(...)`, `write_file(...)` and `mcp(djinn/*)`
+rules, agy's own terminal sandbox off, the jail trusted). A headless agy
+refuses whatever no rule allows. agy matches a `regex:` rule word by word, so
+a Claude Code pattern with an option anywhere among the arguments
+(`find *-exec*`, `sort *--compress-program*`) becomes one rule per position,
+up to 24 words before the option. `--yolo` passes
+`--dangerously-skip-permissions` (not under `DJINN_NO_LOCAL_RUNS`).
+`--model` takes agy's names (`agy models`), `--effort` its levels; most names
+carry their effort (`gemini-4-neon-high`) and agy refuses a different
+`--effort` with them, so with such a name `--effort` is dropped (a warning
+says so).
+
+agy reports tokens, not money: a round records its tokens and no cost (a price
+in `[package.metadata.djinn.prices]` matching the model gives an estimate,
+which `--limit` then counts). The post-mortem and the ideator run agy
+read-only (no command, edit, MCP tool or web access), bounded by
+`--print-timeout`. agy keeps its sign-in and its conversations under
+`~/.gemini/antigravity-cli` and `~/.config/antigravity`: a sandbox that runs
+it needs both, writable (agy's file tools never read the sign-in, but a shell
+command the permission list allows, `cat`, can: give a sandboxed agent a copy
+of its own), and a resumed round needs the same directory as the
+interrupted run (another account through a copy of that directory works,
+another `$HOME` does not find the conversation).
 
 ## Driving optimize from a scheduler
 

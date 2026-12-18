@@ -332,6 +332,7 @@ else in Djinn needs one: `translate`, `verify`, `status`, `smoke-test` and
 |---|---|---|
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 2.1.259 or later | Claude | `npm install -g @anthropic-ai/claude-code`, or `brew install --cask claude-code` |
 | [Codex CLI](https://github.com/openai/codex) | GPT | `npm install -g @openai/codex`, or `brew install codex` |
+| [Antigravity CLI](https://antigravity.google/docs/cli/reference) (`agy`) | Gemini, Claude (through a Google plan) | the installer on [antigravity.google/docs/install](https://antigravity.google/docs/install), then `agy login` |
 
 An older Claude Code still works, with a warning: it lacks `--permission-prompts
 none`, so a tool call the jail denies may be retried, and a permission host
@@ -356,6 +357,7 @@ Check that the agent answers before handing it a crate:
 ```sh
 claude -p 'say ok'
 codex exec 'say ok'
+agy -p 'say ok'
 ```
 
 Codex is the default; pick per run with `--agent codex` or `--agent claude`.
@@ -363,7 +365,9 @@ Codex is the default; pick per run with `--agent codex` or `--agent claude`.
 (`cargo build`, `cargo check`) and verifying: it may not run the crate's code,
 its tests or benchmarks, or programs of its own on this machine (for setups that
 measure elsewhere; it also overrides `--yolo`). The jail's `CLAUDE.md` says so.
-Codex runs are not restricted by it.
+Codex runs are not restricted by it. `--agent agy` gets the same permission
+list as Claude Code, the ban included, as Antigravity's own `permissions`
+rules (written to the jail's `.agents/djinn-settings.json`).
 The editor plugins use the `djinn.agent` setting or the `AGENT` variable at the
 top of the Neovim config, both `codex` by default.
 

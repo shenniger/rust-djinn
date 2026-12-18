@@ -240,13 +240,42 @@ pub fn fallback(final_message: &str, accepted: bool) -> PostMortem {
     }
 }
 
-/// Assistant text and tool calls of an agent log (Claude stream-json or
-/// Codex JSONL), newest last, at most `max_chars` (the tail).
+/// Assistant text and tool calls of an agent log (Claude stream-json, Codex
+/// JSONL or agy stream-json), newest last, at most `max_chars` (the tail).
 pub fn transcript_digest(log: &Path, max_chars: usize) -> String {
     let Ok(text) = fs::read_to_string(log) else { return String::new() };
     let mut out: Vec<String> = Vec::new();
+    // agy: a response is the `text_delta` fragments of one step
+    let mut agy_text: (Option<u64>, String) = (None, String::new());
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v["event"] == "step_update" {
+            let s = &v["step_update"];
+            let done = s["state"] != "ACTIVE";
+            match s["step_type"].as_str().unwrap_or("") {
+                "agent_response" => {
+                    if agy_text.0 != s["step_index"].as_u64() {
+                        agy_text = (s["step_index"].as_u64(), String::new());
+                    }
+                    agy_text.1.push_str(s["text_delta"].as_str().unwrap_or(""));
+                    if done && !agy_text.1.trim().is_empty() {
+                        out.push(format!("A: {}", agy_text.1.trim()));
+                    }
+                }
+                "tool" if done => {
+                    let p = &s["tool_info"]["parameters"];
+                    let name = s["tool_name"].as_str().unwrap_or("?");
+                    let arg = match (p["ServerName"].as_str(), p["ToolName"].as_str()) {
+                        (Some(srv), Some(t)) => format!("{srv}/{t}"),
+                        _ => ["CommandLine", "AbsolutePath", "TargetFile", "Path", "SearchPath", "Query", "Pattern"].iter().find_map(|k| p[*k].as_str()).unwrap_or("").to_string(),
+                    };
+                    let arg: String = arg.lines().next().unwrap_or("").chars().take(160).collect();
+                    out.push(format!("T: {name} {arg}"));
+                }
+                _ => {}
+            }
+            continue;
+        }
         if v["type"] == "assistant" {
             for c in v["message"]["content"].as_array().into_iter().flatten() {
                 if c["type"] == "text" {
@@ -323,6 +352,22 @@ pub fn tree_diff(pairs: &[(&Path, &Path)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_transcripts_are_digested() {
+        let dir = std::env::temp_dir().join(format!("djinn-pm-agy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("agent.log");
+        std::fs::write(&log, r#"{"event":"init","conversation_id":"c","init":{}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Let me "}}
+{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"verify."}}
+{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"parameters":{"ServerName":"djinn","ToolName":"verify"}}}}
+{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"parameters":{"ServerName":"djinn","ToolName":"verify"},"output":"PASS"}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"./bench --points 1\nmore"}}}}
+"#).unwrap();
+        assert_eq!(transcript_digest(&log, 10_000), "A: Let me verify.\nT: call_mcp_tool djinn/verify\nT: run_command ./bench --points 1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn extracts_json_with_prose_and_fences() {
