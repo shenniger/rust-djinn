@@ -47,6 +47,7 @@ annotations and proofs on the Rust itself.
 - **Checked calls at the glue boundary:** [docs/CHECKED_CALLS.md](docs/CHECKED_CALLS.md)
 - **The kernel audit:** [docs/KERNEL_AUDIT.md](docs/KERNEL_AUDIT.md)
 - **Macros that produce specification (new):** [docs/MACROS.md](docs/MACROS.md)
+- **Stating an operational semantics (inductive rels, ghost types, open rels):** [docs/SPEC_EXTENSIONS.md](docs/SPEC_EXTENSIONS.md)
 
 _Note: This is research code and far from production-ready. Use at your own peril._
 
@@ -187,7 +188,7 @@ with Rust.
 ## This Repository
 
 ```
-docs/              INSTALL.md, FIRST_STEPS.md, OPTIMIZE.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
+docs/              INSTALL.md, FIRST_STEPS.md, OPTIMIZE.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md, SPEC_EXTENSIONS.md
 rust-djinn/        the tools (Cargo workspace)
   syntax/            parser, checks, lowering to Lean and to Verus, emitters
   macros/            the `djinn! { … }` macro

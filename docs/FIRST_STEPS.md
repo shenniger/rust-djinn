@@ -406,12 +406,15 @@ The bodies constrain the output. The forms you will use first:
 | `any x: T where c;` | a value the implementer chooses, within `c` — in a `fn` marked `#[weakly_specified]` (see [ANY.md](ANY.md)) |
 | `#[weakly_specified]` | required on every `fn` that has an `any` or calls one that does: the implementer's choices are reviewed by a human |
 | `use dep::{a, b};`  `dep::name(…)` | a Djinn dependency's declarations, by name: a Cargo dependency whose manifest has `[package.metadata.djinn]` (see [MODULES.md](MODULES.md)) |
+| `#[inductive]` `#[open]` `#[assume]` `#[djinn::ghost]` `Stream<T>` `TotalMap<K, V>` | specification-only extensions for stating an operational semantics: inference rules, ghost state, relations left open (Lean backend; see [SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md)) |
 
 Arguments of a `fn` are Rust types; a `rel` may additionally take `int`, the
 mathematical integers, for indices and counts. Structs with `Vec` fields and
 arrays `[T; N]` work as inputs and outputs (an array's length is part of its
 specification). There is no `Box` and no mutual recursion between `rel`s:
 represent a tree as a flat arena of nodes with indices (`example/shapes`).
+The exceptions are `#[djinn::ghost]` types and `#[inductive]` rels, which
+exist only in the specification ([SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md)).
 
 A partial operation in a constraint (`s[i]` past the end, `x / 0`) still has
 a value in Lean (the type's default, `0`), and the `wf` obligation of a `fn`

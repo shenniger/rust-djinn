@@ -388,6 +388,10 @@ backend handles them.
   `proofs`, `solution` or `lib`.
 - A user type recursive through a field that holds a sequence (its equality
   by contents would need a termination measure).
+- The specification-only extensions of [SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md):
+  `#[inductive]`, `#[open]` and `#[assume]` rels, `vec![..]`,
+  `[..].concat()` and `TotalMap` values. `#[djinn::ghost]` types,
+  `Stream<T>` and `TotalMap<K, V>` have no Verus model either.
 
 A constructor or struct literal whose integer field is computed (`K::V(x +
 1)`) gets the well-formedness obligation that the value fits the field's
