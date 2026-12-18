@@ -45,7 +45,8 @@ jobs:
           - os: ubuntu-22.04
             deps: sudo apt-get update && sudo apt-get install -y opam libgmp-dev libzstd-dev pkg-config m4 patchelf rsync
           - os: macos-15
-            deps: brew install opam gmp zstd rsync
+            # Aeneas's Makefile refuses macOS's own make (3.81): use Homebrew's.
+            deps: brew install opam gmp zstd rsync make && echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
     steps:
