@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Install a prebuilt Aeneas bundle (made by make-prebuilt-aeneas.sh) for djinn.
+#
+#   scripts/install-prebuilt-aeneas.sh BUNDLE.tar.gz [DEST]
+#
+# DEST defaults to tools/aeneas in this checkout, where the examples look.
+# Needs rustup; installs elan if it is missing. Afterwards, nothing has to be
+# compiled: the script installs Charon's pinned nightly, fetches Mathlib from
+# its cache and sets up djinn's shared Lean package cache.
+set -euo pipefail
+
+bundle=$(cd "$(dirname "${1:?usage: $0 BUNDLE.tar.gz [DEST]}")" && pwd)/$(basename "$1")
+checkout=$(cd "$(dirname "$0")/.." && pwd)
+dest=${2:-$checkout/tools/aeneas}
+
+say() { printf '\n== %s\n' "$*"; }
+
+command -v rustup >/dev/null || { echo "rustup is missing: install it from https://rustup.rs first" >&2; exit 1; }
+
+if [ -e "$bundle.sha256" ]; then
+    say "checking the bundle"
+    (cd "$(dirname "$bundle")" && { command -v sha256sum >/dev/null && sha256sum -c "$(basename "$bundle").sha256" || shasum -a 256 -c "$(basename "$bundle").sha256"; })
+fi
+
+if [ -e "$dest" ]; then
+    echo "$dest already exists; remove it or name another destination" >&2
+    exit 1
+fi
+say "unpacking into $dest"
+mkdir -p "$(dirname "$dest")"
+tmp=$(mktemp -d "$(dirname "$dest")/.unpack.XXXXXX")
+tar -C "$tmp" -xzf "$bundle"
+mv "$tmp/aeneas" "$dest"
+rmdir "$tmp"
+# shellcheck disable=SC1091
+. "$dest/PREBUILT"
+
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) here=macos-arm64 ;; Darwin-x86_64) here=macos-x86_64 ;;
+    Linux-x86_64) here=linux-x86_64 ;; Linux-aarch64) here=linux-arm64 ;; *) here=unknown ;;
+esac
+[ "$platform" = "$here" ] || echo "warning: this bundle is for $platform, this machine is $here" >&2
+
+say "installing Rust $rust (for Charon)"
+rustup toolchain install "$rust" --profile minimal --component rustc-dev,llvm-tools,rust-src
+
+if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
+    say "installing elan (Lean's version manager)"
+    curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+fi
+export PATH=$HOME/.elan/bin:$PATH
+
+say "fetching Mathlib from its cache"
+cd "$dest/backends/lean"
+lake exe cache get
+
+say "checking the Aeneas Lean library (should take seconds, not minutes)"
+lake build
+
+say "setting up djinn's shared Lean package cache"
+mkdir -p "$HOME/.cache/djinn"
+if [ -e "$HOME/.cache/djinn/lake-packages" ] && [ -n "$(ls -A "$HOME/.cache/djinn/lake-packages" 2>/dev/null)" ]; then
+    echo "$HOME/.cache/djinn/lake-packages already exists; left as it is"
+else
+    rm -rf "$HOME/.cache/djinn/lake-packages"
+    cp -R "$dest/backends/lean/.lake/packages" "$HOME/.cache/djinn/lake-packages"
+fi
+
+cat > "$dest/env.sh" <<EOF
+export DJINN_CHARON=$dest/charon/bin/charon
+export DJINN_AENEAS=$dest/bin/aeneas
+export DJINN_AENEAS_LEAN=$dest/backends/lean
+EOF
+
+say "done"
+cat <<EOF
+Add this line to your shell profile (~/.bashrc, ~/.zshrc, ...):
+
+  . $dest/env.sh
+
+Then check the installation with:
+
+  cd $checkout/example/sort && cargo djinn verify
+EOF
