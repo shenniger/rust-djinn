@@ -312,7 +312,7 @@ theorem outer_body (data : Aeneas.Std.Slice U8) (level : U8)
     step as ⟨r1, w1, head1, chain1, hpr, hpd, ht, hb, hsize, hsem, hprefix⟩
     obtain ⟨lcost1, dcost1, pd1⟩ := r1
     dsimp only at hpr hpd hsize hsem ⊢
-    try simp only [WP.spec_ok]
+    apply (WP.spec_ok _).mpr
     rw [hfinal]
     refine ⟨⟨hstopbound, ?_, ?_, ?_, hpd, ht, hpr, hb, hsize, hsem⟩, ?_, hprefix⟩
     · intro he

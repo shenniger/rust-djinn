@@ -6,20 +6,21 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-22 04:50:09 UTC"
-unix_time = 1792644609
-duration_secs = 29
+time = "2026-12-08 23:34:04 UTC"
+unix_time = 1796772844
+duration_secs = 9
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:5e38bc3c4ed92615:6
+fnv1a64v2:a76b43de4a8d4d55:6
 8edebe7de3ba7afd djinn/proofs/StrMap.lean
-d071951338c60ed5 djinn/proofs/StrMap/Proofs.lean
-ce83af5416f800b8 djinn/proofs/lake-manifest.json
+90d2b2064dd4bf11 djinn/proofs/StrMap/Proofs.lean
+b4c797f294953fac djinn/proofs/lake-manifest.json
 0a3b5893e6fb13d9 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 cd6d01127eaa385a djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "byte_len"

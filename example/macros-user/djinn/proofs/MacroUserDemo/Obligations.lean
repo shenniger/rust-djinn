@@ -14,6 +14,8 @@ import MacroUserDemo.Proofs
 
 open Aeneas Std
 open MacroUserDemo.Spec
+-- as in Spec: `decide P` on a relation takes the classical instance
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 

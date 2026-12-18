@@ -7,6 +7,8 @@ import StrMap.Vocab
 
 open Aeneas Std
 open StrMap.Spec
+-- as in Spec: `decide P` on a relation takes the classical instance
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 
@@ -46,13 +48,13 @@ axiom has_key.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 axiom has_key.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), has_key_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), has_key_pre m.entries k →
       StrMap.spec.has_key m k ⦃ r => has_key_spec m.entries k r ⦄
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 axiom has_key.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), has_key_pre m.entries k → ∃ r, has_key_spec m.entries k r
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), has_key_pre m.entries k → ∃ r, has_key_spec m.entries k r
 
 /-! ### lookup  (func) -/
 
@@ -67,13 +69,13 @@ axiom lookup.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 axiom lookup.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_pre m.entries k →
       StrMap.spec.lookup m k ⦃ r => lookup_spec m.entries k r ⦄
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 axiom lookup.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_pre m.entries k → ∃ r, lookup_spec m.entries k r
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_pre m.entries k → ∃ r, lookup_spec m.entries k r
 
 /-! ### lookup_next  (func) -/
 
@@ -88,12 +90,12 @@ axiom lookup_next.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 axiom lookup_next.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_next_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_next_pre m.entries k →
       StrMap.spec.lookup_next m k ⦃ r => lookup_next_spec m.entries k r ⦄
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 axiom lookup_next.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_next_pre m.entries k → ∃ r, lookup_next_spec m.entries k r
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_next_pre m.entries k → ∃ r, lookup_next_spec m.entries k r
 
 end StrMap.Obligations

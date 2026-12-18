@@ -26,6 +26,16 @@ djinn! {
         r >= b;
         r == a || r == b;
     }
+
+    // Top-level assurances over the relations, proved from them alone.
+    lemma min_commutes {
+        for a: i32, b: i32, m: i32, n: i32 {
+            min(a, b) == m && min(b, a) == n => m == n;
+        }
+    }
+    lemma clamp_is_an_endpoint_or_x: for x: i32, lo: i32, hi: i32, r: i32 {
+        lo <= hi && clamp(x, lo, hi) == r => r == lo || r == hi || r == x;
+    }
 }
 
 // ------------------------------------------------------------------ a driver

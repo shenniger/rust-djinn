@@ -181,6 +181,10 @@ the implementer's copies in `proofs.rs` start with the same contract):
   inherited from mentioned rels must be resolved here. (Outputs of a user
   type holding a `Vec`/`String`/`HashMap` are compared by contents through
   the generated `djinn_eq_T` in `relations.rs`.)
+- `l.holds` — a `lemma`: `proof fn l_holds() requires l_pre() ensures
+  l_holds_post()`, which unfolds to `l_spec()`, the lemma's body with its
+  binders quantified inside. Proved from the relations alone; a proved
+  lemma may be cited in later proofs, and no relation mentions it.
 - Every pinned `proof fn` states its conclusion as `ensures f_X_post(args)`,
   an `open spec fn` in `relations.rs` next to `f_spec` that unfolds to the
   conjuncts listed in §8; your stub says the same, so proving the body of
@@ -234,8 +238,12 @@ machine integers are compared through `as int`, `int` is `int`, an
 `struct`/`enum` is itself (its sequence fields are read as `s.f@`).
 
 - `for i in lo..hi {{ … }}` is `forall|i: int| lo <= i && i < hi ==> …`;
-  `for x in s {{ … }}` is `forall|x: T| s.contains(x) ==> …`; `some x: T {{ … }}`
-  is `exists|x: T| …`; `cases {{ a; b; }}` is `a || b`; `c => s` is `c ==> s`;
+  `for x in s {{ … }}` is `forall|x: T| s.contains(x) ==> …`; `exists i in
+  lo..hi {{ … }}` and `exists x in s {{ … }}` are the same with `exists` and
+  `&&` (`for x in s: p;` and `exists x in s: p;`, also inside an expression,
+  are the one-constraint forms); `exists x: T {{ … }}` (formerly `some`) is
+  `exists|x: T| …` and `for x: T {{ … }}` is `forall|x: T| …`;
+  `cases {{ a; b; }}` is `a || b`; `c => s` is `c ==> s`;
   `x == if c {{ a }} else {{ b }}` is Verus's `if`.
 - `s[i]` is `s[i]` (an `int` index; a `usize` index is `i as int`),
   `s.len()` is `s.len() as int`, `s[a..b]` is `crate::vocab::slice(s, a, b)`

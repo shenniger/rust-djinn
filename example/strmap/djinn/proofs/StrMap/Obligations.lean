@@ -6,13 +6,16 @@
     helpers, but cannot weaken it: if the type does not match, this file fails
     to elaborate. `Audit.lean` then checks every theorem here, outside the
     reach of `Proofs`: its statement against `Statements.lean`, its proof in
-    the kernel, its axioms against {propext, Classical.choice, Quot.sound}. -/
+    the kernel, its axioms against {propext, Classical.choice, Quot.sound,
+    Djinn.Vocab.platform_64 (the 64-bit target)}. -/
 import StrMap.Spec
 import StrMap.Code.Funs
 import StrMap.Proofs
 
 open Aeneas Std
 open StrMap.Spec
+-- as in Spec: `decide P` on a relation takes the classical instance
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 
@@ -61,14 +64,14 @@ theorem has_key.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem has_key.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), has_key_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), has_key_pre m.entries k →
       StrMap.spec.has_key m k ⦃ r => has_key_spec m.entries k r ⦄ :=
   StrMap.Proofs.has_key.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem has_key.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), has_key_pre m.entries k → ∃ r, has_key_spec m.entries k r :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), has_key_pre m.entries k → ∃ r, has_key_spec m.entries k r :=
   by
   intro m k h_pre_
   have h_impl_ := has_key.impl_correct m k h_pre_
@@ -90,14 +93,14 @@ theorem lookup.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem lookup.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_pre m.entries k →
       StrMap.spec.lookup m k ⦃ r => lookup_spec m.entries k r ⦄ :=
   StrMap.Proofs.lookup.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem lookup.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_pre m.entries k → ∃ r, lookup_spec m.entries k r :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_pre m.entries k → ∃ r, lookup_spec m.entries k r :=
   by
   intro m k h_pre_
   have h_impl_ := lookup.impl_correct m k h_pre_
@@ -119,14 +122,14 @@ theorem lookup_next.unambiguous :
     PANICS, unconditionally on the precondition domain. The bracket `⦃ ⦄` is
     `Aeneas.Std.WP.spec`, which is inhabited only by `ok`. -/
 theorem lookup_next.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_next_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_next_pre m.entries k →
       StrMap.spec.lookup_next m k ⦃ r => lookup_next_spec m.entries k r ⦄ :=
   StrMap.Proofs.lookup_next.impl_correct
 
 /-- Existence for a func is derived mechanically from `impl_correct`
     (the generator writes this proof; the implementer owes nothing). -/
 theorem lookup_next.exists :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_next_pre m.entries k → ∃ r, lookup_next_spec m.entries k r :=
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_next_pre m.entries k → ∃ r, lookup_next_spec m.entries k r :=
   by
   intro m k h_pre_
   have h_impl_ := lookup_next.impl_correct m k h_pre_

@@ -48,6 +48,8 @@ compile`; then `Audit.v` and `rocqchk` check what the proofs assume.
   (`djinn_fuel : nat`): give enough of it (`exists (S (length l))`, say) and
   prove the loop with an invariant over the fuel.
 - `f_exists`: derived from `impl_correct` by djinn; nothing to do.
+- `l_holds`: a `lemma l` holds (`l_spec`), proved from the relations alone; a
+  `fn` or `rel` named in it means its relation, never the implementation.
 
 ## How to prove
 

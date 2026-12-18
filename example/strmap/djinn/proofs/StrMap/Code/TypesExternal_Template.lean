@@ -11,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -23,8 +24,8 @@ set_option maxRecDepth 2048
     Name pattern: [std::collections::hash::map::HashMap]
     Visibility: public -/
 @[rust_type "std::collections::hash::map::HashMap"]
-axiom std.collections.hash.map.HashMap (K : Type) (V : Type) (S : Type) (A :
-  Type) : Type
+axiom std.collections.hash.map.HashMap (K : Type _) (V : Type _) (S : Type _)
+  (A : Type _) : Type
 
 /-- [std::hash::random::RandomState]
     Source: '/rustc/library/std/src/hash/random.rs', lines 35:0-35:22

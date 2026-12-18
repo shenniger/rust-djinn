@@ -432,6 +432,15 @@ fn main() -> std::process::ExitCode {
         });
         exit(status.code().unwrap_or(1));
     };
+    // the features `cargo djinn` expands the selected package under, for the
+    // macros' `#[cfg]` (its build script's `DJINN_ACTIVE_FEATURES`, which
+    // cargo passes to this crate alone, takes precedence as before); only
+    // here, so that no dependency sees this crate's features as its own
+    if env::var_os("DJINN_ACTIVE_FEATURES").is_none() {
+        if let Some(f) = env::var_os("DJINN_EXPAND_FEATURES") {
+            env::set_var("DJINN_ACTIVE_FEATURES", f);
+        }
+    }
     let crate_dir = env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_default();
     let mut cb = Expand { out, crate_dir };
     // rustc's argv: the compiler path, then its arguments

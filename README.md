@@ -79,6 +79,10 @@ implements the function and proves:
 | `max.impl_correct` | the generated Rust returns an output the statements admit, terminates, and never panics |
 | `max.ens_0` | each `#[ensures]` clause follows from the statements, so callers may rely on it |
 
+A `lemma name { … }` beside the functions states a fact about the
+specification as a whole and owes one more obligation, `name.holds`, proved
+from the relations alone; it changes the meaning of nothing.
+
 Note that the first obligation is what makes this a programming language
 rather than a wish list. Because the output is exhaustively specified,
 the LLM gets no say in what the program means. The LLM-generated code never
@@ -178,7 +182,9 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
    then runs `Print Assumptions` and `rocqchk`. The Rocq backend has no agent
    yet: you write its proofs yourself.
 5. `cargo djinn bench` and `cargo djinn optimize` time a workload and
-   hill-climb on it under the verifier.
+   hill-climb on it under the verifier. An outside scheduler can drive it one
+   round at a time and decide each round itself
+   ([docs/OPTIMIZE.md](docs/OPTIMIZE.md)).
 6. `rust-djinn-lsp` shows the proof status after every function in VS Code and
    Neovim, lints with the smoke-test as you type, and runs the commands.
 
@@ -188,7 +194,7 @@ with Rust.
 ## This Repository
 
 ```
-docs/              INSTALL.md, FIRST_STEPS.md, VERUS.md, ROCQ.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
+docs/              INSTALL.md, FIRST_STEPS.md, OPTIMIZE.md, VERUS.md, ROCQ.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md
 rust-djinn/        the tools (Cargo workspace)
   syntax/            parser, checks, lowering to Lean, Verus and Rocq, emitters
   macros/            the `djinn! { … }` macro

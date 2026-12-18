@@ -508,6 +508,7 @@ theorem solve.impl_correct :
     exact (WP.spec_ok _).mpr (least_solve_spec hr.2.2.1.1 (fun x hx => hr.2.2.2 x (hcall x hx)))
   · rename_i hb
     have hr : SearchPost g.val c.val 0 1 false out.val := by simpa [show b = false by simp_all] using hout
+    apply (WP.spec_ok _).mpr
     refine ⟨hg, ?_, fun _ => rfl⟩
     rintro ⟨_, x, hx⟩
     exact False.elim (hr.2.2 ⟨x, hcall x hx⟩)

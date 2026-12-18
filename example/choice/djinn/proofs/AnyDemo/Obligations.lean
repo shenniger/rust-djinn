@@ -6,13 +6,16 @@
     helpers, but cannot weaken it: if the type does not match, this file fails
     to elaborate. `Audit.lean` then checks every theorem here, outside the
     reach of `Proofs`: its statement against `Statements.lean`, its proof in
-    the kernel, its axioms against {propext, Classical.choice, Quot.sound}. -/
+    the kernel, its axioms against {propext, Classical.choice, Quot.sound,
+    Djinn.Vocab.platform_64 (the 64-bit target)}. -/
 import AnyDemo.Spec
 import AnyDemo.Code.Funs
 import AnyDemo.Proofs
 
 open Aeneas Std
 open AnyDemo.Spec
+-- as in Spec: `decide P` on a relation takes the classical instance
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 

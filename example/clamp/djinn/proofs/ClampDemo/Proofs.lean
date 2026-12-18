@@ -125,4 +125,30 @@ theorem count_negative.impl_correct (v : Aeneas.Std.Slice I32)
     cases r <;> exact hr
   · simp [CountInv]
 
+/-! ## obligations added by a later `translate` (specification changed) -/
+
+theorem min_commutes.holds :
+    min_commutes_spec := by
+  refine ⟨trivial, ?_⟩
+  intro a b m n h
+  obtain ⟨hm, _, hnb, hna, hn⟩ := h
+  exact min.unambiguous a b m n hm ⟨trivial, hna, hnb, hn.symm⟩
+
+theorem clamp_is_an_endpoint_or_x.holds :
+    clamp_is_an_endpoint_or_x_spec := by
+  refine ⟨trivial, ?_⟩
+  intro x lo hi r h
+  obtain ⟨_, _, _, hl, hh, hm⟩ := h
+  by_cases hlow : x.val < lo.val
+  · exact Or.inl (Or.inl (hl hlow))
+  by_cases hhigh : x.val > hi.val
+  · exact Or.inl (Or.inr (hh hhigh))
+  exact Or.inr (hm (by omega))
+
+theorem clamp_is_an_endpoint_or_x.wf :
+    clamp_is_an_endpoint_or_x_spec  →
+      ∀ x : I32, ∀ lo : I32, ∀ hi : I32, ∀ r : I32, lo.val ≤ hi.val → (clamp_pre x lo hi) := by
+  intro _ x lo hi _ h
+  exact h
+
 end ClampDemo.Proofs

@@ -36,7 +36,7 @@ theorem has_key.unambiguous :
   simp_all [has_key_spec]
 
 theorem has_key.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), has_key_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), has_key_pre m.entries k →
       StrMap.spec.has_key m k ⦃ r => has_key_spec m.entries k r ⦄ := by
   intro m k hpre
   unfold StrMap.spec.has_key StrMap.solution.has_key std.collections.hash.map.HashMap.contains_key
@@ -52,7 +52,7 @@ theorem lookup.unambiguous :
   simp_all [lookup_spec]
 
 theorem lookup.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_pre m.entries k →
       StrMap.spec.lookup m k ⦃ r => lookup_spec m.entries k r ⦄ := by
   intro m k hpre
   unfold StrMap.spec.lookup StrMap.solution.lookup std.collections.hash.map.HashMap.get core.option.OptionShared0T.copied
@@ -91,7 +91,7 @@ theorem bump_spec (k : U32) :
     simp [this]
 
 theorem lookup_next.impl_correct :
-    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState Global) (k : U32), lookup_next_pre m.entries k →
+    ∀ (m : std.collections.hash.map.HashMap U32 U64 std.hash.random.RandomState alloc.alloc.Global) (k : U32), lookup_next_pre m.entries k →
       StrMap.spec.lookup_next m k ⦃ r => lookup_next_spec m.entries k r ⦄ := by
   intro m k hpre
   simp [lookup_next_pre] at hpre

@@ -208,7 +208,7 @@ impl Snapshot {
 
 /// Identifiers that never name a macro called in a constraint: the same list
 /// as the macro's (`djinn_syntax::parse::macro_call_end`).
-const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "any", "cases", "where", "not", "true", "false", "fn", "rel", "pub"];
+const NOT_MACROS: &[&str] = &["if", "else", "match", "for", "in", "while", "loop", "return", "let", "as", "mut", "ref", "some", "exists", "any", "cases", "where", "not", "true", "false", "fn", "rel", "lemma", "pub"];
 
 fn is_ident(u: &str) -> bool {
     let mut c = u.chars();
@@ -277,16 +277,20 @@ fn hygiene_rename(f: &mut Filled) -> Result<(), (Pos, String)> {
         return Ok(());
     }
     // the header: parameters `( p : T , … )` and the result `-> r :`
-    let kw = u.iter().position(|x| x == "fn" || x == "rel").unwrap_or(0);
-    let params = (kw..u.len()).find(|&i| u[i] == "(" || u[i] == "()").unwrap_or(u.len());
-    let body = (params..u.len()).find(|&i| u[i] == "{").unwrap_or(u.len());
+    let kw = u.iter().position(|x| x == "fn" || x == "rel" || x == "lemma").unwrap_or(0);
+    // a lemma has no header: its body (`{` or `:`) follows its name
+    let lemma = u.get(kw).is_some_and(|x| x == "lemma");
+    let params = if lemma { (kw + 2).min(u.len()) } else { (kw..u.len()).find(|&i| u[i] == "(" || u[i] == "()").unwrap_or(u.len()) };
+    let body = if lemma { params } else { (params..u.len()).find(|&i| u[i] == "{").unwrap_or(u.len()) };
     // binders in the body
     let mut binders = Vec::new();
     let mut i = body;
     while i < u.len() {
         let w = u[i].as_str();
-        if matches!(w, "some" | "any" | "for") {
-            // `some a: T, b: U {`: every binder before the brace
+        if matches!(w, "some" | "exists" | "any" | "for") && i + 1 < u.len() && is_ident(&u[i + 1]) {
+            // `exists a: T, b: U {` / `for a: T, b: U {`: every binder before
+            // the brace; `for a in …` / `exists a in …`: the one before `in`
+            let typed = w != "any";
             let mut j = i + 1;
             let mut expect = true;
             let mut d = 0i32;
@@ -294,9 +298,12 @@ fn hygiene_rename(f: &mut Filled) -> Result<(), (Pos, String)> {
                 match u[j].as_str() {
                     "(" | "[" => d += 1,
                     ")" | "]" => d -= 1,
+                    // commas inside `<…>` belong to a type
+                    "<" if typed => d += 1,
+                    ">" if typed => d -= 1,
                     "{" | ";" if d == 0 => break,
-                    "in" if d == 0 && w == "for" => break,
-                    "," if d == 0 && w == "some" => {
+                    "in" if d == 0 && (w == "for" || w == "exists") => break,
+                    "," if d == 0 && typed => {
                         expect = true;
                         j += 1;
                         continue;
@@ -597,8 +604,13 @@ fn run_in(cfg: &Config, driver: &Path, package: &str, feature_args: &[String], f
         .env("DJINN_EXPAND_OUT", out)
         .env("DJINN_GATE", "off")
         // the features the macros evaluate `#[cfg]` under, also when the
-        // crate's build script does not forward them
-        .env("DJINN_ACTIVE_FEATURES", features)
+        // crate's build script does not forward them; the driver hands them
+        // to the selected package alone (as `DJINN_ACTIVE_FEATURES`): set for
+        // the whole build, they would reach every dependency whose build
+        // script does not forward its own, and a Djinn dependency would
+        // resolve its feature profile from this crate's features
+        .env("DJINN_EXPAND_FEATURES", features)
+        .env_remove("DJINN_ACTIVE_FEATURES")
         .env_remove("RUSTUP_TOOLCHAIN")
         .env_remove("DJINN_VERIFYING")
         .current_dir(&cfg.crate_dir);
@@ -1139,12 +1151,68 @@ mod tests {
     }
 
     #[test]
+    fn hygiene_renames_typed_quantifier_binders() {
+        // `for k: T, m: U {` and `exists m: T {` bind like `some` did; a comma inside `<…>` is a type's
+        let c = Pos(0, 1, 1);
+        let text = "fn f ( k : u32 , m : u8 ) -> r : u32 { __djinn_splice { for k : u32 , m : Map < u8 , u8 > { k == r ; } exists m : u8 { m == r ; } } r >= k ; }";
+        let toks: Vec<&str> = text.split(' ').collect();
+        let open = toks.iter().position(|t| *t == "__djinn_splice").unwrap();
+        let close = toks.len() - 5;
+        let hyg: Vec<u32> = (0..toks.len()).map(|i| if i > open && i < close && matches!(toks[i], "k" | "m") { 7 } else { 0 }).collect();
+        let mut f = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; toks.len()], hygiene: hyg, calls: true, renamed: false, written: String::new(), pieces: vec![] };
+        hygiene_rename(&mut f).unwrap();
+        assert_eq!(f.text(), "fn f ( k : u32 , m : u8 ) -> r : u32 { __djinn_splice { for k_1 : u32 , m_1 : Map < u8 , u8 > { k_1 == r ; } exists m_1 : u8 { m_1 == r ; } } r >= k ; }");
+    }
+
+    #[test]
+    fn hygiene_renames_inside_a_lemma() {
+        let c = Pos(0, 1, 1);
+        let text = "lemma l : for k : u32 { __djinn_splice { exists k : u32 { k == 1 ; } } k == k ; }";
+        let toks: Vec<&str> = text.split(' ').collect();
+        let open = toks.iter().position(|t| *t == "__djinn_splice").unwrap();
+        let close = toks.len() - 5;
+        let hyg: Vec<u32> = (0..toks.len()).map(|i| if i > open && i < close && toks[i] == "k" { 7 } else { 0 }).collect();
+        let mut f = Filled { trace: 0, units: toks.iter().map(|s| s.to_string()).collect(), positions: vec![c; toks.len()], hygiene: hyg, calls: true, renamed: false, written: String::new(), pieces: vec![] };
+        hygiene_rename(&mut f).unwrap();
+        assert_eq!(f.text(), "lemma l : for k : u32 { __djinn_splice { exists k_1 : u32 { k_1 == 1 ; } } k == k ; }");
+    }
+
+    #[test]
     fn calls_are_found_by_the_macro_rule() {
         let u = |s: &str| s.split(' ').map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(call_end(&u("a :: b ! ( x ) ;"), 0), Some(7));
         assert_eq!(call_end(&u("m ! { }"), 0), Some(4));
         assert_eq!(call_end(&u("if ! ( c )"), 0), None);
         assert_eq!(call_end(&u("x ! = y"), 0), None);
+    }
+
+    /// A crate without the driver (`expand = "off"`): its specification is
+    /// `src/spec.rs`, `extra` one more file.
+    fn crate_without_driver(name: &str, spec: &str, extra: (&str, &str)) -> Config {
+        let dir = env::temp_dir().join(format!("djinn-require-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[package.metadata.djinn]\nspec = \"src/spec.rs\"\nexpand = \"off\"\n").unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub mod spec;\npub mod capi;\n").unwrap();
+        fs::write(dir.join("src/spec.rs"), spec).unwrap();
+        fs::write(dir.join("src").join(extra.0), extra.1).unwrap();
+        crate::config::load_config(&dir.join("Cargo.toml")).unwrap()
+    }
+
+    #[test]
+    fn without_the_driver_only_specification_macros_fail() {
+        let spec = "macro_rules! mk { ($n:ident) => { djinn! { pub fn $n(x: u32) -> r: u32 { r == x; } } }; }\ndjinn! { pub fn f(x: u32) -> r: u32 { r == x; } }";
+        // an ordinary helper macro of the glue: nothing to expand
+        let glue = crate_without_driver("glue", spec, ("capi.rs", "macro_rules! op2 { ($n:ident) => { pub extern \"C\" fn $n() {} }; }\nop2!(add);\ncrate::op2!(sub);"));
+        assert_eq!(require(&glue), Ok(()));
+        // a call in the glue of a macro that expands to a `djinn!` block:
+        // part of the specification, which cannot be read without the driver
+        let gen = crate_without_driver("gen", spec, ("capi.rs", "crate::mk!(g);"));
+        let e = require(&gen).unwrap_err();
+        assert!(e.contains("`crate::mk!` is called where it may produce specification"), "{e}");
+        // and so is any call of the crate's own macros in the specification file
+        let own = crate_without_driver("own", &format!("{spec}\nmacro_rules! op2 {{ () => {{}}; }}\nop2!();"), ("capi.rs", ""));
+        assert!(require(&own).unwrap_err().contains("`op2!` is called"));
     }
 
     #[test]

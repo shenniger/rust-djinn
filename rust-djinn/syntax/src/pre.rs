@@ -21,7 +21,7 @@
 //! specification (after their own `_pre`), and relations whose body is
 //! `v == e` (possibly under `if`) or a list of executable constraints
 //! (`for` over ranges and sequences, `if`, `=>`). Not lowered (the function
-//! then gets no `_pre`): `some`/`any`/`cases`/`match` bodies, recursive
+//! then gets no `_pre`): `exists`/`for x: T`/`any`/`cases`/`match` bodies, recursive
 //! relations, `x in range(f)`/`domain(f)`, maps, wrapping/rotate operations,
 //! constants that exceed `i128`, calls into other specification files and
 //! calls that would move a value.
@@ -634,6 +634,18 @@ impl<'a> Lw<'a> {
                     V::Bool(quote! { { let mut __ok = false; for #e in (#st).iter() { if #p { __ok = true; break; } } __ok } })
                 }
             }
+            M::RangeAll { lo, hi, var, pred } | M::RangeAny { lo, hi, var, pred } => {
+                let all = matches!(m, M::RangeAll { .. });
+                let lo = self.int(lo)?;
+                let hi = self.int(hi)?;
+                let k = self.fresh("k");
+                let p = self.with_binder(var, V::Int(quote! { #k }), |s| s.boolean(pred))?;
+                if all {
+                    V::Bool(quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = true; let mut #k = __lo; while #k < __hi { if !(#p) { __ok = false; break; } #k += 1; } __ok } })
+                } else {
+                    V::Bool(quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = false; let mut #k = __lo; while #k < __hi { if #p { __ok = true; break; } #k += 1; } __ok } })
+                }
+            }
             M::Windows2All { seq, var, pred } => {
                 let (st, el) = self.seq(seq)?;
                 let w = self.fresh("w");
@@ -769,6 +781,7 @@ impl<'a> Lw<'a> {
             let r = match d.kind {
                 Kind::Rel => self.inline_rel(d, args),
                 Kind::Func => self.call_fn(d, args),
+                Kind::Lemma => Err(crate::lower::lemma_call(f)),
             };
             self.stack.pop();
             return r.map_err(|m| if m.starts_with("in `") { m } else { format!("in `{f}`: {m}") });
@@ -878,9 +891,9 @@ impl<'a> Lw<'a> {
     }
 
     /// A statement list: `Some(rn)` for a value relation's body (its value),
-    /// `None` for a conjunction. `some x { x == e; .. }` binds `x` to `e`
-    /// (a binder every statement defines before it is used); other `some`s
-    /// are not executable.
+    /// `None` for a conjunction. `exists x { x == e; .. }` binds `x` to `e`
+    /// (a binder every statement defines before it is used); other
+    /// `exists`es are not executable.
     fn body(&mut self, ss: &[Stmt], rn: Option<&str>) -> R<V> {
         let label = syn::Lifetime::new(&format!("'__djinn_b{}", { self.fresh += 1; self.fresh }), Span::call_site());
         let mut out: Vec<TokenStream> = Vec::new();
@@ -905,14 +918,14 @@ impl<'a> Lw<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// `pending`: the `some` binders no equation has given yet, each with the index of the scope
-    /// its `some` opened (an equation inside a nested `some` defines it there: its `let` is
+    /// `pending`: the `exists` binders no equation has given yet, each with the index of the scope
+    /// its `exists` opened (an equation inside a nested `exists` defines it there: its `let` is
     /// emitted in order into the one `out`, and the name must stay visible after the inner body).
     fn body_into(&mut self, ss: &[Stmt], rn: Option<&str>, label: &syn::Lifetime, out: &mut Vec<TokenStream>, value: &mut Option<V>, pending: &mut Vec<(String, RType, usize)>) -> R<()> {
         let mentions = |s: &Stmt, n: &str| s.any_expr(&|e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v == n));
         let expr_mentions = |e: &Expr, n: &str| e.calls_var(n);
         for s in ss {
-            if let StmtKind::Some { binders, body } = &s.kind {
+            if let StmtKind::Exists { binders, body } = &s.kind {
                 let base = pending.len();
                 self.scopes.push(HashMap::new());
                 let scope = self.scopes.len() - 1;
@@ -921,11 +934,11 @@ impl<'a> Lw<'a> {
                 self.scopes.pop();
                 r?;
                 if pending.len() > base {
-                    return Err(format!("`some {}` (an existential not given by an equation)", pending[base..].iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+                    return Err(format!("`exists {}` (an existential not given by an equation)", pending[base..].iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
                 }
                 continue;
             }
-            // `x == e` defines a pending `some` binder
+            // `x == e` defines a pending `exists` binder
             if let StmtKind::Constraint(Expr { kind: ExprKind::Bin(BinOp::Eq, l, r), .. }) = &s.kind {
                 let def = |a: &Expr, b: &Expr| -> Option<usize> {
                     let ExprKind::Var(v) = &a.kind else { return None };
@@ -947,14 +960,14 @@ impl<'a> Lw<'a> {
                             out.push(quote! { let #x: bool = #t; });
                             V::Bool(quote! { #x })
                         }
-                        t => return Err(format!("`some {n}: {}` (only integer and `bool` binders are computed)", crate::types::rust_type(&t))),
+                        t => return Err(format!("`exists {n}: {}` (only integer and `bool` binders are computed)", crate::types::rust_type(&t))),
                     };
                     self.scopes[scope].insert(n, v);
                     continue;
                 }
             }
             if let Some((n, _, _)) = pending.iter().find(|(n, _, _)| mentions(s, n)) {
-                return Err(format!("`some {n}` is used before an equation gives it"));
+                return Err(format!("`exists {n}` is used before an equation gives it"));
             }
             match rn {
                 Some(rn) if mentions(s, rn) => {
@@ -1101,23 +1114,34 @@ impl<'a> Lw<'a> {
                 let arms = arms.into_iter().map(|(p, t)| quote! { #p => #t, });
                 quote! { (match #scrut { #(#arms)* #[allow(unreachable_patterns)] _ => return ::core::option::Option::None, }) }
             }
-            StmtKind::ForRange { var, lo, hi, body } => {
+            StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
+                let all = matches!(&s.kind, StmtKind::ForRange { .. });
                 let lo = self.int(lo)?;
                 let hi = self.int(hi)?;
                 let i = self.fresh(var);
                 let b = self.with_binder(var, V::Int(quote! { #i }), |s| s.stmts(body))?;
-                quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = true; let mut #i = __lo; while #i < __hi { if !(#b) { __ok = false; break; } #i += 1; } __ok } }
+                if all {
+                    quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = true; let mut #i = __lo; while #i < __hi { if !(#b) { __ok = false; break; } #i += 1; } __ok } }
+                } else {
+                    quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = false; let mut #i = __lo; while #i < __hi { if #b { __ok = true; break; } #i += 1; } __ok } }
+                }
             }
-            StmtKind::ForIn { var, seq, body } => {
+            StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
+                let all = matches!(&s.kind, StmtKind::ForIn { .. });
                 let (st, el) = self.seq(seq)?;
                 let e = self.fresh(var);
                 let b = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.stmts(body))?;
-                quote! { { let mut __ok = true; for #e in (#st).iter() { if !(#b) { __ok = false; break; } } __ok } }
+                if all {
+                    quote! { { let mut __ok = true; for #e in (#st).iter() { if !(#b) { __ok = false; break; } } __ok } }
+                } else {
+                    quote! { { let mut __ok = false; for #e in (#st).iter() { if #b { __ok = true; break; } } __ok } }
+                }
             }
-            StmtKind::Some { .. } => match self.body(std::slice::from_ref(s), None)? {
+            StmtKind::Exists { .. } => match self.body(std::slice::from_ref(s), None)? {
                 V::Bool(t) => t,
                 _ => unreachable!(),
             },
+            StmtKind::ForAll { binders, .. } => return Err(format!("`for {}: …` (every value of a type)", binders.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
             StmtKind::Any { .. } => return Err("`any` (an implementer's choice)".into()),
             StmtKind::Cases(_) => return Err("`cases`".into()),
         })
@@ -1372,12 +1396,15 @@ mod tests {
     fn unlowerable() {
         // an existential in a relation's body
         let src = "djinn! {
-                pub rel has_zero(s: &[u8]) { some i: int { 0 <= i < s.len(); s[i] == 0; } }
+                pub rel has_zero(s: &[u8]) { exists i: int { 0 <= i < s.len(); s[i] == 0; } }
                 #[requires(has_zero(s))]
                 pub fn f(s: &[u8]) -> r: u8 { r == 0; }
             }";
         let e = pre(src, "f").unwrap_err();
-        assert!(e.contains("some"), "{e}");
+        assert!(e.contains("exists"), "{e}");
+        // every value of a type: not executable
+        let e = pre("djinn! { pub rel small(s: &[u8]) { for x: u8 { x <= 255; } } #[requires(small(s))] pub fn f(s: &[u8]) -> r: u8 { r == 0; } }", "f").unwrap_err();
+        assert!(e.contains("`for x: …`"), "{e}");
         // a recursive relation
         let src = "djinn! {
                 #[requires(0 <= n <= a.len())]
@@ -1433,6 +1460,20 @@ mod tests {
         assert!(s.contains("matches !") && s.contains("as_ref") && s.contains("as_bytes"), "{s}");
     }
 
+    #[test]
+    fn quantifier_sugar_preconditions() {
+        let src = "djinn! {
+            #[requires(a.len() == b.len() && a.len() == h.len())]
+            #[requires(for x in a: x >= 0)]
+            #[requires(for i in 0..a.len(): h[i] => a[i] == b[i])]
+            #[requires(exists i in 0..a.len(): a[i] == 0)]
+            #[requires(for i in 0..=a.len(): i <= a.len())]
+            pub fn f(a: &[i64], b: &[i64], h: &[bool]) -> r: bool { r == true; }
+        }";
+        let s = pre(src, "f").unwrap();
+        assert!(s.contains("for __djinn_e") && s.contains("while __djinn_k"), "{s}");
+    }
+
     fn comp(src: &str, f: &str) -> R<String> {
         let p = prog(src);
         let d = p.decls.iter().find(|d| d.name == f).unwrap().clone();
@@ -1461,8 +1502,8 @@ mod tests {
         assert!(s.contains("Ok (id (x))") && !s.contains("'found"), "{s}");
         assert!(comp(src, "put").unwrap().contains("Result < () ,"));
         // not executable: neither companion
-        let e = comp("djinn! { pub rel z(s: &[u8]) { some i: int { 0 <= i < s.len(); s[i] == 0; } } #[requires(z(s))] pub fn f(s: &[u8]) -> r: u8 { r == 0; } }", "f").unwrap_err();
-        assert!(e.contains("some"), "{e}");
+        let e = comp("djinn! { pub rel z(s: &[u8]) { exists i: int { 0 <= i < s.len(); s[i] == 0; } } #[requires(z(s))] pub fn f(s: &[u8]) -> r: u8 { r == 0; } }", "f").unwrap_err();
+        assert!(e.contains("exists"), "{e}");
         // a taken name
         let e = comp("djinn! { #[requires(x > 0)] pub fn g(x: u8) -> r: u8 { r == x; } pub fn g_checked(x: u8) -> r: u8 { r == x; } }", "g").unwrap_err();
         assert!(e.contains("g_checked"), "{e}");

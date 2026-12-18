@@ -6,20 +6,21 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-21 23:45:56 UTC"
-unix_time = 1792626356
-duration_secs = 36
+time = "2026-12-08 23:18:14 UTC"
+unix_time = 1796771894
+duration_secs = 22
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:e9abaf596568a850:6
+fnv1a64v2:abe0b4b474754bd0:6
 927ac7b73fbfbbff djinn/proofs/Lz77.lean
-7585f6850e5769bf djinn/proofs/Lz77/Proofs.lean
-c0044527d82e96dc djinn/proofs/lake-manifest.json
+18c1997aaa8a4e29 djinn/proofs/Lz77/Proofs.lean
+eb0a25beaeeb4730 djinn/proofs/lake-manifest.json
 d9248a23de664456 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 319f2e1312404f52 djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "copies"
@@ -73,7 +74,7 @@ kind = "rel"
 implemented = true
 ok = true
 uses = []
-tokens = "# [ decreases ( ts . len () ) ] pub rel decode ( ts : & [ Token ] ) - > s : Vec < u8 > { if ts . is_empty () { s . is_empty () ; } else { some p : Vec < u8 > { decode ( ts [ . . ts . len () - 1 ] ) = = p ; match ts [ ts . len () - 1 ] { Token : : Lit ( ch ) = > { s . len () = = p . len () + 1 ; s [ . . p . len () ] = = p ; s [ p . len () ] = = ch ; } Token : : Match { dist , len } = > { 1 < = dist < = p . len () ; 1 < = len ; s . len () = = p . len () + len ; s [ . . p . len () ] = = p ; for k in p . len () . . s . len () { s [ k ] = = s [ k - dist ] ; } } } } } }"
+tokens = "# [ decreases ( ts . len () ) ] pub rel decode ( ts : & [ Token ] ) - > s : Vec < u8 > { if ts . is_empty () { s . is_empty () ; } else { exists p : Vec < u8 > { decode ( ts [ . . ts . len () - 1 ] ) = = p ; match ts [ ts . len () - 1 ] { Token : : Lit ( ch ) = > { s . len () = = p . len () + 1 ; s [ . . p . len () ] = = p ; s [ p . len () ] = = ch ; } Token : : Match { dist , len } = > { 1 < = dist < = p . len () ; 1 < = len ; s . len () = = p . len () + len ; s [ . . p . len () ] = = p ; for k in p . len () . . s . len () { s [ k ] = = s [ k - dist ] ; } } } } } }"
 
 [decl.obligations]
 wf = "proved"
@@ -84,7 +85,7 @@ kind = "rel"
 implemented = true
 ok = true
 uses = ["ismatch"]
-tokens = "# [ requires ( 0 < = n < = s . len () ) ] # [ ensures ( 0 < = k < = n ) ] # [ decreases ( n ) ] pub rel mincost ( n : int , s : & [ u8 ] ) - > k : int { if n = = 0 { k = = 0 ; } else { k < = 1 + mincost ( n - 1 , s ) ; for l in MINLEN . . MAXLEN + 1 { for d in 1 . . WINDOW + 1 { ismatch ( s , s . len () - n , d , l ) = > k < = 1 + mincost ( n - l , s ) ; } } cases { k = = 1 + mincost ( n - 1 , s ) ; some l : int , d : int { ismatch ( s , s . len () - n , d , l ) ; k = = 1 + mincost ( n - l , s ) ; } } } }"
+tokens = "# [ requires ( 0 < = n < = s . len () ) ] # [ ensures ( 0 < = k < = n ) ] # [ decreases ( n ) ] pub rel mincost ( n : int , s : & [ u8 ] ) - > k : int { if n = = 0 { k = = 0 ; } else { k < = 1 + mincost ( n - 1 , s ) ; for l in MINLEN . . MAXLEN + 1 { for d in 1 . . WINDOW + 1 { ismatch ( s , s . len () - n , d , l ) = > k < = 1 + mincost ( n - l , s ) ; } } cases { k = = 1 + mincost ( n - 1 , s ) ; exists l : int , d : int { ismatch ( s , s . len () - n , d , l ) ; k = = 1 + mincost ( n - l , s ) ; } } } }"
 
 [decl.obligations]
 ens_0 = "proved"

@@ -107,7 +107,7 @@ nvim -u ../../editors/nvim/djinn.lua src/spec.rs             # the demo configur
 
 ### The status at every function
 
-After each `fn` and `rel`, you'll see the proof status, taken from the last
+After each `fn`, `rel` and `lemma`, you'll see the proof status, taken from the last
 verification and kept current: green `✓ ok`, grey `unverified`,
 `changed since verification` once you edit a function, and red when the
 smoke-test found something. In VS Code it is drawn after the line; in Neovim
@@ -234,6 +234,11 @@ after cycles without progress, it banks ideas with evidence, and the next
 cycles get one each as a suggested direction. Finished cycles' build output
 is removed, except the newest `DJINN_KEEP_JAIL_BUILDS` (default 2).
 
+[OPTIMIZE.md](OPTIMIZE.md) is the reference: the acceptance rules and the
+statistics behind them, custom agents and credentials, bench backends, and
+`optimize --round --defer` with `optimize accept` / `reject`. These let a
+scheduler of your own run one round at a time and decide on each.
+
 ### Leaving a choice to the implementer: `any`
 
 Normally every `fn` is unambiguous: you decide *what* is computed and the
@@ -279,6 +284,49 @@ The full semantics, including choices inside `for` loops and in callers, are
 in [ANY.md](ANY.md). `example/choice` and the compression levels of
 `example/gzip` use `any`.
 
+## Lemmas: top-level assurances
+
+A `lemma` states something the verifier must confirm about the specification
+as a whole. It is a named proposition in the constraint language, with no
+parameters and no attributes: its variables are bound by `for x: T`, its
+hypotheses are written with `=>`.
+
+```rust
+djinn! {
+    pub fn min(a: i32, b: i32) -> r: i32 { r <= a; r <= b; r == a || r == b; }
+
+    lemma min_commutes {
+        for a: i32, b: i32, m: i32, n: i32 {
+            min(a, b) == m && min(b, a) == n => m == n;
+        }
+    }
+    lemma min_is_an_argument: for a: i32, b: i32, m: i32 { min(a, b) == m => m == a || m == b; }
+}
+```
+
+The one-statement form `lemma name: statement` takes any statement, the
+quantifiers' colon forms included (`lemma l: for i in 0..n: p;`). A lemma
+compiles into exactly one obligation, `min_commutes.holds`, proved from the
+relations alone (and `min_commutes.wf` when its body has partial operations
+or calls a `fn` with a precondition). A `fn` or `rel` named in a lemma means
+its relation, never its implementation; a plain Rust function of the file
+means its code, as in any constraint. A call means "some output of the
+relation", so to speak about every output, name it in a hypothesis, as
+`min(a, b) == m` above does.
+
+A lemma changes nothing: no function means anything different, and an
+ambiguous function stays ambiguous, lemma or not. It is not callable from a
+`fn`, `rel` or another lemma (that would make it an assumption); a proof may
+cite it. The smoke-test checks it as you type and reports a counterexample
+when it is false.
+
+Use lemmas for the few top-level assurances a reader of the specification
+wants stated in one place: a property that mentions two instances of one
+relation (injectivity, commutativity), or that ties declarations together
+which should stay independent. Do not use them to restate what an `ensures`
+already says, or to pile up facts the implementation does not need: each
+one is a proof the agent must produce and you must read.
+
 ## Reference: The command line
 
 Everything the editor does is a `cargo djinn` subcommand, run in the crate
@@ -296,7 +344,7 @@ The ones you will use:
 | `cargo djinn implement [--agent codex\|claude] [--limit USD]` | runs the agent until every obligation checks; reuses what already passes, `-B` starts over, `--background` returns at once and `status` follows the job |
 | `cargo djinn verify` | the whole chain: `cargo build`, Charon, Aeneas, the Lean build, the axiom audit (with `--backend verus`: `cargo build`, the audit of the implementer's files, Verus — see [VERUS.md](VERUS.md)); every run writes `djinn/report.toml` |
 | `cargo djinn translate` | regenerates the Lean specification, obligations and the agent's guide without verifying (with `--backend verus`: the Verus relations, the pinned obligations, the mirrored modules and the guide; new proof stubs are appended to `proofs.rs`, untouched ones refreshed) |
-| `cargo djinn bench` / `optimize` | see above |
+| `cargo djinn bench` / `optimize` | see above and [OPTIMIZE.md](OPTIMIZE.md); `optimize --round [--defer]`, `optimize accept \| reject \| pending` for a scheduler |
 | `cargo djinn clean [--list \| --restore [ID]]` | sets the implementation and proofs aside under `.djinnscratch/backup/`, lists the backups, or brings one back and verifies it |
 | `cargo djinn guide` | prints the guide the agent is given |
 
@@ -305,6 +353,7 @@ The ones you will use:
 ```
   func clamp            unambiguous ✓   impl drafted   impl_correct ✓   [exists ✓]   → ok
   func abs              unambiguous ✓?  impl drafted   impl_correct ✓?  [exists ✓?]   → CHANGED since verification — re-run verify
+  lemma min_commutes     [holds ✓]   → ok
   funcs implemented and fully verified: 4/5
 ```
 
@@ -329,9 +378,12 @@ The bodies constrain the output. The forms you will use first:
 | `r == e;`  `lo <= r <= hi;` | equality, chained comparisons |
 | `cond => stmt;` | the statement holds when the condition does |
 | `if c { … } else { … }` | both branches are statements |
-| `for x in list { … }`  `for i in 0..n { … }` | the body holds for every element or index |
+| `for x in list { … }`  `for i in 0..n { … }` | the body holds for every element or index (`lo..=hi` includes `hi`) |
+| `for x in list: pred;`  `exists x in list { … }`  `exists i in 0..n: pred;` | the colon form is the block form with one constraint; `exists`: the body holds for some element or index |
+| `#[requires(for x in list: pred)]`  `r == exists i in 0..n: pred;` | a quantifier as an expression (in an attribute or inside a constraint): its body runs to the end of the expression, parenthesize to end it earlier |
 | `x in list`  `x not in list` | membership |
-| `some k: int { … }` | there is a `k` for which the statements hold (an unnamed intermediate) |
+| `exists k: int { … }` | there is a `k` for which the statements hold (an unnamed intermediate); `some k: int { … }` is the old spelling, accepted with a deprecation warning |
+| `for x: u8 { … }` | the statements hold for every value `x` of the type |
 | `match e { Pat(a) => { … } _ => { false; } }` | case analysis on an enum or `Option` |
 | `v.iter().filter(\|y\| y < 0).count()` | the Rust idioms the verifier knows models for |
 | `a & b`  `a \| b`  `a ^ b` | bitwise and, or, xor of non-negative integers |
@@ -345,6 +397,7 @@ The bodies constrain the output. The forms you will use first:
 | `u32::MAX`  `i8::MIN`  `u16::BITS`  `usize::MAX` | integer bounds (`usize`'s width is left open: 32 or 64 bits) |
 | `old(v)` | the entry value of a `&mut` parameter |
 | `#[requires(…)]` `#[ensures(…)]` | precondition; a consequence exported to callers and proved from the body |
+| `lemma name { … }`  `lemma name: stmt` | a fact about the specification, proved from the relations alone (`name.holds`); not callable |
 | `pub rel name(…) -> r: T { … }` | a relation: used by `fn`s, never implemented, may be ambiguous |
 | `#[decreases(e)]` `#[total]` | termination measure of a recursive `rel`; ask for its existence proof |
 | `#[override_smoke_test]` | skip the smoke-test for this declaration, when its bounded search cannot reach it (a 288-element table, say) |

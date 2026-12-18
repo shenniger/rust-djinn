@@ -6,13 +6,14 @@
 //!                      is verified (some `fn` not implemented yet), 1 otherwise
 //! implement [opts]     run Claude Code or Codex in a jail against the verifier
 //! status               declarations implemented/proved, agent jobs, cost
+//! optimize [opts]      hill-climb on the workload; --round [--defer] for one round, accept|reject|pending for a held one
 //! clean                archive solution + proofs in .djinnscratch/backup/, remove the derived files
 //! clean --restore [ID] bring a backup (from `clean` or `-B`) back and verify it
 //! guide                print GUIDE.md
 //! mcp --jail DIR       the MCP server the agents call (internal)
 
 use cargo_djinn::config::{load_config_with_features, Backend};
-use cargo_djinn::{agent, bench, guide, mcp, optimize, smoke, status, verify};
+use cargo_djinn::{agent, bench, guide, held, mcp, optimize, smoke, status, verify};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -42,17 +43,42 @@ fn usage() -> ExitCode {
                                                statements phase included (sorry, axioms, statement mismatches), but no
                                                kernel replay; report.toml untouched. For intermediate checks: the
                                                harness's own verify always replays
-  implement [--agent codex|claude|omp] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
-            [--limit USD] [--max-budget-usd N] [--args \"...\"] [--prompt TEXT | --prompt-file F]
+  implement [--agent codex|claude|omp|custom] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
+            [--limit USD] [--max-budget-usd N] [--args \"...\"] [--prompt TEXT | --prompt-file F] [--prompt-extra F]
             (reuses existing solution/proofs and only completes what is missing; -B starts over)
-  status [--local]                             declarations implemented/proved per the last report, agent jobs, cost;
-                                               --local also runs the verifier on the files as they are (Verus: slow)
+  agent selection (implement, optimize):
+    --agent-cmd \"CMD ARGS\"                     a custom agent (implies --agent custom): run in the jail, the prompt
+                                               on stdin, its output the transcript; no MCP server, no post-mortem
+    --agent-env KEY=VALUE                      set in the agent's environment (repeatable): credentials, a config dir
+    --agent-env-file FILE                      KEY=VALUE lines, the same (values never logged)
+  status [--local] [--json]                    declarations implemented/proved per the last report, agent jobs, cost;
+                                               --local also runs the verifier on the files as they are (Verus: slow);
+                                               --json: the report, the optimize history, the held round, the jobs
   clean                                        archive solution and proofs in .djinnscratch/backup/<time>/, remove derived files
   clean --restore [ID]                         bring a backup back (the latest, or ID from --list) and verify it
   clean --list                                 the backups and what they hold
   guide
   bench [--min-time S] [--batches K] [--jobs J] time the workload named by [package.metadata.djinn] bench
                                                (with bench_points: every point, J at a time; default 4)
+  bench --json                                 the measurement as JSON (every batch, sizes, output hashes, quality)
+                                               quality: a workload with points whose module defines
+                                               `pub fn quality(id: usize) -> f64`, or prints `djinn-metric POINT NAME
+                                               VALUE [size BYTES]` lines under DJINN_BENCH_METRICS (docs/OPTIMIZE.md)
+  bench --points LIST                          only these of the crate's bench_points (a,b,...), paired or not
+  bench --paired [--against checkpoint|DIR] [--rounds N] [--json]
+                                               the solution against a yardstick runner (the optimize checkpoint's
+                                               solution, or DIR: a solution directory or a crate/jail holding one),
+                                               interleaved on pinned CPUs (N rounds of ABBA, default 3), with the
+                                               paired statistics
+  --unpinned POINTS [--unpinned-rounds N] [--unpinned-warmup W]
+                                               (bench --paired, optimize --paired) also run these points (a,b,...)
+                                               without CPU pinning after the pinned rounds: W rounds dropped (default
+                                               1), then N rounds of ABBA (default 5), reported per point as `unpinned`,
+                                               apart from the pinned rounds and statistics
+  paired-job JOB.json                          run a paired job here, print its result (what a bench wrapper runs remotely)
+  bench --bench-wrapper \"CMD ARGS\"             the bench backend: run the runner as CMD ARGS <runner> <min_time> <batches>
+                                               <jobs> (also DJINN_BENCH_WRAPPER; optimize too); its last stdout line is the report;
+                                               paired: CMD ARGS --djinn-paired-job JOB.json (docs/OPTIMIZE.md)
   bench --heldout                              the same over the held-out set (bench_heldout = \"bench::workload_heldout\"),
                                                which optimize never measures; refused from a jail
   optimize (--cycles N | --limit USD) [--min-time S] [--batches K] [--jobs J] [--threshold PCT]
@@ -60,14 +86,114 @@ fn usage() -> ExitCode {
            [--postmortem-agent claude|codex|none] [--postmortem-model M] [--postmortem-effort E] [--postmortem-max-turns N]
            [--ideator-agent claude|codex|none] [--ideator-every K] [--ideator-after-stalls M] [--ideator-model M]
            [--ideator-effort E] [--ideator-max-turns N]
+           [--judge default|weighted] [--weights FILE] [--class-slack PCT] [--prompt-extra FILE] [--bench-wrapper CMD]
+           [--paired [--rounds N]] [--max-minutes N] [--prompt-template FILE] [--no-history]
            (hill-climb on the workload under the verifier; Ctrl-C reverts to the last known-good state;
             a restart resumes the history: --cycles and --limit count every run; exit 5 on an agent API error;
             a post-mortem after every round, by the round's agent unless --postmortem-agent says otherwise;
-            the ideator is off unless --ideator-agent names one)
+            the ideator is off unless --ideator-agent names one; see docs/OPTIMIZE.md)
+  optimize --round [--defer] [--json] [opts]   exactly one round; --defer: the measured round is HELD (the judge's verdict
+                                               is advice) for accept/reject. Exit: 0 accepted, 10 rejected, 11 held,
+                                               12 refused (a round is held), 14 interrupted, 5 agent API error, 1 error
+  optimize --round --resume [--json] [opts]   continue the round an API error (exit 5) or --max-minutes (exit 14) cut
+                                               short: the same jail and agent session (claude --resume), on the
+                                               credentials given now (--agent-env-file); refused (13) if the checkpoint moved
+  optimize pending [--json]                    the held round (exit 11), or none (exit 0)
+  optimize accept [--json]                     land the held round: verify its jail against the checkpoint, checkpoint it
+                                               (exit 0; 13 refused: stale measurement; 15 nothing held; 1 error)
+  optimize reject [--json]                     discard the held round (exit 0; 15 nothing held)
   smoke-test [--max-len N] [--int-bound B] [--max-examples K] [--timeout S] [--only NAME]
             (bounded symbolic checks of the spec with Z3; never run by other commands)"
     );
     ExitCode::from(2)
+}
+
+/// `cargo djinn bench --json`'s schema name.
+const BENCH_SCHEMA: &str = "cargo-djinn.bench/1";
+
+/// `cargo djinn bench [--paired [--against checkpoint|DIR] [--rounds N]] [--json]`.
+#[allow(clippy::too_many_arguments)]
+fn bench_command(cfg: &cargo_djinn::config::Config, min_time: f64, batches: usize, jobs: usize, paired: Option<(Option<&str>, usize)>, unpinned: Option<bench::UnpinnedJob>, weights: Option<&std::path::Path>, only: Option<Vec<u64>>, json: bool) -> Result<(), String> {
+    if let Some(o) = &only {
+        let all = cfg.bench_points.as_deref().filter(|p| !p.is_empty()).ok_or("--points needs a workload with points (bench_points in [package.metadata.djinn])")?;
+        let unknown: Vec<String> = o.iter().filter(|p| !all.contains(p)).map(|p| p.to_string()).collect();
+        if !unknown.is_empty() {
+            return Err(format!("--points: not among the crate's bench_points: {}", unknown.join(",")));
+        }
+    }
+    let mut say = |s: &str| eprintln!("{s}");
+    let Some((against, rounds)) = paired else {
+        let m = bench::measure_points(cfg, min_time, batches, jobs, only.as_deref(), &mut say)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "schema": BENCH_SCHEMA, "ok": true, "paired": false, "line": m.line(), "measurement": m })).unwrap_or_default());
+        } else {
+            println!("{}", m.line());
+            if m.is_multi() {
+                print!("{}", m.table());
+            }
+        }
+        return Ok(());
+    };
+    // the yardstick: the optimize checkpoint's solution, a solution directory, or a crate / jail holding one
+    let yard = match against.unwrap_or("checkpoint") {
+        "checkpoint" => {
+            let p = optimize::checkpoint_dir(cfg).join("solution");
+            if !p.is_dir() {
+                return Err("no optimize checkpoint to measure against: give --against DIR (a solution directory, or a crate or jail holding one)".into());
+            }
+            p
+        }
+        d => {
+            let d = PathBuf::from(d);
+            let inner = d.join(cfg.sol_rel());
+            if inner.is_dir() {
+                inner
+            } else if d.is_dir() {
+                d
+            } else {
+                return Err(format!("--against {}: not a directory", d.display()));
+            }
+        }
+    };
+    let m = bench::measure_paired(cfg, &yard, &bench::PairedOpts { min_time, batches, rounds, jobs, unpinned, points: only }, &mut say)?;
+    let st = cargo_djinn::stats::compare_paired(&m, optimize::load_weights_from(cfg, weights)?.as_ref());
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "schema": BENCH_SCHEMA, "ok": true, "paired": true, "against": yard, "line": m.line(), "measurement": m, "stats": st })).unwrap_or_default());
+    } else {
+        println!("{}", m.line());
+        print!("{}", m.table());
+        println!("{}", st.line());
+        print!("{}", st.table());
+    }
+    Ok(())
+}
+
+/// `cargo djinn paired-job JOB.json`: the paired protocol here, the result as one JSON line.
+fn paired_job(file: Option<PathBuf>) -> ExitCode {
+    let Some(file) = file else {
+        eprintln!("usage: cargo djinn paired-job JOB.json");
+        return ExitCode::from(2);
+    };
+    let job: bench::PairedJob = match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("{}: {e}", file.display());
+            return ExitCode::from(2);
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("djinn-paired-job-{}", std::process::id()));
+    let r = bench::run_paired_job(&job, &dir, &mut |s| eprintln!("{s}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    match r {
+        Ok(r) => {
+            println!("{}", serde_json::to_string(&r).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -76,24 +202,37 @@ fn main() -> ExitCode {
         args.remove(0);
     }
     let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cargo-djinn"));
+    // `paired-job JOB.json`: run a paired job here and print its result (what a remote bench wrapper runs); no crate
+    if args.first().map(|s| s == "paired-job").unwrap_or(false) {
+        return paired_job(args.get(1).map(PathBuf::from));
+    }
     let mut manifest = PathBuf::from("Cargo.toml");
     let mut cmd: Option<String> = None;
     let mut jail: Option<PathBuf> = None;
     let mut backend: Option<Backend> = None;
     let mut no_default_features = false;
     let mut features_cli: Vec<String> = Vec::new();
-    let mut opts = agent::Opts {
-        agent: agent::Agent::Codex,
-        model: None,
-        yolo: false,
-        background: false,
-        extra_prompt: None,
-        max_budget_usd: None,
-        effort: None,
-        extra_args: Vec::new(),
-        limit_usd: None,
-        from_scratch: false,
-    };
+    let mut opts = agent::Opts::new(agent::Agent::Codex);
+    let mut agent_given = false;
+    let mut sub: Option<String> = None;
+    let mut json = false;
+    let mut round = false;
+    let mut defer = false;
+    let mut judge = optimize::Judge::Default;
+    let mut weights: Option<PathBuf> = None;
+    let mut class_slack = cargo_djinn::stats::CLASS_SLACK;
+    let mut prompt_extra: Option<PathBuf> = None;
+    let mut paired = false;
+    let mut against: Option<String> = None;
+    let mut rounds = 3usize;
+    let mut max_minutes: Option<f64> = None;
+    let mut resume = false;
+    let mut prompt_template: Option<PathBuf> = None;
+    let mut no_history = false;
+    let mut unpinned_points: Option<Vec<u64>> = None;
+    let mut bench_only: Option<Vec<u64>> = None;
+    let mut unpinned_rounds = 5usize;
+    let mut unpinned_warmup = 1usize;
     let mut job_id: Option<String> = None;
     let mut sb = smoke::Bounds::default();
     let mut cycles: Option<usize> = None;
@@ -125,6 +264,18 @@ fn main() -> ExitCode {
         *i += 1;
         args.get(*i).cloned().ok_or_else(usage)
     };
+    // strict numbers: a value that does not parse, or is out of range, is a usage error (exit 2), never a default
+    fn num<T: std::str::FromStr>(flag: &str, v: &str, ok: impl Fn(&T) -> bool, want: &str) -> Result<T, ExitCode> {
+        match v.trim().parse::<T>() {
+            Ok(x) if ok(&x) => Ok(x),
+            _ => {
+                eprintln!("{flag} expects {want}, not `{v}`");
+                Err(ExitCode::from(2))
+            }
+        }
+    }
+    let pct = |flag: &str, v: &str| -> Result<f64, ExitCode> { num::<f64>(flag, v.trim().trim_end_matches('%'), |x| x.is_finite() && *x >= 0.0, "a non-negative percentage, e.g. 3 or 3%").map(|x| x / 100.0) };
+    let mut rounds_given = false;
     while i < args.len() {
         match args[i].as_str() {
             "--manifest-path" => manifest = PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
@@ -172,13 +323,105 @@ fn main() -> ExitCode {
             "--ideator-effort" => side.ideator_effort = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
             "--ideator-max-turns" => side.ideator_max_turns = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(40), Err(c) => return c },
             "--agent" => {
+                agent_given = true;
                 opts.agent = match next(&mut i, &args).as_deref() {
                     Ok("claude") => agent::Agent::Claude,
                     Ok("codex") => agent::Agent::Codex,
                     Ok("omp") => agent::Agent::Omp,
+                    Ok("custom") => agent::Agent::Custom,
                     _ => return usage(),
                 }
             }
+            "--agent-cmd" => {
+                opts.agent_cmd = agent::shell_words(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c });
+                if opts.agent_cmd.is_empty() {
+                    eprintln!("--agent-cmd expects a command");
+                    return ExitCode::from(2);
+                }
+            }
+            "--agent-env" => match agent::parse_env_pair(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }) {
+                Ok(kv) => opts.agent_env.push(kv),
+                Err(e) => {
+                    eprintln!("--agent-env: {e}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--agent-env-file" => {
+                let f = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| agent::parse_env_file(&t)) {
+                    Ok(kv) => opts.agent_env.extend(kv),
+                    Err(e) => {
+                        eprintln!("--agent-env-file {f}: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--json" => json = true,
+            "--paired" => paired = true,
+            "--against" => {
+                against = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c });
+                paired = true;
+            }
+            "--max-minutes" => {
+                let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                match v.parse::<f64>() {
+                    Ok(m) if m > 0.0 => max_minutes = Some(m),
+                    _ => {
+                        eprintln!("--max-minutes expects a positive number of minutes");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--resume" => resume = true,
+            "--prompt-template" => prompt_template = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
+            "--no-history" => no_history = true,
+            "--unpinned" => {
+                let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                let pts: Result<Vec<u64>, _> = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::parse::<u64>).collect();
+                match pts {
+                    Ok(p) if !p.is_empty() => unpinned_points = Some(p),
+                    _ => {
+                        eprintln!("--unpinned expects point ids, e.g. --unpinned 3,7");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--points" => {
+                let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                let pts: Result<Vec<u64>, _> = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::parse::<u64>).collect();
+                match pts {
+                    Ok(mut p) if !p.is_empty() => {
+                        p.sort_unstable();
+                        p.dedup();
+                        bench_only = Some(p)
+                    }
+                    _ => {
+                        eprintln!("--points expects point ids, e.g. --points 3,7");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--unpinned-rounds" => unpinned_rounds = match next(&mut i, &args).and_then(|v| num::<usize>("--unpinned-rounds", &v, |n| *n >= 1, "a number of rounds, at least 1")) { Ok(v) => v, Err(c) => return c },
+            "--unpinned-warmup" => unpinned_warmup = match next(&mut i, &args).and_then(|v| num::<usize>("--unpinned-warmup", &v, |_| true, "a number of rounds (0 or more)")) { Ok(v) => v, Err(c) => return c },
+            "--rounds" => {
+                rounds_given = true;
+                rounds = match next(&mut i, &args).and_then(|v| num::<usize>("--rounds", &v, |n| *n >= 1, "a number of rounds, at least 1")) { Ok(v) => v, Err(c) => return c }
+            }
+            "--round" => round = true,
+            "--defer" => defer = true,
+            "--judge" => {
+                judge = match optimize::Judge::parse(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }) {
+                    Some(j) => j,
+                    None => {
+                        eprintln!("--judge expects `default` or `weighted`");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--weights" => weights = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
+            "--class-slack" => class_slack = match next(&mut i, &args).and_then(|v| pct("--class-slack", &v)) { Ok(v) => v, Err(c) => return c },
+            "--prompt-extra" => prompt_extra = Some(PathBuf::from(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
+            "--bench-wrapper" => bench::set_wrapper(agent::shell_words(&match next(&mut i, &args) { Ok(v) => v, Err(c) => return c })),
             "--background" | "--bg" => opts.background = true,
             "-B" | "--from-scratch" | "--reimplement" => opts.from_scratch = true,
             "--yolo" => opts.yolo = true,
@@ -203,11 +446,11 @@ fn main() -> ExitCode {
             "--max-examples" => sb.max_examples = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(20), Err(c) => return c },
             "--timeout" => sb.timeout_ms = match next(&mut i, &args) { Ok(v) => v.parse::<u64>().unwrap_or(10) * 1000, Err(c) => return c },
             "--only" => sb.only = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
-            "--cycles" => cycles = match next(&mut i, &args) { Ok(v) => v.parse().ok(), Err(c) => return c },
-            "--min-time" => min_time = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(5.0), Err(c) => return c },
-            "--batches" => batches = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(5), Err(c) => return c },
-            "--jobs" => jobs = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(4), Err(c) => return c },
-            "--threshold" => threshold = match next(&mut i, &args) { Ok(v) => v.trim_end_matches('%').parse::<f64>().map(|x| x / 100.0).unwrap_or(0.03), Err(c) => return c },
+            "--cycles" => cycles = match next(&mut i, &args).and_then(|v| num::<usize>("--cycles", &v, |_| true, "a number of cycles")) { Ok(v) => Some(v), Err(c) => return c },
+            "--min-time" => min_time = match next(&mut i, &args).and_then(|v| num::<f64>("--min-time", &v, |x| x.is_finite() && *x >= 0.0, "a number of seconds")) { Ok(v) => v, Err(c) => return c },
+            "--batches" => batches = match next(&mut i, &args).and_then(|v| num::<usize>("--batches", &v, |n| *n >= 1, "a number of batches, at least 1")) { Ok(v) => v, Err(c) => return c },
+            "--jobs" => jobs = match next(&mut i, &args).and_then(|v| num::<usize>("--jobs", &v, |n| *n >= 1, "a number of jobs, at least 1")) { Ok(v) => v, Err(c) => return c },
+            "--threshold" => threshold = match next(&mut i, &args).and_then(|v| pct("--threshold", &v)) { Ok(v) => v, Err(c) => return c },
             "--bench" => bench_override = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
             "--heldout" => heldout = true,
             "--prompt-file" => {
@@ -221,10 +464,50 @@ fn main() -> ExitCode {
                 }
             }
             c if cmd.is_none() && !c.starts_with('-') => cmd = Some(c.to_string()),
+            c if cmd.is_some() && sub.is_none() && !c.starts_with('-') => sub = Some(c.to_string()),
             _ => return usage(),
         }
         i += 1;
     }
+    if !opts.agent_cmd.is_empty() {
+        if agent_given && opts.agent != agent::Agent::Custom {
+            eprintln!("--agent-cmd runs a custom agent: it cannot go with --agent {}", opts.agent.name());
+            return ExitCode::from(2);
+        }
+        opts.agent = agent::Agent::Custom;
+    } else if opts.agent == agent::Agent::Custom {
+        eprintln!("--agent custom needs --agent-cmd \"CMD ARGS\"");
+        return ExitCode::from(2);
+    }
+    // only `optimize` has subcommands
+    match (cmd.as_deref(), sub.as_deref()) {
+        (_, None) | (Some("optimize"), Some("accept" | "reject" | "pending")) => {}
+        _ => return usage(),
+    }
+    if against.is_some() && cmd.as_deref() != Some("bench") {
+        eprintln!("--against belongs to `cargo djinn bench --paired` (optimize measures against its checkpoint)");
+        return ExitCode::from(2);
+    }
+    if (round || defer || resume || prompt_template.is_some() || no_history) && (cmd.as_deref() != Some("optimize") || sub.is_some()) {
+        eprintln!("--round, --defer, --resume, --prompt-template and --no-history belong to `cargo djinn optimize`");
+        return ExitCode::from(2);
+    }
+    if unpinned_points.is_some() && (!paired || !matches!(cmd.as_deref(), Some("bench" | "optimize")) || sub.is_some()) {
+        eprintln!("--unpinned belongs to `cargo djinn bench --paired` and `cargo djinn optimize --paired`");
+        return ExitCode::from(2);
+    }
+    if bench_only.is_some() && cmd.as_deref() != Some("bench") {
+        eprintln!("--points belongs to `cargo djinn bench` (optimize always measures every point)");
+        return ExitCode::from(2);
+    }
+    // options that would be ignored: said, not silently dropped
+    if rounds_given && !paired {
+        eprintln!("warning: --rounds applies to paired measurement only (--paired): ignored");
+    }
+    if weights.is_some() && cmd.as_deref() == Some("bench") && !paired {
+        eprintln!("warning: --weights applies to the paired statistics (bench --paired) and to optimize: ignored by an unpaired bench");
+    }
+    let unpinned = unpinned_points.map(|points| bench::UnpinnedJob { points, rounds: unpinned_rounds, warmup: unpinned_warmup });
     let mut cfg = match load_config_with_features(&manifest, backend, no_default_features, &features_cli) {
         Ok(c) => c,
         Err(e) => {
@@ -253,6 +536,28 @@ fn main() -> ExitCode {
     if cfg.is_rocq() && matches!(cmd.as_deref(), Some("implement" | "optimize" | "supervise" | "mcp" | "smoke-test")) {
         eprintln!("error: `cargo djinn {}` is not available for the Rocq backend yet: write the solution under {} and the proofs in {}, and run `cargo djinn verify --backend rocq` (docs/ROCQ.md)", cmd.as_deref().unwrap_or_default(), cfg.sol_rel(), cfg.proof_main_rel());
         return ExitCode::from(2);
+    }
+    // one held round at a time: nothing else may move the checkpoint under it
+    if let Some(what) = match cmd.as_deref() {
+        Some("implement") => Some("implement"),
+        Some("clean") if !list_backups => Some("clean"),
+        _ => None,
+    } {
+        if let Some(msg) = held::pending_refusal(&cfg, what) {
+            eprintln!("{msg}");
+            return ExitCode::from(held::EXIT_PENDING);
+        }
+    }
+    if let Some(p) = &prompt_extra {
+        match std::fs::read_to_string(p) {
+            // implement: appended to the task prompt; optimize re-reads it every round
+            Ok(t) if cmd.as_deref() == Some("implement") => opts.extra_prompt = Some(match opts.extra_prompt.take() { Some(e) => format!("{e}\n\n{t}"), None => t }),
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("--prompt-extra {}: {e}", p.display());
+                return ExitCode::from(2);
+            }
+        }
     }
     let r: Result<bool, String> = match cmd.as_deref() {
         Some("translate") => verify::translate(&cfg, &mut verify::Log::new(true)).map(|_| true),
@@ -294,6 +599,10 @@ fn main() -> ExitCode {
             Ok(report.pass)
         }
         Some("implement") => agent::implement(&cfg, opts, &bin),
+        Some("status") if json => {
+            println!("{}", serde_json::to_string_pretty(&held::status_json(&cfg)).unwrap_or_default());
+            Ok(true)
+        }
         Some("status") => {
             print!("{}", status::status_text_opts(&cfg, local));
             Ok(true)
@@ -316,20 +625,29 @@ fn main() -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(e) => Err(e),
         },
-        Some("bench") => {
-            let mut say = |s: &str| eprintln!("{s}");
-            bench::measure(&cfg, min_time, batches, jobs, &mut say).map(|m| {
-                println!("{}", m.line());
-                if m.is_multi() {
-                    print!("{}", m.table());
-                }
-                true
-            })
-        }
-        Some("optimize") => match optimize::optimize(&cfg, optimize::OptOpts { cycles, min_time, batches, jobs, threshold, agent: opts, side }, &bin) {
-            Ok(code) => return ExitCode::from(code),
+        Some("bench") => match bench_command(&cfg, min_time, batches, jobs, paired.then_some((against.as_deref(), rounds)), unpinned.clone(), weights.as_deref(), bench_only.clone(), json) {
+            Ok(()) => Ok(true),
+            Err(e) if json => {
+                eprintln!("{e}");
+                println!("{}", serde_json::json!({ "schema": BENCH_SCHEMA, "ok": false, "error": e }));
+                return ExitCode::from(1);
+            }
             Err(e) => Err(e),
         },
+        Some("optimize") if sub.as_deref() == Some("pending") => return ExitCode::from(held::pending(&cfg, json)),
+        Some("optimize") if sub.as_deref() == Some("accept") => return ExitCode::from(held::accept(&cfg, json)),
+        Some("optimize") if sub.as_deref() == Some("reject") => return ExitCode::from(held::reject(&cfg, json)),
+        Some("optimize") => {
+            let oo = optimize::OptOpts { cycles, min_time, batches, jobs, threshold, side, round, defer, json, judge, weights, class_slack, prompt_extra, paired, rounds, max_minutes, resume, prompt_template, no_history, unpinned, ..optimize::OptOpts::new(opts) };
+            match optimize::optimize(&cfg, oo, &bin) {
+                Ok(code) => return ExitCode::from(code),
+                Err(e) if json => {
+                    eprintln!("{e}");
+                    return ExitCode::from(held::finish(held::Report::new("round", held::EXIT_ERROR, e, None), true));
+                }
+                Err(e) => Err(e),
+            }
+        }
         Some("mcp") => match jail {
             Some(j) => {
                 mcp::serve(&cfg, &j);

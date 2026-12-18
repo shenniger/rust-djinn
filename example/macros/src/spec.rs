@@ -68,7 +68,7 @@ macro_rules! within_larger {
 /// caller's `k` (macro hygiene, as in Rust): `cargo djinn` renames it apart.
 macro_rules! equal_via_witness {
     ($r:tt, $x:tt) => {
-        djinn::stmts! { some k: u32 { k == $x; $r == k; } }
+        djinn::stmts! { exists k: u32 { k == $x; $r == k; } }
     };
 }
 
@@ -111,7 +111,7 @@ djinn! {
         lo <= x <= hi => r == x;
     }
 
-    // hygiene: the macro's `some k` and the parameter `k` are two names
+    // hygiene: the macro's `exists k` and the parameter `k` are two names
     pub fn echo(k: u32) -> r: u32 {
         equal_via_witness!(r, k);
     }

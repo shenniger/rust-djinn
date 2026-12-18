@@ -7,6 +7,8 @@ import Gzip.Vocab
 
 open Aeneas Std
 open Gzip.Spec
+-- as in Spec: `decide P` on a relation takes the classical instance
+open scoped Classical
 
 set_option maxHeartbeats 1000000
 

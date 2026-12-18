@@ -267,6 +267,17 @@ pub fn obligations(cx: &RocqCx, d: &Lowered) -> Vec<Obligation> {
             generated_proof: None,
         });
     }
+    // a lemma: it holds, from the relations alone (its own `_pre` is `True`
+    // unless a `cfg` keeps one; a dependency's lemma is the dependency's)
+    if d.kind == Kind::Lemma && d.dep.is_none() {
+        let hyp = if d.pre.is_empty() { String::new() } else { format!("{pre}{} -> ", sp(&in_names)) };
+        v.push(Obligation {
+            name: format!("{}.holds", d.name),
+            doc: "GUARANTEE: the lemma holds: a fact about the specification, proved from the\n    relations alone (a `fn` or `rel` named in it means its relation, never an\n    implementation). It is cited, never assumed: no relation mentions it.".into(),
+            statement: format!("{}{hyp}{spec}{}", forall(&ins), sp(&in_names)),
+            generated_proof: None,
+        });
+    }
     for (i, e) in d.ensures.iter().enumerate() {
         v.push(Obligation {
             name: format!("{}.ens_{i}", d.name),

@@ -10,6 +10,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -20,7 +21,7 @@ set_option maxRecDepth 2048
 namespace Lz77
 
 /-- [lz77::spec::Token]
-    Source: 'src/spec.rs', lines 25:0-28:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 @[discriminant isize]
 inductive spec.Token where

@@ -168,6 +168,10 @@ What each kind guarantees (the statements below are the pinned theorems):
 - `f.exists` — realizability: for every input satisfying the preconditions,
   at least one output satisfies the relation. For a `func` the generator
   derives it from `impl_correct`; a `total` rel owes it directly.
+- `l.holds` — a `lemma`: a closed proposition over the relations (`l_spec`,
+  its binders quantified inside), proved from the `_spec`s alone, never
+  from an implementation. Unfold `l_spec` and the relations it names. A
+  proved lemma may be cited in later proofs; no relation mentions it.
 A `func`'s Aeneas model is the stub in `Code/Funs.lean` named below, which
 unfolds to your `solution::f`; its loops become `…_loop…` helpers.
 
@@ -550,7 +554,7 @@ in a scratch file before building a proof on them.
   fact (`j < nodes[j].end`) in the body before the recursive call so the
   termination proof sees it (`example/shapes`).
 - **Threading state.** For a recursive relation whose body is a chain of
-  `some` steps, prove an elimination and an introduction lemma once
+  `exists` steps, prove an elimination and an introduction lemma once
   (`rw [f_spec]`, then peel the `A ∧ (A → B)` layers), a uniqueness lemma
   and a lemma about what the outputs satisfy, all by induction on the
   measure; then each loop proof keeps the invariant "the rest of the
@@ -652,7 +656,7 @@ free. Used from the dependencies:
                     (None, _) => String::new(),
                 }
             }
-            Kind::Rel => String::new(),
+            Kind::Rel | Kind::Lemma => String::new(),
         };
         g.push_str(&format!("- `{}` ({}): `{ns}.Spec.{}_spec`{rust}
 ", d.name.replace('.', "::"), d.kind.word(), d.name));

@@ -73,10 +73,11 @@ djinn/verus/report.toml         the verifier's report
 
 **Relations.** Every `fn` and `rel` becomes two `open spec fn`s over the
 mathematical views of its Rust values: `f_pre(inputs)` and `f_spec(inputs,
-outputs)`. A `&[T]`, `Vec<T>` or `[T; N]` is a `Seq<T>`, machine integers are
+outputs)` (a `lemma` too, with no inputs: `l_pre()` and `l_spec()`). A `&[T]`, `Vec<T>` or `[T; N]` is a `Seq<T>`, machine integers are
 compared through `as int`, `int` is `int`, an `Option<Vec<u8>>` is an
-`Option<Seq<u8>>`, a user `struct`/`enum` is itself. `for` is `forall`, `some`
-is `exists`, `cases` is `||`, calls are `g_spec(args, v)` (lifted to an
+`Option<Seq<u8>>`, a user `struct`/`enum` is itself. `for` is `forall` (over
+a sequence, a range or a type), `exists` is `exists` (as is `some`, its old
+spelling), `cases` is `||`, calls are `g_spec(args, v)` (lifted to an
 existential when used as values), recursive relations carry `decreases` and
 are written `pre && (pre ==> body)` as in the Lean backend. A weakly specified
 `fn` has `f_body(inputs, choices, outputs)` with each choice a
@@ -124,7 +125,7 @@ kernel:
 
 | Obligation | Trusted form |
 |---|---|
-| `f.unambiguous`, `f.ens_i`, `f.wf`, `f.exists` (total rel) | `proof fn f_unambiguous(…) requires … ensures f_unambiguous_post(…)` in `obligations.rs` (the conclusion is the `open spec fn` of that name in `relations.rs`), whose body is the single call `crate::proofs::f_unambiguous(…)`. Verus checks the call: the implementer's `requires` must follow from the pinned ones, the pinned `ensures` from the implementer's. The implementer's function may state anything; what is proved is what the trusted file says. |
+| `f.unambiguous`, `f.ens_i`, `f.wf`, `f.exists` (total rel), `l.holds` (lemma) | `proof fn f_unambiguous(…) requires … ensures f_unambiguous_post(…)` in `obligations.rs` (the conclusion is the `open spec fn` of that name in `relations.rs`), whose body is the single call `crate::proofs::f_unambiguous(…)`. Verus checks the call: the implementer's `requires` must follow from the pinned ones, the pinned `ensures` from the implementer's. The implementer's function may state anything; what is proved is what the trusted file says. |
 | `f.impl_correct` | the stub `pub fn f(params) requires f_pre(views) ensures f_spec(views) { crate::solution::f(args) }` in the mirrored specification module (a `&mut v` parameter is the input `old(v)@` and the output `final(v)@`; for a `&mut` of a type without a view, `*old(c)` and `*final(c)`). Verus verifies the stub against the solution's contract, and the solution against its own; termination (`decreases` on every loop and recursion), absence of overflow, out-of-bounds indices and other panics are part of verifying any Verus function. The stub exists once the solution has a function of that name (so unimplemented `fn`s do not break the crate). |
 | `f.exists` (fn) | derived: a verified Verus function terminates and returns an output in the relation for every input admitted by the precondition. |
 

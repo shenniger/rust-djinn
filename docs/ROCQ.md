@@ -76,6 +76,7 @@ For each specified `fn f` (and `rel`, where they apply):
 | `f_ens_<i>` | the `i`-th `#[ensures]` clause follows from `f_spec` |
 | `f_impl_correct` | `forall params, f_pre … -> exists (djinn_fuel : nat) r, spec_f djinn_fuel params = Ok r /\ f_spec … r` |
 | `f_exists` | an output exists on the precondition: for a `fn`, djinn proves it from `impl_correct`; for a `#[total] rel`, you prove it |
+| `l_holds` | for a `lemma l`: its body holds, from the relations alone (`l_spec`) |
 
 The specification is stated over mathematical views: sequences are `list`s
 (`slice_to_list`, `alloc_vec_Vec_to_list`), and integers are compared through

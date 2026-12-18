@@ -100,7 +100,7 @@ macros, which are expanded in their turn.
   `djinn::expr!` (expression position), plus any Rust items. Anything else
   is an error at the call.
 - **Hygiene.** As in Rust, a name a `macro_rules!` writes is not the
-  caller's name. A binder the macro introduces (`some k`, `any k`,
+  caller's name. A binder the macro introduces (`exists k`, `any k`,
   `for k in`, a closure's `|k|`) is renamed apart (`k_1`, …) when the
   declaration also holds a `k` of the caller's, so a macro's private
   binder cannot capture the caller's variable. A parameter or result whose
@@ -147,11 +147,17 @@ Macros and [Djinn dependencies](MODULES.md) combine both ways:
   are not the whole of it. A dependency counts as one when a declaration
   of its calls a macro, a macro is called among the declarations of one of
   its `djinn!` blocks, or a file under its `src/` calls at item level a
-  macro that may expand to a `djinn!` block: one the dependency defines
-  itself (`macro_rules!`, in any of its files), one of its own Djinn
-  dependencies' (by path, or imported with `use`), or a call whose
-  arguments mention `djinn` (`cfg_if!` around a block). A macro of std or
-  of some other crate (`thread_local!`, `bitflags!`) does not count, so a
+  macro that may expand to a `djinn!` block. Where specification is
+  written (a specification file, a file in the module tree of one, or a
+  file that invokes `djinn!`, `func!` or `rel!`) that is any macro the
+  dependency defines itself (`macro_rules!`, in any of its files), one of
+  its own Djinn dependencies' (by path, or imported with `use`), or a call
+  whose arguments mention `djinn` (`cfg_if!` around a block). In any other
+  file (the driver, a C ABI, other glue) only a macro that can reach a
+  `djinn!` block counts: a Djinn dependency's, or one whose definition
+  invokes `djinn!`, `func!` or `rel!` or such a macro in turn; an ordinary
+  helper macro there is not specification. A macro of std or of some
+  other crate (`thread_local!`, `bitflags!`) does not count, so a
   dependency that uses no specification macros is read from its files as
   before. `cargo djinn` then expands it too (`cargo check -p <dep>` with the
   driver, from this crate, with the features the dependency graph gives it)
@@ -277,7 +283,7 @@ reported and restored by the next verify and never reaches the verifier.
 `cargo djinn verify --backend verus` works on a macro-produced specification:
 the mirror holds the generated items (derives included, in the module that
 produced them), the filled declarations become relations like any other
-(splices, `cfg`-selected statements, hygiene-renamed binders: a renamed `some`
+(splices, `cfg`-selected statements, hygiene-renamed binders: a renamed `exists`
 binder is an existential with its trigger, so a solution provides the witness,
 as `example/macros`' `echo` does). `example/macros` verifies with both
 backends. Djinn dependencies (MODULES.md) are not supported by the Verus
@@ -300,9 +306,15 @@ reads it (also through a symlink to the binary) and runs that toolchain's
 cargo under `rustup run <channel>`. Name the binary with `expand = "…"` in
 `[package.metadata.djinn]`, `DJINN_EXPAND=/path/to/djinn-expand`, or put it
 on `PATH` (a symlink into `~/.cargo/bin` will do). Where another `cargo`
-stands in front of rustup's on `PATH` (Homebrew's), build the driver with
-`rustup run nightly-2026-09-17 cargo build --release` so that the pinned
-toolchain compiles it. `cargo djinn expand` takes the snapshot and lists what
+stands in front of rustup's on `PATH` (Homebrew's), `rustup run` is not
+enough: that `cargo` still calls the `rustc` in front, which has no
+`rustc_private` crates (`can't find crate for rustc_ast`). Put the pinned
+toolchain's own binaries first:
+
+```sh
+TC=~/.rustup/toolchains/nightly-2026-09-17-$(rustc -vV | sed -n 's/^host: //p')
+PATH=$TC/bin:$PATH cargo build --release
+``` `cargo djinn expand` takes the snapshot and lists what
 macros add; `translate`, `verify`, `status`, `smoke-test` and the rest take it
 once per run.
 

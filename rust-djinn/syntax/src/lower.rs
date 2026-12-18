@@ -234,6 +234,9 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     // ambiguity is declared, never silent: a fn that leaves a choice to the
     // implementer, or calls one that does, carries `#[weakly_specified]`,
     // and nothing else does
+    if let Some(l) = d.callees().into_iter().find(|f| decls.get(f).is_some_and(|i| i.kind == Kind::Lemma)) {
+        return Err(Error::new(d.name_span, lemma_call(&l)));
+    }
     let own = !d.choices().is_empty();
     let is_weak = |f: &str| decls.get(f).map(|i| i.weakly_specified).unwrap_or(false);
     let inherits = d.inherits_ambiguity(is_weak);
@@ -324,6 +327,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     for t in &l.seen_types {
         named_closure(t, types, &mut seen, &mut named_types);
     }
+    let named_types = inhabited_order(named_types, types);
     let mut ensures = Vec::new();
     for e in &d.ensures {
         ensures.push(l.constraint(e)?);
@@ -423,6 +427,56 @@ fn implicit_facts(term: &str, t: &RType, view: bool, types: &TypeDefs, stack: &m
 /// Does a value of type `t` carry implicit preconditions (`implicit_facts`)?
 fn has_implicit_facts(t: &RType, types: &TypeDefs) -> bool {
     implicit_facts("x", t, true, types, &mut Vec::new(), 0, proc_macro2::Span::call_site()).map(|f| !f.is_empty()).unwrap_or(true)
+}
+
+/// The order of `Spec.lean`'s `deriving instance Inhabited` lines for the
+/// user types `named` (a `named_closure`): each type after the instances its
+/// own derivation needs. Lean derives `Inhabited` for a structure from its
+/// fields' instances, and for an inductive from the first constructor whose
+/// arguments all have one. `Option`, `Vec`, slices and maps are inhabited
+/// whatever their element; an array `[T; N]` needs `T`'s instance.
+///
+/// The post-order of `named_closure` is such an order when no type's
+/// derivation depends, through other types, on itself. On a cycle that does
+/// (`enum E { Node(P), Leaf }`, `struct P { e: E }`) it is not: entered at
+/// `E`, the walk finishes `P` first, and deriving `Inhabited` for `P` then
+/// fails because `E` has no instance yet. Here a type is emitted once its
+/// derivation can succeed; among those that can, the closure's order is
+/// kept, so for types without such a cycle nothing changes. A type that
+/// never can (each of its constructors has a field of a type without an
+/// instance) keeps its place at the end, and Lean reports it as before.
+fn inhabited_order(named: Vec<String>, types: &TypeDefs) -> Vec<String> {
+    fn has(t: &RType, named: &[String], done: &[String]) -> bool {
+        match t {
+            RType::Named(n) => done.contains(n) || !named.contains(n),
+            RType::Seq(e, SeqKind::Array(_)) => has(e, named, done),
+            RType::Result(a, b) => has(a, named, done) || has(b, named, done),
+            _ => true,
+        }
+    }
+    let derivable = |n: &String, done: &[String]| {
+        if let Some(s) = types.structs.get(n) {
+            s.fields.iter().all(|(_, t)| has(t, &named, done))
+        } else if let Some(e) = types.enums.get(n) {
+            e.variants.iter().any(|v| v.fields.iter().all(|(_, t)| has(t, &named, done)))
+        } else {
+            true
+        }
+    };
+    let mut done: Vec<String> = Vec::new();
+    loop {
+        let next = named.iter().find(|n| !done.contains(n) && derivable(n, &done));
+        match next {
+            Some(n) => done.push(n.clone()),
+            None => break,
+        }
+    }
+    for n in &named {
+        if !done.contains(n) {
+            done.push(n.clone());
+        }
+    }
+    done
 }
 
 /// `t`'s user types and, first, those their fields mention (post-order).
@@ -718,11 +772,19 @@ impl<'a> L<'a> {
         let span = s.span;
         match &s.kind {
             StmtKind::Constraint(e) => self.constraint(e),
-            StmtKind::ForIn { var, seq, body } => {
+            StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
+                let is_all = matches!(&s.kind, StmtKind::ForIn { .. });
+                let mk_kind = |sq: Expr| {
+                    if is_all {
+                        StmtKind::ForIn { var: var.clone(), seq: sq, body: body.clone() }
+                    } else {
+                        StmtKind::ExistsIn { var: var.clone(), seq: sq, body: body.clone() }
+                    }
+                };
                 // a value-`if` calling relations in the sequence: the loop of
                 // the branch taken (`if c { for x in a … } else { for x in b … }`)
                 if let Some((c, a, b)) = self.split_if(seq) {
-                    let mk = |s: Expr| vec![Stmt { span, kind: StmtKind::ForIn { var: var.clone(), seq: s, body: body.clone() } }];
+                    let mk = |s: Expr| vec![Stmt { span, kind: mk_kind(s) }];
                     return self.split_stmt(&c, mk(a), mk(b), span);
                 }
                 // a relation called in the sequence: lifted around the loop
@@ -730,14 +792,13 @@ impl<'a> L<'a> {
                 let seq2 = self.lift_calls(seq, &mut lifted)?;
                 if !lifted.is_empty() {
                     let binds = lifted_binds(&lifted);
-                    let k = StmtKind::ForIn { var: var.clone(), seq: seq2, body: body.clone() };
-                    let s2 = Stmt { span, kind: k };
+                    let s2 = Stmt { span, kind: mk_kind(seq2) };
                     return self.wrap_lifted(lifted, &binds, span, |l| l.stmt(&s2));
                 }
                 let (st, ty) = self.term(seq)?;
                 let elem = match &ty {
                     SType::Of(RType::Seq(e, _)) => SType::Of((**e).clone()),
-                    _ => return Err(Error::new(seq.span, format!("`for {var} in ..` needs a sequence"))),
+                    _ => return Err(Error::new(seq.span, format!("`{var} in ..` needs a sequence"))),
                 };
                 self.flush_guards();
                 let et = stype_lean(&elem, self.names);
@@ -747,16 +808,24 @@ impl<'a> L<'a> {
                 let b = self.with_vars(&[(var.clone(), elem)], |l| l.stmts(body))?;
                 self.binders.pop();
                 self.cx.pop();
-                Ok(format!("(∀ {v}, {v} ∈ {st} → {b})"))
+                Ok(if is_all { format!("(∀ {v}, {v} ∈ {st} → {b})") } else { format!("(∃ {v}, {v} ∈ {st} ∧ {b})") })
             }
-            StmtKind::ForRange { var, lo, hi, body } => {
+            StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
+                let is_all = matches!(&s.kind, StmtKind::ForRange { .. });
+                let mk_kind = |l2: Expr, h2: Expr| {
+                    if is_all {
+                        StmtKind::ForRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() }
+                    } else {
+                        StmtKind::ExistsRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() }
+                    }
+                };
                 // a value-`if` calling relations in a bound: the loop of the
                 // branch taken
                 for (k, bound) in [lo, hi].into_iter().enumerate() {
                     if let Some((c, a, b)) = self.split_if(bound) {
                         let mk = |x: Expr| {
                             let (l2, h2) = if k == 0 { (x, hi.clone()) } else { (lo.clone(), x) };
-                            vec![Stmt { span, kind: StmtKind::ForRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() } }]
+                            vec![Stmt { span, kind: mk_kind(l2, h2) }]
                         };
                         return self.split_stmt(&c, mk(a), mk(b), span);
                     }
@@ -767,8 +836,7 @@ impl<'a> L<'a> {
                 let hi2 = self.lift_calls(hi, &mut lifted)?;
                 if !lifted.is_empty() {
                     let binds = lifted_binds(&lifted);
-                    let k = StmtKind::ForRange { var: var.clone(), lo: lo2, hi: hi2, body: body.clone() };
-                    let s2 = Stmt { span, kind: k };
+                    let s2 = Stmt { span, kind: mk_kind(lo2, hi2) };
                     return self.wrap_lifted(lifted, &binds, span, |l| l.stmt(&s2));
                 }
                 let lo = self.num(lo)?;
@@ -780,9 +848,27 @@ impl<'a> L<'a> {
                 let b = self.with_vars(&[(var.clone(), SType::Int)], |l| l.stmts(body))?;
                 self.binders.pop();
                 self.cx.pop();
-                Ok(format!("(∀ {v} : ℤ, {lo} ≤ {v} → {v} < {hi} → {b})"))
+                Ok(if is_all { format!("(∀ {v} : ℤ, {lo} ≤ {v} → {v} < {hi} → {b})") } else { format!("(∃ {v} : ℤ, {lo} ≤ {v} ∧ {v} < {hi} ∧ {b})") })
             }
-            StmtKind::Some { binders, body } => {
+            StmtKind::ForAll { binders, body } => {
+                self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
+                let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
+                let bs: Vec<String> = binders.iter().map(|(n, t)| format!("({} : {})", lean_ident(n), view_type(t, self.names))).collect();
+                // as under `for x in s`: what is inside is owed for every value
+                self.flush_guards();
+                for (n, t) in &binds {
+                    let (v, et) = (lean_ident(n), stype_lean(t, self.names));
+                    self.cx.push(Cx::Forall(v.clone(), et.clone()));
+                    self.binders.push((v, et));
+                }
+                let b = self.with_vars(&binds, |l| l.stmts(body))?;
+                for _ in &binds {
+                    self.binders.pop();
+                    self.cx.pop();
+                }
+                Ok(format!("(∀ {}, {})", bs.join(" "), b))
+            }
+            StmtKind::Exists { binders, body } => {
                 self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
                 let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
                 let bs: Vec<String> = binders.iter().map(|(n, t)| format!("({} : {})", lean_ident(n), view_type(t, self.names))).collect();
@@ -942,7 +1028,7 @@ impl<'a> L<'a> {
                                 self.pattern_names.push(lean.clone());
                                 lean_binders.push(lean.clone());
                                 self.seen_types.push(fty.clone());
-                                let term = if builtin { lean.clone() } else { view_term(&lean, fty) };
+                                let term = if builtin { lean.clone() } else { view_term(&lean, fty, self.names) };
                                 binds.push((b.clone(), term, SType::Of(fty.clone())));
                             }
                         }
@@ -1432,6 +1518,22 @@ impl<'a> L<'a> {
                     let (v, p) = self.under_elem(var, et, &st, pred)?;
                     format!("(∃ {v}, {v} ∈ {st} ∧ {p})")
                 }
+                Method::RangeAll { lo, hi, var, pred } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let v = lean_ident(var);
+                    let cond = format!("{lo_t} ≤ {v} ∧ {v} < {hi_t}");
+                    let p = self.under_binders(&[(var.clone(), v.clone(), SType::Int)], "ℤ", &cond, pred)?;
+                    format!("(∀ {v} : ℤ, {lo_t} ≤ {v} → {v} < {hi_t} → {p})")
+                }
+                Method::RangeAny { lo, hi, var, pred } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let v = lean_ident(var);
+                    let cond = format!("{lo_t} ≤ {v} ∧ {v} < {hi_t}");
+                    let p = self.under_binders(&[(var.clone(), v.clone(), SType::Int)], "ℤ", &cond, pred)?;
+                    format!("(∃ {v} : ℤ, {lo_t} ≤ {v} ∧ {v} < {hi_t} ∧ {p})")
+                }
                 Method::Windows2All { seq, var, pred } => {
                     let (st, et) = self.seq(seq)?;
                     // `w[0]` and `w[1]` are two fresh variables, read like the
@@ -1898,7 +2000,7 @@ impl<'a> L<'a> {
                 let (_, fty) = sdef.fields.iter().find(|(n, _)| n == f).ok_or_else(|| Error::new(span, format!("`{sname}` has no field `{f}`")))?;
                 self.uses_types = true;
                 let base = if is_atom(&t) { t } else { format!("({t})") };
-                (view_term(&format!("{base}.{}", lean_ident(f)), fty), SType::Of(fty.clone()))
+                (view_term(&format!("{base}.{}", lean_ident(f)), fty, self.names), SType::Of(fty.clone()))
             }
             ExprKind::Index(s, i) => {
                 let (st, et) = self.seq(s)?;
@@ -1920,6 +2022,8 @@ impl<'a> L<'a> {
                     _ => return err("index must be an integer".into()),
                 };
                 self.guards.push(guard);
+                // `a[i]![j]!` does not parse: Mathlib's `![` (vector notation) is one token
+                let st = if st.ends_with("]!") { format!("({st})") } else { st };
                 (format!("{st}[{idx}]!"), et)
             }
             ExprKind::Slice(s, a, b) => {
@@ -2139,7 +2243,7 @@ impl<'a> L<'a> {
                 Method::SizeBound { signed: false, .. } => ("((Usize.max : ℕ) : ℤ)".into(), SType::Int),
                 Method::SizeBound { signed: true, max } => (if *max { "Isize.max" } else { "Isize.min" }.into(), SType::Int),
                 // a proposition as a value: its truth as a `Bool`
-                Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..) => {
+                Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::RangeAll { .. } | Method::RangeAny { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..) => {
                     let p = self.prop(e)?;
                     (format!("(decide ({p}))"), SType::Of(RType::Bool))
                 }
@@ -2203,6 +2307,11 @@ pub fn undeclared_call(f: &str, reason: Option<&str>) -> String {
         Some(r) => format!("`{f}` is a function of this file but a constraint cannot call it: {r}. Constraints call the specification's `fn`s and `rel`s, the vocabulary's methods, and the file's ordinary functions over scalars, `bool`, `char`, `Option`s of those and the file's own types (their meaning is their Rust code, translated by Aeneas: trusted, like the rest of this file)"),
         None => format!("`{f}` is neither a `fn` or `rel` of the specification nor a function of this file. A constraint may call the specification's own declarations, the vocabulary's methods, and the ordinary functions written in this file (trusted Rust, translated by Aeneas). If `{f}` does I/O, it belongs in a driver beside the block (DESIGN.md §7)"),
     }
+}
+
+/// The message for a constraint that calls a lemma.
+pub fn lemma_call(l: &str) -> String {
+    format!("`{l}` is a lemma: a fact about the specification, proved from the relations, not a relation itself. A constraint cannot call it (that would make it an assumption); cite it in a proof instead")
 }
 
 /// An expression that denotes a proposition rather than a value.
@@ -2278,6 +2387,8 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
         },
         Method::All { seq, var, pred } if var != w => Method::All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Any { seq, var, pred } if var != w => Method::Any { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::RangeAll { lo, hi, var, pred } if var != w => Method::RangeAll { lo: subst_window(lo, w, a, b), hi: subst_window(hi, w, a, b), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::RangeAny { lo, hi, var, pred } if var != w => Method::RangeAny { lo: subst_window(lo, w, a, b), hi: subst_window(hi, w, a, b), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Windows2All { seq, var, pred } if var != w => Method::Windows2All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         _ => return e2,
     };
@@ -2452,6 +2563,23 @@ mod bit_tests {
         let p = crate::parse_program("pub struct O { pub i: I, pub n: u32 }\npub struct I { pub v: Vec<u8> }\ndjinn! { pub rel f(o: &[O]) -> r: int { r == o.len(); } }").unwrap();
         let l = crate::lower_program(&p).unwrap();
         assert_eq!(l[0].named_types, vec!["I".to_string(), "O".to_string()]);
+    }
+
+    #[test]
+    fn inhabited_in_dependency_order_through_mutual_recursion() {
+        // entered at `E`, the post-order walk finishes `P` before `E`, though
+        // deriving `Inhabited` for `P` needs `E`'s instance
+        let src = "pub enum E { Node(P), Leaf }\npub struct P { pub e: E, pub l: L }\npub enum L { Cons(P, L), Nil }\n";
+        let p = crate::parse_program(&format!("{src}djinn! {{ pub rel f(e: E) -> r: int {{ r == 0; }} }}")).unwrap();
+        let l = crate::lower_program(&p).unwrap();
+        let at = |n: &str| l[0].named_types.iter().position(|x| x == n).unwrap();
+        assert!(at("E") < at("P") && at("L") < at("P"), "{:?}", l[0].named_types);
+        // an array needs its element's instance; a `Vec` does not
+        let src = |seq: &str| format!("pub enum A {{ Node(B), Leaf }}\npub struct B {{ pub xs: {seq} }}\ndjinn! {{ pub rel f(a: A) -> r: int {{ r == 0; }} }}");
+        let l = crate::lower_program(&crate::parse_program(&src("[A; 2]")).unwrap()).unwrap();
+        assert_eq!(l[0].named_types, vec!["A".to_string(), "B".to_string()]);
+        let l = crate::lower_program(&crate::parse_program(&src("Vec<A>")).unwrap()).unwrap();
+        assert_eq!(l[0].named_types, vec!["B".to_string(), "A".to_string()]);
     }
 
     #[test]
@@ -2670,13 +2798,150 @@ mod bit_tests {
     }
 
     #[test]
+    fn indexing_twice_parenthesizes_the_inner_index() {
+        let l = lowered("djinn! { pub rel h(v: &Vec<Vec<bool>>, c: int, i: int) -> r: bool { r == v[c][i]; } }");
+        assert!(l[0].spec[0].contains("(v[c.toNat]!)[i.toNat]!"), "{}", l[0].spec[0]);
+    }
+
+    #[test]
+    fn nested_sequence_views_name_the_element_type() {
+        // `(v.val.map f)[i]!`: Lean elaborates `f` before it knows the element type, so the
+        // binder's type is written out
+        let t = crate::ast::RType::Seq(Box::new(crate::ast::RType::Seq(Box::new(crate::ast::RType::Int { signed: false, bits: 32 }), crate::ast::SeqKind::Vec)), crate::ast::SeqKind::Vec);
+        assert_eq!(crate::types::view_of("v", &t, &crate::types::TypeNames::new()), "(v.val.map (fun (y : alloc.vec.Vec U32) => y.val))");
+    }
+
+    #[test]
     fn maps_of_strings_are_viewed_entrywise() {
         use crate::ast::{RType, SeqKind};
         let t = RType::Map(Box::new(RType::Seq(Box::new(RType::Int { signed: false, bits: 8 }), SeqKind::String)), Box::new(RType::Int { signed: false, bits: 8 }));
         assert_eq!(crate::types::view_type(&t, &Default::default()), "List (List U8 × U8)");
-        assert_eq!(crate::types::view_of("m", &t), "(m.entries.map (fun y => ((Djinn.Vocab.bytes y.1), y.2)))");
+        assert_eq!(crate::types::view_of("m", &t, &crate::types::TypeNames::new()), "(m.entries.map (fun (y : String × U8) => ((Djinn.Vocab.bytes y.1), y.2)))");
         let t = RType::Map(Box::new(RType::Int { signed: false, bits: 32 }), Box::new(RType::Int { signed: false, bits: 64 }));
-        assert_eq!(crate::types::view_of("m", &t), "m.entries");
+        assert_eq!(crate::types::view_of("m", &t, &crate::types::TypeNames::new()), "m.entries");
+    }
+
+    #[test]
+    fn quantifier_sugar_seq_and_range() {
+        let l = lowered(
+            "djinn! {
+                #[requires(a.len() == b.len() && a.len() == h.len())]
+                #[requires(for x in a: x >= 0)]
+                #[requires(for i in 0..a.len(): h[i] => a[i] == b[i])]
+                #[ensures(r == (exists i in 0..a.len(): a[i] > 0))]
+                pub fn check(a: &[i64], b: &[i64], h: &[bool]) -> r: bool {
+                    r == exists x in a: x > 0;
+                    for i in 0..a.len(): h[i] => a[i] == b[i];
+                    exists x in a { x >= 0; }
+                    exists i in 0..a.len() { a[i] >= 0; }
+                }
+            }",
+        );
+        assert!(l[0].pre[1].contains("∀ x, x ∈ a →"), "{}", l[0].pre[1]);
+        assert!(l[0].pre[2].contains("∀ i : ℤ, 0 ≤ i → i < (a.length : ℤ) →"), "{}", l[0].pre[2]);
+        assert!(l[0].ensures[0].contains("∃ i : ℤ, 0 ≤ i ∧ i < (a.length : ℤ) ∧"), "{}", l[0].ensures[0]);
+        assert!(l[0].spec[0].contains("∃ x, x ∈ a ∧"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].contains("∀ i : ℤ, 0 ≤ i → i < (a.length : ℤ) →"), "{}", l[0].spec[1]);
+        assert!(l[0].spec[2].contains("∃ x, x ∈ a ∧"), "{}", l[0].spec[2]);
+        assert!(l[0].spec[3].contains("∃ i : ℤ, 0 ≤ i ∧ i < (a.length : ℤ) ∧"), "{}", l[0].spec[3]);
+    }
+
+    #[test]
+    fn lemmas() {
+        // a named closed proposition: block form, colon form (with the quantifier colon forms inside)
+        let src = "djinn! {
+            pub fn encode(a: &[u8]) -> r: Vec<u8> { r.len() == a.len() + 1; }
+            lemma encode_grows {
+                for a: &[u8], r: Vec<u8> {
+                    encode(a) == r => r.len() > a.len();
+                }
+            }
+            lemma short: for a: &[u8], r: Vec<u8> { encode(a) == r => r.len() > 0; }
+            lemma over_a_domain: for i in 0..3: i < 3;
+            lemma over_a_domain_exists: exists i in 0..3: i == 2;
+            lemma constant: 1 + 1 == 2;
+        }";
+        let p = crate::parse_program(src).unwrap();
+        let l: Vec<_> = p.decls.iter().filter(|d| d.kind == crate::Kind::Lemma).collect();
+        assert_eq!(l.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["encode_grows", "short", "over_a_domain", "over_a_domain_exists", "constant"]);
+        assert!(l.iter().all(|d| d.params.is_empty() && d.ret.is_none() && d.requires.is_empty()));
+        // the recorded text is the lemma as written, not the `fn` it is parsed as
+        assert!(l[1].source.starts_with("lemma short : for a : & [ u8 ] , r : Vec < u8 > {"), "{}", l[1].source);
+        assert_eq!(l[2].source, "lemma over_a_domain : for i in 0 . . 3 : i < 3 ;");
+        let lo = lowered(src);
+        assert!(lo[1].spec[0].starts_with("(∀ (a : List U8) (r : List U8), "), "{}", lo[1].spec[0]);
+        assert!(lo[1].spec[0].contains("encode_spec a r →"), "{}", lo[1].spec[0]);
+        assert!(lo[3].spec[0].starts_with("(∀ i : ℤ, 0 ≤ i → i < 3 →"), "{}", lo[3].spec[0]);
+        assert!(lo[4].spec[0].starts_with("(∃ i : ℤ, 0 ≤ i ∧ i < 3 ∧"), "{}", lo[4].spec[0]);
+        assert!(lo[1].inputs.is_empty() && lo[1].outputs.is_empty());
+        // no visibility, no attributes, no choice, not callable
+        let e = crate::parse_program("djinn! { pub lemma l: 1 == 1; }").unwrap_err();
+        assert!(e.msg.contains("drop `pub`"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { #[requires(true)] lemma l: 1 == 1; }").unwrap_err();
+        assert!(e.msg.contains("a lemma takes no attribute"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { #[ensures(true)] lemma l { 1 == 1; } }").unwrap_err();
+        assert!(e.msg.contains("a lemma takes no attribute"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { lemma l { any k: u8 where k > 0; k > 0; } }").unwrap_err();
+        assert!(e.msg.contains("a lemma has no implementer"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { lemma l 1 == 1; }").unwrap_err();
+        assert!(e.msg.contains("expected `lemma <name> { … }` or `lemma <name>: <statement>`"), "{}", e.msg);
+        let p = crate::parse_program("djinn! { lemma l: 1 == 1; pub fn f(x: u8) -> r: u8 { l(); r == x; } }").unwrap();
+        let e = crate::lower_program(&p).unwrap_err();
+        assert!(e.msg.contains("`l` is a lemma"), "{}", e.msg);
+        // `#[cfg]` selects a lemma like any declaration
+        let p = crate::parse_program("djinn! { #[cfg(feature = \"x\")] lemma l: 1 == 1; }").unwrap();
+        assert!(p.decls.is_empty());
+    }
+
+    #[test]
+    fn typed_quantifiers() {
+        // `for x: T` / `exists x: T`: every / some value of a type
+        let l = lowered("djinn! { pub fn f(a: u8) -> r: bool { r => for x: u8 { x <= a; } !r => exists x: u8, y: Option<Vec<u8>> { x > a; y == None; } } }");
+        assert!(l[0].spec[0].contains("→ (∀ (x : U8), (x.val : ℤ) ≤ (a.val : ℤ))"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].contains("→ (∃ (x : U8) (y : Option (List U8)), "), "{}", l[0].spec[1]);
+        // `some` is the deprecated spelling of `exists`: the same statement, with a warning
+        let p = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { r == true; some x: u8 { x > a; } } }").unwrap();
+        assert!(matches!(p.decls[0].body[1].kind, crate::StmtKind::Exists { .. }));
+        assert_eq!(p.decls[0].warnings.len(), 1);
+        assert!(p.decls[0].warnings[0].msg.contains("`exists x: T { … }`"), "{}", p.decls[0].warnings[0].msg);
+        let p = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { r == true; exists x: u8 { x > a; } } }").unwrap();
+        assert!(p.decls[0].warnings.is_empty());
+        // a typed quantifier takes a block: no colon form, and no reaching into the next statement
+        let e = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { for x: u8: x <= a; r == true; } }").unwrap_err();
+        assert!(e.msg.contains("takes a block"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { exists x: u8; if a > 0 { r == true; } } }").unwrap_err();
+        assert!(e.msg.contains("takes a block"), "{}", e.msg);
+        // and is a statement, not an expression
+        let e = crate::parse_program("djinn! { #[ensures(for x: u8: x <= a)] pub fn g(a: u8) -> r: bool { r == true; } }").unwrap_err();
+        assert!(e.msg.contains("is a statement, not an expression"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { pub fn g(a: u8) -> r: bool { r == (exists x: u8: x > a); } }").unwrap_err();
+        assert!(e.msg.contains("is a statement, not an expression"), "{}", e.msg);
+    }
+
+    #[test]
+    fn quantifier_sugar_edge_cases() {
+        // a `=>` after the `:` of a quantifier is in its body, in the body of a fn as in an attribute
+        let l = lowered("djinn! { #[ensures(r == exists x in a: x > 0 => n > 0)] pub fn f(a: &[i64], n: i64) -> r: bool { r == exists x in a: x > 0 => n > 0; } }");
+        assert_eq!(l[0].ensures[0], l[0].spec[0]);
+        assert!(l[0].spec[0].contains("∃ x, x ∈ a ∧ (x.val > 0 → n.val > 0)"), "{}", l[0].spec[0]);
+        // before the quantifier, `=>` still splits the statement
+        let l = lowered("djinn! { pub fn f(a: &[i64], n: i64) -> r: bool { n > 0 => r == exists x in a: x > 0; } }");
+        assert!(l[0].spec[0].starts_with("(n.val > 0 → "), "{}", l[0].spec[0]);
+        // `exists` quantifies only as `exists <ident> in`: a relation may have the name
+        let l = lowered("djinn! { pub rel exists(a: &[i64]) -> r: bool { r == true; } #[requires(exists(a))] pub fn f(a: &[i64]) -> r: bool { exists(a) == r; } }");
+        assert!(l[1].pre[0].contains("exists_spec a true") && l[1].spec[0].contains("exists_spec a r"), "{:?}", l[1].spec);
+        // `lo..=hi` is `lo..hi + 1`
+        let l = lowered("djinn! { #[requires(for i in 0..=n: i >= 0)] pub fn f(n: usize) -> r: bool { exists i in 0..=n: i == n; for i in 0..=n { i <= n; } r == true; } }");
+        assert!(l[0].pre[0].contains("i < ((n.val : ℤ) + 1)"), "{}", l[0].pre[0]);
+        assert!(l[0].spec[0].contains("∃ i : ℤ, 0 ≤ i ∧ i < ((n.val : ℤ) + 1) ∧"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].contains("∀ i : ℤ, 0 ≤ i → i < ((n.val : ℤ) + 1) →"), "{}", l[0].spec[1]);
+        // in the condition of an `if`, the body ends at the block
+        let l = lowered("djinn! { pub fn f(a: &[i64]) -> r: i64 { r == if exists x in a: x > 0 { 1 } else { 0 }; if for x in a: x > 0 { r == 1; } } }");
+        assert!(l[0].spec[0].contains("if (∃ x, x ∈ a ∧ x.val > 0) then 1 else 0"), "{}", l[0].spec[0]);
+        assert!(l[0].spec[1].starts_with("((∀ x, x ∈ a → x.val > 0) → "), "{}", l[0].spec[1]);
+        // a missing separator is reported at the `;`, not past it
+        let e = crate::parse_program("djinn! { pub fn f(a: &[i64]) -> r: bool { for x in a x > 0; some k: i64 { k == 1; } r == true; } }").unwrap_err();
+        assert!(e.msg.contains("expected `{ … }` or `: <pred>;` after the domain of `for`"), "{}", e.msg);
     }
 
     #[test]

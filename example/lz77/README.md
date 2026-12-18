@@ -47,5 +47,5 @@ needs a floor-log in the vocabulary.
 
 `cargo djinn smoke-test` handles `toklen` and the enum-valued checks;
 recursion deeper than six unfoldings (`ismatch`, `mincost`, `besttoken`),
-slices with symbolic bounds (`encoded`, `compress`) and `some` binders of
+slices with symbolic bounds (`encoded`, `compress`) and `exists` binders of
 sequence type (`decode`) are reported as unsupported.

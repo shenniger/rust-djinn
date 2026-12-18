@@ -11,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -21,7 +22,7 @@ set_option maxRecDepth 2048
 namespace Lz77
 
 /-- [lz77::solution::toklen]:
-    Source: 'src/../djinn/solution/mod.rs', lines 5:0-10:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.toklen (t : spec.Token) : Result Std.U32 := do
   match t with
@@ -29,7 +30,7 @@ def solution.toklen (t : spec.Token) : Result Std.U32 := do
   | spec.Token.Match _ len => ok len
 
 /-- [lz77::solution::match_bytes]:
-    Source: 'src/../djinn/solution/mod.rs', lines 13:0-21:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.match_bytes
   (s : Slice Std.U8) (pos : Std.Usize) (dist : Std.Usize) (len : Std.Usize) :
   Result Bool
@@ -49,7 +50,7 @@ def solution.match_bytes
 partial_fixpoint
 
 /-- [lz77::solution::suffix_cost]:
-    Source: 'src/../djinn/solution/mod.rs', lines 24:0-26:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.suffix_cost
   (costs : Slice Std.Usize) (n : Std.Usize) : Result Std.Usize := do
   if n = 0#usize
@@ -58,7 +59,7 @@ def solution.suffix_cost
        Slice.index_usize costs i
 
 /-- [lz77::solution::best_at]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 36:8-48:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.best_at_loop0_loop0.body
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize)
@@ -101,7 +102,7 @@ def solution.best_at_loop0_loop0.body
   else ok (done (best_cost, best, best_len))
 
 /-- [lz77::solution::best_at]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 36:8-48:9 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.best_at_loop0_loop0
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize)
@@ -116,7 +117,7 @@ def solution.best_at_loop0_loop0
     (best_cost, best, best_len, dist)
 
 /-- [lz77::solution::best_at]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 34:4-50:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop_body]
 def solution.best_at_loop0.body
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize)
@@ -138,7 +139,7 @@ def solution.best_at_loop0.body
   else ok (done (best_cost, best))
 
 /-- [lz77::solution::best_at]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 34:4-50:5 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 @[rust_loop]
 def solution.best_at_loop0
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize)
@@ -152,7 +153,7 @@ def solution.best_at_loop0
     (best_cost, best, best_len, len)
 
 /-- [lz77::solution::best_at]:
-    Source: 'src/../djinn/solution/mod.rs', lines 28:0-52:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.best_at
   (s : Slice Std.U8) (pos : Std.Usize) (costs : Slice Std.Usize) :
   Result (Std.Usize × spec.Token)
@@ -167,7 +168,7 @@ def solution.best_at
     1#usize 3#usize
 
 /-- [lz77::solution::compress]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 58:4-63:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.compress_loop0.body
@@ -190,7 +191,7 @@ def solution.compress_loop0.body
   else ok (done choices)
 
 /-- [lz77::solution::compress]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs', lines 58:4-63:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.compress_loop0
@@ -204,7 +205,7 @@ def solution.compress_loop0
     (costs, choices, n)
 
 /-- [lz77::solution::compress]: loop body 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 66:4-70:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.compress_loop1.body
@@ -230,7 +231,7 @@ def solution.compress_loop1.body
   else ok (done output)
 
 /-- [lz77::solution::compress]: loop 1:
-    Source: 'src/../djinn/solution/mod.rs', lines 66:4-70:5
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.compress_loop1
@@ -244,7 +245,7 @@ def solution.compress_loop1
     (output, pos)
 
 /-- [lz77::solution::compress]:
-    Source: 'src/../djinn/solution/mod.rs', lines 54:0-72:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.compress
   (s : Slice Std.U8) : Result (alloc.vec.Vec spec.Token) := do
@@ -254,13 +255,13 @@ def solution.compress
   solution.compress_loop1 s choices (alloc.vec.Vec.new spec.Token) 0#usize
 
 /-- [lz77::spec::toklen]:
-    Source: 'src/spec.rs', lines 34:0-171:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.toklen (t : spec.Token) : Result Std.U32 := do
   solution.toklen t
 
 /-- [lz77::spec::compress]:
-    Source: 'src/spec.rs', lines 34:0-171:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.compress (s : Slice Std.U8) : Result (alloc.vec.Vec spec.Token) := do
   solution.compress s

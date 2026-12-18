@@ -11,6 +11,7 @@ set_option linter.unusedVariables false
 set_option linter.style.whitespace false
 set_option linter.style.setOption false
 set_option linter.style.longLine false
+set_option linter.internalConstructors false
 
 /- You can set the `maxHeartbeats` value with the `-max-heartbeats` CLI option -/
 set_option maxHeartbeats 1000000
@@ -21,7 +22,7 @@ set_option maxRecDepth 2048
 namespace SortProg
 
 /-- [sortprog::solution::insert]:
-    Source: 'src/../djinn/solution/mod.rs', lines 3:0-16:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.insert
   (list : Slice Std.I32) (n : Std.Usize) (x : Std.I32) :
   Result (alloc.vec.Vec Std.I32)
@@ -39,7 +40,7 @@ def solution.insert
 partial_fixpoint
 
 /-- [sortprog::solution::sort_prefix]:
-    Source: 'src/../djinn/solution/mod.rs', lines 18:0-27:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.sort_prefix
   (list : Slice Std.I32) (n : Std.Usize) : Result (alloc.vec.Vec Std.I32) := do
   if n = 0#usize
@@ -53,7 +54,7 @@ def solution.sort_prefix
 partial_fixpoint
 
 /-- [sortprog::solution::sort]:
-    Source: 'src/../djinn/solution/mod.rs', lines 29:0-31:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.sort
   (v : alloc.vec.Vec Std.I32) : Result (alloc.vec.Vec Std.I32) := do
@@ -62,7 +63,7 @@ def solution.sort
   solution.sort_prefix s i
 
 /-- [sortprog::solution::max_prefix]:
-    Source: 'src/../djinn/solution/mod.rs', lines 33:0-42:1 -/
+    Source: 'src/../djinn/solution/mod.rs' -/
 def solution.max_prefix
   (list : Slice Std.I32) (n : Std.Usize) : Result Std.I32 := do
   if n <= 1#usize
@@ -77,21 +78,21 @@ def solution.max_prefix
 partial_fixpoint
 
 /-- [sortprog::solution::max]:
-    Source: 'src/../djinn/solution/mod.rs', lines 44:0-46:1
+    Source: 'src/../djinn/solution/mod.rs'
     Visibility: public -/
 def solution.max (list : Slice Std.I32) : Result Std.I32 := do
   let i := Slice.len list
   solution.max_prefix list i
 
 /-- [sortprog::spec::sort]:
-    Source: 'src/spec.rs', lines 8:0-46:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.sort
   (v : alloc.vec.Vec Std.I32) : Result (alloc.vec.Vec Std.I32) := do
   solution.sort v
 
 /-- [sortprog::spec::max]:
-    Source: 'src/spec.rs', lines 8:0-46:1
+    Source: 'src/spec.rs'
     Visibility: public -/
 def spec.max (list : Slice Std.I32) : Result Std.I32 := do
   solution.max list

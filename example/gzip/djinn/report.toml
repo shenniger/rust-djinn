@@ -6,18 +6,18 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-10-22 04:51:11 UTC"
-unix_time = 1792644671
-duration_secs = 196
+time = "2026-12-08 23:27:43 UTC"
+unix_time = 1796772463
+duration_secs = 193
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:b00e3e6336d593f8:107
+fnv1a64v2:2ed2af2f4069ba6c:107
 3de742a144456d6f djinn/proofs/Gzip.lean
 20ba920d27e12f28 djinn/proofs/Gzip/Proofs.lean
 ba0bf4205bd048ef djinn/proofs/Gzip/Proofs/Bits.lean
-a9ceb701d8e32a29 djinn/proofs/Gzip/Proofs/Blocks.lean
+97dcafc3977ea0ee djinn/proofs/Gzip/Proofs/Blocks.lean
 27344ada7d15d0f0 djinn/proofs/Gzip/Proofs/Body.lean
 30442d0c2e930836 djinn/proofs/Gzip/Proofs/Build.lean
 e24be8ab7bdd1164 djinn/proofs/Gzip/Proofs/Cache.lean
@@ -71,7 +71,7 @@ bc163faeb3a255ba djinn/proofs/Gzip/Proofs/Decode/PeekFacts.lean
 f649413d1f6f0c44 djinn/proofs/Gzip/Proofs/Decode/RunImpl.lean
 01cdc779503a506c djinn/proofs/Gzip/Proofs/Decode/SliceImpl.lean
 d16f108178edefdf djinn/proofs/Gzip/Proofs/Decode/SpecCounterexample.lean
-c0c9a3f5649551ae djinn/proofs/Gzip/Proofs/Decode/StoredImpl.lean
+959f0e9182874908 djinn/proofs/Gzip/Proofs/Decode/StoredImpl.lean
 993a2c59d1e1a2c1 djinn/proofs/Gzip/Proofs/Decode/SubsliceImpl.lean
 51c9fa9b57108a37 djinn/proofs/Gzip/Proofs/Decode/SymbolImpl.lean
 57b9c568e4e53760 djinn/proofs/Gzip/Proofs/Decode/SymbolsFacts.lean
@@ -81,7 +81,7 @@ c0c9a3f5649551ae djinn/proofs/Gzip/Proofs/Decode/StoredImpl.lean
 c8e16d46fc3711a6 djinn/proofs/Gzip/Proofs/Decode/WideFacts.lean
 eaa684f5fa1aaee4 djinn/proofs/Gzip/Proofs/Decode/WindowFacts.lean
 606a9deda7d9c30e djinn/proofs/Gzip/Proofs/Decode/WindowImpl.lean
-a7e5930a265b721c djinn/proofs/Gzip/Proofs/Dp.lean
+282550ae1280edad djinn/proofs/Gzip/Proofs/Dp.lean
 49df750f9fa87b01 djinn/proofs/Gzip/Proofs/Dyn.lean
 88c40720d0893ef0 djinn/proofs/Gzip/Proofs/DynBlock.lean
 ce0c366c5b713ad3 djinn/proofs/Gzip/Proofs/Edges.lean
@@ -89,7 +89,7 @@ ce0c366c5b713ad3 djinn/proofs/Gzip/Proofs/Edges.lean
 d0938eb24725403d djinn/proofs/Gzip/Proofs/Encoding.lean
 c739e9768d8b5fde djinn/proofs/Gzip/Proofs/FastGreedy.lean
 83c23642b8317b55 djinn/proofs/Gzip/Proofs/Fused.lean
-23e9e05ff006b39a djinn/proofs/Gzip/Proofs/Greedy.lean
+343cdaa09fa5c9fb djinn/proofs/Gzip/Proofs/Greedy.lean
 dafdedaee6e39f0e djinn/proofs/Gzip/Proofs/Header.lean
 309483c12675ca8b djinn/proofs/Gzip/Proofs/Hints.lean
 294370c3d94a8b84 djinn/proofs/Gzip/Proofs/Histogram.lean
@@ -99,7 +99,7 @@ dafdedaee6e39f0e djinn/proofs/Gzip/Proofs/Header.lean
 409e0a5aedc52c55 djinn/proofs/Gzip/Proofs/LowBit.lean
 125dba48af2470cc djinn/proofs/Gzip/Proofs/Matches.lean
 b927a212e0ff0ad5 djinn/proofs/Gzip/Proofs/Member.lean
-96b67a1ec786aa33 djinn/proofs/Gzip/Proofs/Merge.lean
+f3d97b0c242896c2 djinn/proofs/Gzip/Proofs/Merge.lean
 458a4a754705ad8a djinn/proofs/Gzip/Proofs/Passes.lean
 c58f8743e8ba79d2 djinn/proofs/Gzip/Proofs/Plans.lean
 461ba152727393c4 djinn/proofs/Gzip/Proofs/PrefixFlags.lean
@@ -110,17 +110,18 @@ f440a0d178975e43 djinn/proofs/Gzip/Proofs/PricingHistogram.lean
 ca7b81a90a292791 djinn/proofs/Gzip/Proofs/Runtime.lean
 785d4805f0d83902 djinn/proofs/Gzip/Proofs/Smooth.lean
 b1a31a3faeccbfb6 djinn/proofs/Gzip/Proofs/Split.lean
-5cb72ae392811f0e djinn/proofs/Gzip/Proofs/Stored.lean
+a051466b470729aa djinn/proofs/Gzip/Proofs/Stored.lean
 79fd1482d2400111 djinn/proofs/Gzip/Proofs/Symbolize.lean
 b69a551ac1b46853 djinn/proofs/Gzip/Proofs/Symbols.lean
 a61f8da09bbd9aef djinn/proofs/Gzip/Proofs/Tables.lean
 982c23ea882be600 djinn/proofs/Gzip/Proofs/Tokens.lean
 9e13eb6ca390c226 djinn/proofs/Gzip/Proofs/WordPrefix.lean
 8e26ac17315cb85b djinn/proofs/Gzip/Proofs/Writer.lean
-05ac57a98d9d757c djinn/proofs/lake-manifest.json
+8950e2f360a18770 djinn/proofs/lake-manifest.json
 c481339e2eef2ca6 djinn/proofs/lakefile.lean
-8e8349acb539bb60 djinn/proofs/lean-toolchain
+9e815189fac6df14 djinn/proofs/lean-toolchain
 183ed9c217e1a472 djinn/solution/mod.rs"""
+backend = "lean"
 
 [[decl]]
 name = "bit"
@@ -351,7 +352,7 @@ uses = [
     "dextra",
     "copy",
 ]
-tokens = "# [ decreases ( 8 * s . len () - i ) ] pub rel symbols ( s : & [ u8 ] , i : int , lit : & [ u8 ] , dist : & [ u8 ] , prev : & [ u8 ] , out : & [ u8 ] ) - > j : int { some sym : int , a : int { symbol ( s , i , lit ) = = sym ; a = = i + lit [ sym ] ; i < a < = 8 * s . len () ; if sym = = 256 { out = = prev ; j = = a ; } else if sym < 256 { symbols ( s , a , lit , dist , append ( prev , sym ) , out ) = = j ; } else { some len : int , b : int , dc : int , d : int , c : int { len = = lbase ( sym - 257 ) + field ( s , a , lextra ( sym - 257 ) ) ; b = = a + lextra ( sym - 257 ) ; symbol ( s , b , dist ) = = dc ; d = = dbase ( dc ) + field ( s , b + dist [ dc ] , dextra ( dc ) ) ; c = = b + dist [ dc ] + dextra ( dc ) ; a < c < = 8 * s . len () ; symbols ( s , c , lit , dist , copy ( prev , d , len ) , out ) = = j ; } } } }"
+tokens = "# [ decreases ( 8 * s . len () - i ) ] pub rel symbols ( s : & [ u8 ] , i : int , lit : & [ u8 ] , dist : & [ u8 ] , prev : & [ u8 ] , out : & [ u8 ] ) - > j : int { exists sym : int , a : int { symbol ( s , i , lit ) = = sym ; a = = i + lit [ sym ] ; i < a < = 8 * s . len () ; if sym = = 256 { out = = prev ; j = = a ; } else if sym < 256 { symbols ( s , a , lit , dist , append ( prev , sym ) , out ) = = j ; } else { exists len : int , b : int , dc : int , d : int , c : int { len = = lbase ( sym - 257 ) + field ( s , a , lextra ( sym - 257 ) ) ; b = = a + lextra ( sym - 257 ) ; symbol ( s , b , dist ) = = dc ; d = = dbase ( dc ) + field ( s , b + dist [ dc ] , dextra ( dc ) ) ; c = = b + dist [ dc ] + dextra ( dc ) ; a < c < = 8 * s . len () ; symbols ( s , c , lit , dist , copy ( prev , d , len ) , out ) = = j ; } } } }"
 
 [decl.obligations]
 wf = "proved"
@@ -362,7 +363,7 @@ kind = "rel"
 implemented = true
 ok = true
 uses = ["u16le"]
-tokens = "pub rel stored ( s : & [ u8 ] , i : int , prev : & [ u8 ] , out : & [ u8 ] ) - > j : int { some a : int , len : int { a = = ( i + 7 ) / 8 ; len = = u16le ( s , a ) ; u16le ( s , a + 2 ) = = 65535 - len ; a + 4 + len < = s . len () ; out . len () = = prev . len () + len ; out [ . . prev . len () ] = = prev ; out [ prev . len () . . out . len () ] = = s [ a + 4 . . a + 4 + len ] ; j = = 8 * ( a + 4 + len ) ; } }"
+tokens = "pub rel stored ( s : & [ u8 ] , i : int , prev : & [ u8 ] , out : & [ u8 ] ) - > j : int { exists a : int , len : int { a = = ( i + 7 ) / 8 ; len = = u16le ( s , a ) ; u16le ( s , a + 2 ) = = 65535 - len ; a + 4 + len < = s . len () ; out . len () = = prev . len () + len ; out [ . . prev . len () ] = = prev ; out [ prev . len () . . out . len () ] = = s [ a + 4 . . a + 4 + len ] ; j = = 8 * ( a + 4 + len ) ; } }"
 
 [decl.obligations]
 wf = "proved"
@@ -376,7 +377,7 @@ uses = [
     "symbol",
     "field",
 ]
-tokens = "# [ requires ( 0 < = p < = all . len () ) ] # [ decreases ( all . len () - p ) ] pub rel lengths ( s : & [ u8 ] , i : int , cl : & [ u8 ] , p : int , all : & [ u8 ] ) - > j : int { if p = = all . len () { j = = i ; } else { some sym : int , a : int , n : int { symbol ( s , i , cl ) = = sym ; a = = i + cl [ sym ] ; if sym < 16 { n = = 1 ; for k in p . . p + n { all [ k ] = = sym ; } lengths ( s , a , cl , p + n , all ) = = j ; } else if sym = = 16 { 1 < = p ; n = = 3 + field ( s , a , 2 ) ; p < p + n < = all . len () ; for k in p . . p + n { all [ k ] = = all [ p - 1 ] ; } lengths ( s , a + 2 , cl , p + n , all ) = = j ; } else if sym = = 17 { n = = 3 + field ( s , a , 3 ) ; p < p + n < = all . len () ; for k in p . . p + n { all [ k ] = = 0 ; } lengths ( s , a + 3 , cl , p + n , all ) = = j ; } else { sym = = 18 ; n = = 11 + field ( s , a , 7 ) ; p < p + n < = all . len () ; for k in p . . p + n { all [ k ] = = 0 ; } lengths ( s , a + 7 , cl , p + n , all ) = = j ; } } } }"
+tokens = "# [ requires ( 0 < = p < = all . len () ) ] # [ decreases ( all . len () - p ) ] pub rel lengths ( s : & [ u8 ] , i : int , cl : & [ u8 ] , p : int , all : & [ u8 ] ) - > j : int { if p = = all . len () { j = = i ; } else { exists sym : int , a : int , n : int { symbol ( s , i , cl ) = = sym ; a = = i + cl [ sym ] ; if sym < 16 { n = = 1 ; for k in p . . p + n { all [ k ] = = sym ; } lengths ( s , a , cl , p + n , all ) = = j ; } else if sym = = 16 { 1 < = p ; n = = 3 + field ( s , a , 2 ) ; p < p + n < = all . len () ; for k in p . . p + n { all [ k ] = = all [ p - 1 ] ; } lengths ( s , a + 2 , cl , p + n , all ) = = j ; } else if sym = = 17 { n = = 3 + field ( s , a , 3 ) ; p < p + n < = all . len () ; for k in p . . p + n { all [ k ] = = 0 ; } lengths ( s , a + 3 , cl , p + n , all ) = = j ; } else { sym = = 18 ; n = = 11 + field ( s , a , 7 ) ; p < p + n < = all . len () ; for k in p . . p + n { all [ k ] = = 0 ; } lengths ( s , a + 7 , cl , p + n , all ) = = j ; } } } }"
 
 [decl.obligations]
 wf = "proved"
@@ -391,7 +392,7 @@ uses = [
     "valid",
     "lengths",
 ]
-tokens = "pub rel tables ( s : & [ u8 ] , i : int , lit : & [ u8 ] , dist : & [ u8 ] ) - > j : int { some hclen : int , cl : Vec < u8 > , all : Vec < u8 > { lit . len () = = 257 + field ( s , i , 5 ) ; dist . len () = = 1 + field ( s , i + 5 , 5 ) ; hclen = = 4 + field ( s , i + 10 , 4 ) ; cl . len () = = 19 ; for k in 0 . . 19 { if k < hclen { cl [ CL_ORDER [ k ] ] = = field ( s , i + 14 + 3 * k , 3 ) ; } else { cl [ CL_ORDER [ k ] ] = = 0 ; } } valid ( cl , 7 ) ; all . len () = = lit . len () + dist . len () ; all [ . . lit . len () ] = = lit ; all [ lit . len () . . all . len () ] = = dist ; lengths ( s , i + 14 + 3 * hclen , cl , 0 , all ) = = j ; valid ( lit , 15 ) ; valid ( dist , 15 ) ; } }"
+tokens = "pub rel tables ( s : & [ u8 ] , i : int , lit : & [ u8 ] , dist : & [ u8 ] ) - > j : int { exists hclen : int , cl : Vec < u8 > , all : Vec < u8 > { lit . len () = = 257 + field ( s , i , 5 ) ; dist . len () = = 1 + field ( s , i + 5 , 5 ) ; hclen = = 4 + field ( s , i + 10 , 4 ) ; cl . len () = = 19 ; for k in 0 . . 19 { if k < hclen { cl [ CL_ORDER [ k ] ] = = field ( s , i + 14 + 3 * k , 3 ) ; } else { cl [ CL_ORDER [ k ] ] = = 0 ; } } valid ( cl , 7 ) ; all . len () = = lit . len () + dist . len () ; all [ . . lit . len () ] = = lit ; all [ lit . len () . . all . len () ] = = dist ; lengths ( s , i + 14 + 3 * hclen , cl , 0 , all ) = = j ; valid ( lit , 15 ) ; valid ( dist , 15 ) ; } }"
 
 [decl.obligations]
 wf = "proved"
@@ -409,7 +410,7 @@ uses = [
     "fixeddist",
     "tables",
 ]
-tokens = "pub rel block ( s : & [ u8 ] , i : int , prev : & [ u8 ] , out : & [ u8 ] ) - > j : int { if field ( s , i , 2 ) = = 0 { stored ( s , i + 2 , prev , out ) = = j ; } else if field ( s , i , 2 ) = = 1 { symbols ( s , i + 2 , fixedlit () , fixeddist () , prev , out ) = = j ; } else { field ( s , i , 2 ) = = 2 ; some lit : Vec < u8 > , dist : Vec < u8 > , k : int { tables ( s , i + 2 , lit , dist ) = = k ; symbols ( s , k , lit , dist , prev , out ) = = j ; } } }"
+tokens = "pub rel block ( s : & [ u8 ] , i : int , prev : & [ u8 ] , out : & [ u8 ] ) - > j : int { if field ( s , i , 2 ) = = 0 { stored ( s , i + 2 , prev , out ) = = j ; } else if field ( s , i , 2 ) = = 1 { symbols ( s , i + 2 , fixedlit () , fixeddist () , prev , out ) = = j ; } else { field ( s , i , 2 ) = = 2 ; exists lit : Vec < u8 > , dist : Vec < u8 > , k : int { tables ( s , i + 2 , lit , dist ) = = k ; symbols ( s , k , lit , dist , prev , out ) = = j ; } } }"
 
 [decl.obligations]
 wf = "proved"
@@ -423,7 +424,7 @@ uses = [
     "bit",
     "block",
 ]
-tokens = "# [ decreases ( 8 * s . len () - i ) ] pub rel blocks ( s : & [ u8 ] , i : int , prev : & [ u8 ] , out : & [ u8 ] ) - > j : int { if bit ( s , i ) = = 0 { some mid : Vec < u8 > , k : int { block ( s , i + 1 , prev , mid ) = = k ; i < k < = 8 * s . len () ; blocks ( s , k , mid , out ) = = j ; } } else { block ( s , i + 1 , prev , out ) = = j ; } }"
+tokens = "# [ decreases ( 8 * s . len () - i ) ] pub rel blocks ( s : & [ u8 ] , i : int , prev : & [ u8 ] , out : & [ u8 ] ) - > j : int { if bit ( s , i ) = = 0 { exists mid : Vec < u8 > , k : int { block ( s , i + 1 , prev , mid ) = = k ; i < k < = 8 * s . len () ; blocks ( s , k , mid , out ) = = j ; } } else { block ( s , i + 1 , prev , out ) = = j ; } }"
 
 [decl.obligations]
 
@@ -527,7 +528,7 @@ uses = [
     "u16le",
     "zero",
 ]
-tokens = "pub rel header ( s : & [ u8 ] ) - > n : int { 10 < = s . len () ; s [ 0 ] = = 31 & & s [ 1 ] = = 139 & & s [ 2 ] = = 8 ; s [ 3 ] < 32 ; some a : int , b : int , c : int { if flag ( s [ 3 ] , 2 ) { a = = 12 + u16le ( s , 10 ) ; } else { a = = 10 ; } if flag ( s [ 3 ] , 3 ) { b = = zero ( s , a ) + 1 ; } else { b = = a ; } if flag ( s [ 3 ] , 4 ) { c = = zero ( s , b ) + 1 ; } else { c = = b ; } if flag ( s [ 3 ] , 1 ) { n = = c + 2 ; } else { n = = c ; } n < = s . len () ; } }"
+tokens = "pub rel header ( s : & [ u8 ] ) - > n : int { 10 < = s . len () ; s [ 0 ] = = 31 & & s [ 1 ] = = 139 & & s [ 2 ] = = 8 ; s [ 3 ] < 32 ; exists a : int , b : int , c : int { if flag ( s [ 3 ] , 2 ) { a = = 12 + u16le ( s , 10 ) ; } else { a = = 10 ; } if flag ( s [ 3 ] , 3 ) { b = = zero ( s , a ) + 1 ; } else { b = = a ; } if flag ( s [ 3 ] , 4 ) { c = = zero ( s , b ) + 1 ; } else { c = = b ; } if flag ( s [ 3 ] , 1 ) { n = = c + 2 ; } else { n = = c ; } n < = s . len () ; } }"
 
 [decl.obligations]
 wf = "proved"
@@ -543,7 +544,7 @@ uses = [
     "u32le",
     "crc32",
 ]
-tokens = 'pub rel member ( s : & [ u8 ] ) - > out : Vec < u8 > { some h : int , j : int , t : int { header ( s ) = = h ; blocks ( s , 8 * h , b"" , out ) = = j ; t = = ( j + 7 ) / 8 ; s . len () = = t + 8 ; u32le ( s , t ) = = crc32 ( out ) ; u32le ( s , t + 4 ) = = out . len () % 4294967296 ; } }'
+tokens = 'pub rel member ( s : & [ u8 ] ) - > out : Vec < u8 > { exists h : int , j : int , t : int { header ( s ) = = h ; blocks ( s , 8 * h , b"" , out ) = = j ; t = = ( j + 7 ) / 8 ; s . len () = = t + 8 ; u32le ( s , t ) = = crc32 ( out ) ; u32le ( s , t + 4 ) = = out . len () % 4294967296 ; } }'
 
 [decl.obligations]
 wf = "proved"

@@ -289,6 +289,9 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
     if d.is_recursive() || !d.decreases.is_empty() {
         return Err(Error::new(d.name_span, format!("`{}` is recursive: recursive declarations (`#[decreases]`) are not supported by the Rocq backend yet; use the Lean backend for this specification", d.name)));
     }
+    if let Some(l) = d.callees().into_iter().find(|f| decls.get(f).is_some_and(|i| i.kind == Kind::Lemma)) {
+        return Err(Error::new(d.name_span, crate::lower::lemma_call(&l)));
+    }
     if d.krate.is_some() {
         return Err(Error::new(d.name_span, format!("`{}` comes from a Djinn dependency: dependencies are not supported by the Rocq backend yet", d.name)));
     }
@@ -692,11 +695,19 @@ impl<'a> L<'a> {
         let span = s.span;
         match &s.kind {
             StmtKind::Constraint(e) => self.constraint(e),
-            StmtKind::ForIn { var, seq, body } => {
+            StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
+                let is_all = matches!(&s.kind, StmtKind::ForIn { .. });
+                let mk_kind = |sq: Expr| {
+                    if is_all {
+                        StmtKind::ForIn { var: var.clone(), seq: sq, body: body.clone() }
+                    } else {
+                        StmtKind::ExistsIn { var: var.clone(), seq: sq, body: body.clone() }
+                    }
+                };
                 // a value-`if` calling relations in the sequence: the loop of
                 // the branch taken (`if c { for x in a … } else { for x in b … }`)
                 if let Some((c, a, b)) = self.split_if(seq) {
-                    let mk = |s: Expr| vec![Stmt { span, kind: StmtKind::ForIn { var: var.clone(), seq: s, body: body.clone() } }];
+                    let mk = |s: Expr| vec![Stmt { span, kind: mk_kind(s) }];
                     return self.split_stmt(&c, mk(a), mk(b), span);
                 }
                 // a relation called in the sequence: lifted around the loop
@@ -704,14 +715,13 @@ impl<'a> L<'a> {
                 let seq2 = self.lift_calls(seq, &mut lifted)?;
                 if !lifted.is_empty() {
                     let binds = lifted_binds(&lifted);
-                    let k = StmtKind::ForIn { var: var.clone(), seq: seq2, body: body.clone() };
-                    let s2 = Stmt { span, kind: k };
+                    let s2 = Stmt { span, kind: mk_kind(seq2) };
                     return self.wrap_lifted(lifted, &binds, span, |l| l.stmt(&s2));
                 }
                 let (st, ty) = self.term(seq)?;
                 let elem = match &ty {
                     SType::Of(RType::Seq(e, _)) => SType::Of((**e).clone()),
-                    _ => return Err(Error::new(seq.span, format!("`for {var} in ..` needs a sequence"))),
+                    _ => return Err(Error::new(seq.span, format!("`{var} in ..` needs a sequence"))),
                 };
                 self.flush_guards();
                 let et = stype_rocq(&elem, self.names);
@@ -721,16 +731,24 @@ impl<'a> L<'a> {
                 let b = self.with_vars(&[(var.clone(), elem)], |l| l.stmts(body))?;
                 self.binders.pop();
                 self.cx.pop();
-                Ok(format!("(forall {v} : {et}, List.In {v} {st} -> {b})"))
+                Ok(if is_all { format!("(forall {v} : {et}, List.In {v} {st} -> {b})") } else { format!("(exists {v} : {et}, List.In {v} {st} /\\ {b})") })
             }
-            StmtKind::ForRange { var, lo, hi, body } => {
+            StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
+                let is_all = matches!(&s.kind, StmtKind::ForRange { .. });
+                let mk_kind = |l2: Expr, h2: Expr| {
+                    if is_all {
+                        StmtKind::ForRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() }
+                    } else {
+                        StmtKind::ExistsRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() }
+                    }
+                };
                 // a value-`if` calling relations in a bound: the loop of the
                 // branch taken
                 for (k, bound) in [lo, hi].into_iter().enumerate() {
                     if let Some((c, a, b)) = self.split_if(bound) {
                         let mk = |x: Expr| {
                             let (l2, h2) = if k == 0 { (x, hi.clone()) } else { (lo.clone(), x) };
-                            vec![Stmt { span, kind: StmtKind::ForRange { var: var.clone(), lo: l2, hi: h2, body: body.clone() } }]
+                            vec![Stmt { span, kind: mk_kind(l2, h2) }]
                         };
                         return self.split_stmt(&c, mk(a), mk(b), span);
                     }
@@ -741,8 +759,7 @@ impl<'a> L<'a> {
                 let hi2 = self.lift_calls(hi, &mut lifted)?;
                 if !lifted.is_empty() {
                     let binds = lifted_binds(&lifted);
-                    let k = StmtKind::ForRange { var: var.clone(), lo: lo2, hi: hi2, body: body.clone() };
-                    let s2 = Stmt { span, kind: k };
+                    let s2 = Stmt { span, kind: mk_kind(lo2, hi2) };
                     return self.wrap_lifted(lifted, &binds, span, |l| l.stmt(&s2));
                 }
                 let lo = self.num(lo)?;
@@ -754,9 +771,27 @@ impl<'a> L<'a> {
                 let b = self.with_vars(&[(var.clone(), SType::Int)], |l| l.stmts(body))?;
                 self.binders.pop();
                 self.cx.pop();
-                Ok(format!("(forall {v} : Z, {lo} <= {v} -> {v} < {hi} -> {b})"))
+                Ok(if is_all { format!("(forall {v} : Z, {lo} <= {v} -> {v} < {hi} -> {b})") } else { format!("(exists {v} : Z, {lo} <= {v} /\\ {v} < {hi} /\\ {b})") })
             }
-            StmtKind::Some { binders, body } => {
+            StmtKind::ForAll { binders, body } => {
+                self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
+                let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
+                let bs: Vec<String> = binders.iter().map(|(n, t)| format!("({} : {})", rocq_ident(n), rocq_view_type(t, self.names))).collect();
+                // as under `for x in s`: what is inside is owed for every value
+                self.flush_guards();
+                for (n, t) in &binds {
+                    let (v, et) = (rocq_ident(n), stype_rocq(t, self.names));
+                    self.cx.push(Cx::Forall(v.clone(), et.clone()));
+                    self.binders.push((v, et));
+                }
+                let b = self.with_vars(&binds, |l| l.stmts(body))?;
+                for _ in &binds {
+                    self.binders.pop();
+                    self.cx.pop();
+                }
+                Ok(format!("(forall {}, {})", bs.join(" "), b))
+            }
+            StmtKind::Exists { binders, body } => {
                 self.seen_types.extend(binders.iter().map(|(_, t)| t.clone()));
                 let binds: Vec<(String, SType)> = binders.iter().map(|(n, t)| (n.clone(), SType::Of(t.clone()))).collect();
                 let bs: Vec<String> = binders.iter().map(|(n, t)| format!("({} : {})", rocq_ident(n), rocq_view_type(t, self.names))).collect();
@@ -1396,6 +1431,22 @@ impl<'a> L<'a> {
                     let (v, p) = self.under_elem(var, et, &st, pred)?;
                     format!("(exists {v} : {tl}, List.In {v} {} /\\ {p})", paren(&st))
                 }
+                Method::RangeAll { lo, hi, var, pred } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let v = rocq_ident(var);
+                    let cond = format!("{lo_t} <= {v} /\\ {v} < {hi_t}");
+                    let p = self.under_binders(&[(var.clone(), v.clone(), SType::Int)], "Z", &cond, pred)?;
+                    format!("(forall {v} : Z, {lo_t} <= {v} -> {v} < {hi_t} -> {p})")
+                }
+                Method::RangeAny { lo, hi, var, pred } => {
+                    let lo_t = self.num(lo)?;
+                    let hi_t = self.num(hi)?;
+                    let v = rocq_ident(var);
+                    let cond = format!("{lo_t} <= {v} /\\ {v} < {hi_t}");
+                    let p = self.under_binders(&[(var.clone(), v.clone(), SType::Int)], "Z", &cond, pred)?;
+                    format!("(exists {v} : Z, {lo_t} <= {v} /\\ {v} < {hi_t} /\\ {p})")
+                }
                 Method::Windows2All { seq, var, pred } => {
                     let (st, et) = self.seq(seq)?;
                     // `w[0]` and `w[1]` are two fresh variables, read like the
@@ -1977,7 +2028,7 @@ impl<'a> L<'a> {
                 Method::SizeBound { signed: false, .. } => ("usize_max".into(), SType::Int),
                 Method::SizeBound { signed: true, max } => (if *max { "isize_max" } else { "isize_min" }.into(), SType::Int),
                 // a proposition as a value: its truth as a `Bool`
-                Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..) => {
+                Method::IsEmpty(_) | Method::Contains(..) | Method::All { .. } | Method::Any { .. } | Method::RangeAll { .. } | Method::RangeAny { .. } | Method::Windows2All { .. } | Method::IsSome(_) | Method::IsNone(_) | Method::ContainsKey(..) => {
                     let p = self.prop(e)?;
                     (format!("(djinn_decide ({p}))"), SType::Of(RType::Bool))
                 }
@@ -2085,6 +2136,8 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
         },
         Method::All { seq, var, pred } if var != w => Method::All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Any { seq, var, pred } if var != w => Method::Any { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::RangeAll { lo, hi, var, pred } if var != w => Method::RangeAll { lo: subst_window(lo, w, a, b), hi: subst_window(hi, w, a, b), var: var.clone(), pred: subst_window(pred, w, a, b) },
+        Method::RangeAny { lo, hi, var, pred } if var != w => Method::RangeAny { lo: subst_window(lo, w, a, b), hi: subst_window(hi, w, a, b), var: var.clone(), pred: subst_window(pred, w, a, b) },
         Method::Windows2All { seq, var, pred } if var != w => Method::Windows2All { seq: seq.clone(), var: var.clone(), pred: subst_window(pred, w, a, b) },
         _ => return e2,
     };
@@ -2117,6 +2170,22 @@ mod tests {
             spec_of("pub enum Shape { Dot, Sq(u8) }\npub struct P { pub x: i32, pub s: Shape }\ndjinn! { pub rel f(p: P) -> r: int { match p.s { Shape::Dot => { r == p.x; } Shape::Sq(n) => { r == n * n; } } } }"),
             "(match p.(p_s) with | Shape_Dot => r = (to_Z (p.(p_x))) | Shape_Sq n_0 => r = ((to_Z n_0) * (to_Z n_0)) end)"
         );
+    }
+
+    #[test]
+    fn quantifiers_over_sequences_ranges_and_types() {
+        assert_eq!(spec_of("djinn! { pub rel f(s: &[u8]) -> b: bool { exists x in s { x == 0; } b == true; } }"), "(exists x : u8, List.In x s /\\ (to_Z x) = 0) /\\ b = true");
+        assert_eq!(spec_of("djinn! { pub rel f(n: u32) -> b: bool { exists i in 0..n { i == 3; } b == true; } }"), "(exists i : Z, 0 <= i /\\ i < (to_Z n) /\\ i = 3) /\\ b = true");
+        assert_eq!(spec_of("djinn! { pub rel f(n: u32) -> b: bool { for x: u8 { x <= 255; } b == true; } }"), "(forall (x : u8), (to_Z x) <= 255) /\\ b = true");
+        assert_eq!(spec_of("djinn! { pub rel f(n: u32) -> b: bool { b == (for i in 0..n: i >= 0); } }"), "(b = true <-> (forall i : Z, 0 <= i -> i < (to_Z n) -> i >= 0))");
+        assert_eq!(spec_of("djinn! { pub rel f(n: u32) -> b: bool { b == (exists i in 0..n: i == 2); } }"), "(b = true <-> (exists i : Z, 0 <= i /\\ i < (to_Z n) /\\ i = 2))");
+    }
+
+    #[test]
+    fn a_lemma_holds_and_is_not_callable() {
+        let l = lowered("djinn! { pub rel g(x: u32) -> r: int { r == x; } lemma g_nonneg { for x: u32 { g(x) >= 0; } } }");
+        assert_eq!(l[1].kind, Kind::Lemma);
+        assert!(refused("djinn! { lemma t: 1 == 1; pub rel g(x: u32) -> r: int { t(); r == x; } }").contains("lemma"));
     }
 
     #[test]

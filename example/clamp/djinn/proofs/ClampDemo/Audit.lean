@@ -3,7 +3,7 @@
     only `Lean` and reads the built modules as data, so nothing `Proofs`
     defines takes part. Per obligation: declared by
     `Obligations.lean` with the statement `Statements.lean` elaborates without
-    `Proofs`; only propext, Classical.choice and Quot.sound as axioms; and
+    `Proofs`; only propext, Classical.choice, Quot.sound and Djinn.Vocab.platform_64 as axioms; and
     every constant of this package it reaches checked again by the kernel. -/
 import Lean
 open Lean
@@ -28,9 +28,12 @@ def obligations : Array Name := #[
   nm ["ClampDemo", "Obligations", "min", "exists"],
   nm ["ClampDemo", "Obligations", "max", "unambiguous"],
   nm ["ClampDemo", "Obligations", "max", "impl_correct"],
-  nm ["ClampDemo", "Obligations", "max", "exists"]]
+  nm ["ClampDemo", "Obligations", "max", "exists"],
+  nm ["ClampDemo", "Obligations", "min_commutes", "holds"],
+  nm ["ClampDemo", "Obligations", "clamp_is_an_endpoint_or_x", "holds"],
+  nm ["ClampDemo", "Obligations", "clamp_is_an_endpoint_or_x", "wf"]]
 
-def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"]]
+def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]]
 
 abbrev EnvM := ReaderT Environment Id
 
@@ -190,7 +193,8 @@ def replayUntrusted (build : String) : IO Nat := do
         | .ctorInfo v => todo := v.induct :: todo
         | .recInfo v => todo := v.all ++ todo
         | _ => pure ()
-  discard <| base.replay newC
+  -- the kernel's own environment (`Environment.replay` is deprecated since Lean 4.35)
+  discard <| Lean.Kernel.Environment.replay newC base.toKernelEnv
   return newC.size
 
 def phaseReplay : IO Unit := do

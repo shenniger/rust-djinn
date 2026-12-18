@@ -727,15 +727,103 @@ impl<'a> Lo<'a> {
         v
     }
 
+    /// `∀`/`∃ var ∈ lo..hi, body`: expanded over literal bounds; over the
+    /// small window (the bounds kept inside it) in the small run; else an
+    /// SMT quantifier.
+    fn range_quant(&mut self, var: &str, lo: &Expr, hi: &Expr, all: bool, body: &dyn Fn(&mut Self) -> R<String>) -> R<String> {
+        let lo = self.num(lo)?;
+        let hi = self.num(hi)?;
+        let join = |v: Vec<String>| if all { and(v) } else { or(v) };
+        if let (Some(a), Some(b)) = (lo.lit(), hi.lit()) {
+            let mut v = Vec::new();
+            for k in a..b {
+                self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
+                let r = self.with(vec![(var.to_string(), Val::Int(IntT::Lit(k)))], body);
+                self.binds.pop();
+                v.push(r?);
+            }
+            return Ok(join(v));
+        }
+        // the body under `inside`: implied by it (∀), or together with it (∃)
+        let under = |inside: &str, body_s: &str| if all { imp(inside, body_s) } else { and(vec![inside.to_string(), body_s.to_string()]) };
+        if self.small {
+            let b = self.bounds.int_bound;
+            let mut v = Vec::new();
+            for k in -b..=b {
+                let inside = format!("(and (<= {} {k}) (< {k} {}))", lo.s(), hi.s());
+                self.cx.push(inside.clone());
+                self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
+                let body_s = self.with(vec![(var.to_string(), Val::Int(IntT::Lit(k)))], body);
+                self.binds.pop();
+                self.cx.pop();
+                v.push(under(&inside, &body_s?));
+            }
+            self.side.push(format!("(and (<= (- {b}) {}) (<= {} (+ {b} 1)))", lo.s(), hi.s()));
+            Ok(join(v))
+        } else {
+            let i = format!("{var}_q{}", self.fresh);
+            self.fresh += 1;
+            let inside = format!("(and (<= {} {i}) (< {i} {}))", lo.s(), hi.s());
+            self.cx.push(inside.clone());
+            self.quant.push(format!("({i} Int)"));
+            self.binds.push(Some((i.clone(), "Int".into())));
+            let body_s = self.with(vec![(var.to_string(), Val::Int(IntT::Term(i.clone())))], body);
+            self.binds.pop();
+            self.quant.pop();
+            self.cx.pop();
+            let q = if all { "forall" } else { "exists" };
+            Ok(format!("({q} (({i} Int)) {})", under(&inside, &body_s?)))
+        }
+    }
+
+    /// The binders of a typed quantifier (`for x: T` / `exists x: T`): the
+    /// quantified SMT variables, the bindings of the names, and the range
+    /// conditions of the machine types.
+    #[allow(clippy::type_complexity)]
+    fn typed_binders(&mut self, binders: &[(String, RType)], kw: &str) -> R<(Vec<String>, Vec<(String, Val)>, Vec<String>)> {
+        let mut qvars = Vec::new();
+        let mut binds = Vec::new();
+        let mut ranges = Vec::new();
+        for (n, t) in binders {
+            match t {
+                RType::Int { .. } | RType::Bool | RType::MathInt | RType::Char => {
+                    let nm = format!("{n}_e{}", self.fresh);
+                    self.fresh += 1;
+                    if *t == RType::Bool {
+                        qvars.push(format!("({nm} Bool)"));
+                        binds.push((n.clone(), Val::Bool(nm)));
+                    } else {
+                        qvars.push(format!("({nm} Int)"));
+                        if let Some(r) = scalar_range(t) {
+                            ranges.push(format!("(and (<= {} {nm}) (<= {nm} {}))", big(r.0), big(r.1)));
+                        }
+                        binds.push((n.clone(), Val::Int(IntT::Term(nm))));
+                    }
+                }
+                RType::Named(en) if self.types.enums.contains_key(en) => {
+                    self.use_datatype(en);
+                    let nm = format!("{n}_e{}", self.fresh);
+                    self.fresh += 1;
+                    qvars.push(format!("({nm} {en})"));
+                    ranges.extend(data_ranges(&nm, en, self.types, false, self.bounds.int_bound));
+                    binds.push((n.clone(), Val::Data(nm, en.clone())));
+                }
+                _ => return Err(format!("`{kw}` binders of sequence or other types are not supported by smoke-test")),
+            }
+        }
+        Ok((qvars, binds, ranges))
+    }
+
     fn stmt(&mut self, s: &Stmt) -> R<String> {
         match &s.kind {
             StmtKind::Constraint(e) => self.constraint(e),
             StmtKind::Any { name, ty, wherec } => self.any_block(name, ty, wherec, &[]),
-            StmtKind::ForIn { var, seq, body } => {
+            StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
+                let all = matches!(&s.kind, StmtKind::ForIn { .. });
                 let sv = self.term(seq)?;
                 let elems = match sv {
                     Val::Seq(e) => e,
-                    _ => return Err(format!("`for {var} in ..` over a non-sequence")),
+                    _ => return Err(format!("`{var} in ..` over a non-sequence")),
                 };
                 let mut v = Vec::new();
                 for el in elems {
@@ -744,83 +832,25 @@ impl<'a> Lo<'a> {
                     self.binds.pop();
                     v.push(r?);
                 }
-                Ok(and(v))
+                Ok(if all { and(v) } else { or(v) })
             }
-            StmtKind::ForRange { var, lo, hi, body } => {
-                let lo = self.num(lo)?;
-                let hi = self.num(hi)?;
-                if let (Some(a), Some(b)) = (lo.lit(), hi.lit()) {
-                    let mut v = Vec::new();
-                    for k in a..b {
-                        self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
-                        let r = self.with(vec![(var.clone(), Val::Int(IntT::Lit(k)))], |l| l.stmts(body));
-                        self.binds.pop();
-                        v.push(r?);
-                    }
-                    return Ok(and(v));
-                }
-                if self.small {
-                    // expand over the small range, and keep the range inside it
-                    let b = self.bounds.int_bound;
-                    let mut v = Vec::new();
-                    for k in -b..=b {
-                        let inside = format!("(and (<= {} {k}) (< {k} {}))", lo.s(), hi.s());
-                        self.cx.push(inside.clone());
-                        self.binds.push(Some((IntT::Lit(k).s(), "Int".into())));
-                        let body_s = self.with(vec![(var.clone(), Val::Int(IntT::Lit(k)))], |l| l.stmts(body));
-                        self.binds.pop();
-                        self.cx.pop();
-                        let body_s = body_s?;
-                        v.push(imp(&inside, &body_s));
-                    }
-                    self.side.push(format!("(and (<= (- {b}) {}) (<= {} (+ {b} 1)))", lo.s(), hi.s()));
-                    Ok(and(v))
-                } else {
-                    let i = format!("{var}_q{}", self.fresh);
-                    self.fresh += 1;
-                    let inside = format!("(and (<= {} {i}) (< {i} {}))", lo.s(), hi.s());
-                    self.cx.push(inside.clone());
-                    self.quant.push(format!("({i} Int)"));
-                    self.binds.push(Some((i.clone(), "Int".into())));
-                    let body_s = self.with(vec![(var.clone(), Val::Int(IntT::Term(i.clone())))], |l| l.stmts(body));
-                    self.binds.pop();
-                    self.quant.pop();
-                    let body_s = body_s?;
-                    self.cx.pop();
-                    Ok(format!("(forall (({i} Int)) {})", imp(&inside, &body_s)))
-                }
+            StmtKind::ForRange { var, lo, hi, body } | StmtKind::ExistsRange { var, lo, hi, body } => {
+                let all = matches!(&s.kind, StmtKind::ForRange { .. });
+                self.range_quant(var, lo, hi, all, &|l| l.stmts(body))
             }
-            StmtKind::Some { binders, body } => {
-                let mut qvars = Vec::new();
-                let mut binds = Vec::new();
-                let mut ranges = Vec::new();
-                for (n, t) in binders {
-                    match t {
-                        RType::Int { .. } | RType::Bool | RType::MathInt | RType::Char => {
-                            let nm = format!("{n}_e{}", self.fresh);
-                            self.fresh += 1;
-                            if *t == RType::Bool {
-                                qvars.push(format!("({nm} Bool)"));
-                                binds.push((n.clone(), Val::Bool(nm)));
-                            } else {
-                                qvars.push(format!("({nm} Int)"));
-                                if let Some(r) = scalar_range(t) {
-                                    ranges.push(format!("(and (<= {} {nm}) (<= {nm} {}))", big(r.0), big(r.1)));
-                                }
-                                binds.push((n.clone(), Val::Int(IntT::Term(nm))));
-                            }
-                        }
-                        RType::Named(en) if self.types.enums.contains_key(en) => {
-                            self.use_datatype(en);
-                            let nm = format!("{n}_e{}", self.fresh);
-                            self.fresh += 1;
-                            qvars.push(format!("({nm} {en})"));
-                            ranges.extend(data_ranges(&nm, en, self.types, false, self.bounds.int_bound));
-                            binds.push((n.clone(), Val::Data(nm, en.clone())));
-                        }
-                        _ => return Err("`some` binders of sequence or other types are not supported by smoke-test".into()),
-                    }
-                }
+            StmtKind::ForAll { binders, body } => {
+                let (qvars, binds, ranges) = self.typed_binders(binders, "for")?;
+                let nq = qvars.len();
+                self.quant.extend(qvars.iter().cloned());
+                let inside = and(ranges);
+                self.cx.push(inside.clone());
+                let b = self.with(binds, |l| l.stmts(body));
+                self.cx.pop();
+                self.quant.truncate(self.quant.len() - nq);
+                Ok(format!("(forall ({}) {})", qvars.join(" "), imp(&inside, &b?)))
+            }
+            StmtKind::Exists { binders, body } => {
+                let (qvars, binds, ranges) = self.typed_binders(binders, "exists")?;
                 let nq = qvars.len();
                 self.quant.extend(qvars.iter().cloned());
                 let saved_wf = self.wf.len();
@@ -987,6 +1017,9 @@ impl<'a> Lo<'a> {
             return Err(format!("the ambient function `{f}` cannot be smoke-tested (its meaning is its Rust code)"));
         }
         let d = *self.decls.get(f).ok_or_else(|| format!("unknown function `{f}`"))?;
+        if d.kind == Kind::Lemma {
+            return Err(djinn_syntax::lower::lemma_call(f));
+        }
         if self.depth > 6 {
             return Err(format!("recursion through `{f}` is too deep for smoke-test (recursive relations are unfolded at most 6 times)"));
         }
@@ -1059,6 +1092,15 @@ impl<'a> Lo<'a> {
                 let pp = self.prop(pside)?;
                 let eq = format!("(= {bp} {pp})");
                 if *op == BinOp::Eq { eq } else { not(&eq) }
+            }
+            // `f(args) == v` is `f_spec args v`, as in `constraint` (a call in
+            // value position would be lifted to a top-level symbol, which under
+            // a quantifier's binders cannot mention them)
+            ExprKind::Bin(BinOp::Eq, l, r) if matches!(&l.kind, ExprKind::Call(f, _) if self.decls.contains_key(f)) || matches!(&r.kind, ExprKind::Call(f, _) if self.decls.contains_key(f)) => {
+                let (call, other) = if matches!(&l.kind, ExprKind::Call(f, _) if self.decls.contains_key(f)) { (l, r) } else { (r, l) };
+                let ExprKind::Call(f, args) = &call.kind else { unreachable!() };
+                let out = self.term(other)?;
+                self.inline_call(f, args, out)?
             }
             ExprKind::Bin(op, l, r) if op.is_cmp() => {
                 let a = self.term(l)?;
@@ -1160,6 +1202,10 @@ impl<'a> Lo<'a> {
                         v.push(self.with(vec![(var.clone(), el)], |l| l.prop(pred))?);
                     }
                     or(v)
+                }
+                Method::RangeAll { lo, hi, var, pred } | Method::RangeAny { lo, hi, var, pred } => {
+                    let all = matches!(&**m, Method::RangeAll { .. });
+                    self.range_quant(var, lo, hi, all, &|l| l.prop(pred))?
                 }
                 Method::Windows2All { seq, var, pred } => {
                     let elems = self.seq(seq)?;
@@ -1661,6 +1707,9 @@ impl<'a> Lo<'a> {
             ExprKind::Call(f, args) => {
                 // nested call in value position: fresh output symbol + the callee's spec as a side constraint
                 let d = *self.decls.get(f).ok_or_else(|| format!("unknown function `{f}`"))?;
+                if !self.quant.is_empty() {
+                    return Err(format!("`{f}(..)` as a value under a quantifier's binders is not supported by smoke-test: name its output (`{f}(..) == v`)"));
+                }
                 let outs = d.outputs();
                 if outs.len() != 1 {
                     return Err(format!("`{f}` must have one output to be used as a value"));
@@ -2335,7 +2384,7 @@ fn len_literals(d: &Decl) -> Vec<usize> {
     fn walk_s(st: &Stmt, out: &mut Vec<usize>) {
         match &st.kind {
             StmtKind::Constraint(e) => walk_e(e, out),
-            StmtKind::ForIn { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::Some { body, .. } => body.iter().for_each(|x| walk_s(x, out)),
+            StmtKind::ForIn { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::ExistsIn { body, .. } | StmtKind::ExistsRange { body, .. } | StmtKind::Exists { body, .. } | StmtKind::ForAll { body, .. } => body.iter().for_each(|x| walk_s(x, out)),
             StmtKind::Any { wherec, .. } => walk_e(wherec, out),
             StmtKind::Cases(v) => v.iter().for_each(|x| walk_s(x, out)),
             StmtKind::If { cond, then, els } => {
@@ -2642,7 +2691,9 @@ fn smoke_run_program(prog: &djinn_syntax::Program, srcs: &[String], bounds: &Bou
             out.push(DeclReport { name: d.name.clone(), kind: kind.into(), line: st.line, col: st.column + 1, file: d.file, checks });
             continue;
         }
-        let mut checks = vec![(Check::Consistent, "consistency".to_string())];
+        // a lemma: does it hold? (its negation is "no output for the input",
+        // with no outputs); consistency would only repeat the answer
+        let mut checks = if d.kind == Kind::Lemma { vec![(Check::Existence, "holds".to_string())] } else { vec![(Check::Consistent, "consistency".to_string())] };
         if d.kind == Kind::Func || d.total {
             checks.push((Check::Existence, "existence".into()));
         }
@@ -2755,6 +2806,7 @@ fn smoke_run_program(prog: &djinn_syntax::Program, srcs: &[String], bounds: &Bou
                         all_ok = false;
                         let what = match check {
                             Check::Unambiguous => "AMBIGUOUS",
+                            Check::Existence if d.kind == Kind::Lemma => "LEMMA FALSE",
                             Check::Existence => "NO OUTPUT FOR SOME INPUT",
                             Check::Ensures(_) => "ENSURES VIOLATED",
                             Check::Wf => "ILL-FORMED",
@@ -2765,6 +2817,7 @@ fn smoke_run_program(prog: &djinn_syntax::Program, srcs: &[String], bounds: &Bou
                             let tag = if k == 0 { "counterexample" } else { "another" };
                             examples.push(match check {
                                 Check::Unambiguous => format!("{tag}: {}  admits both  {}", f.inputs, f.outputs),
+                                Check::Existence if d.kind == Kind::Lemma => format!("{tag}: {}  (the lemma's body is false here)", f.inputs),
                                 Check::Existence => format!("{tag}: {}  (the precondition holds, no output satisfies the relation)", f.inputs),
                                 Check::Wf => format!("{tag}: {}  with  {}  — violates: {}", f.inputs, f.outputs, f.why),
                                 _ => format!("{tag}: {}  with  {}", f.inputs, f.outputs),
@@ -2996,6 +3049,66 @@ mod tests {
         assert!(is_ok(status(&r, "f", "ensures 0")), "{:?}", status(&r, "f", "ensures 0"));
         assert!(is_ok(status(&r, "g", "ensures 0")), "{:?}", status(&r, "g", "ensures 0"));
         assert!(r.all_ok);
+    }
+
+    #[test]
+    fn a_false_lemma_has_a_counterexample() {
+        let r = run("pub fn clamp(x: i64) -> r: i64 { r == if x < 0 { 0 } else { x }; }\n\
+                     lemma clamp_nonneg: for x: i64, r: i64 { clamp(x) == r => r >= 0; }\n\
+                     lemma clamp_identity { for x: i64, r: i64 { clamp(x) == r => r == x; } }\n\
+                     lemma three: exists i in 0..4: i == 3;");
+        assert!(is_ok(status(&r, "clamp_nonneg", "holds")), "{:?}", status(&r, "clamp_nonneg", "holds"));
+        assert!(is_ok(status(&r, "three", "holds")), "{:?}", status(&r, "three", "holds"));
+        match status(&r, "clamp_identity", "holds") {
+            CheckStatus::Problem { what, examples, .. } => {
+                assert_eq!(what, "LEMMA FALSE");
+                assert!(examples[0].contains("the lemma's body is false here"), "{examples:?}");
+            }
+            s => panic!("{s:?}"),
+        }
+        assert!(!r.all_ok);
+        let d = r.decls.iter().find(|d| d.name == "clamp_identity").unwrap();
+        assert_eq!(d.kind, "lemma");
+        assert!(d.checks.iter().all(|c| c.label != "consistency"), "{:?}", d.checks);
+    }
+
+    #[test]
+    fn typed_quantifiers() {
+        // every / some value of a type, as SMT quantifiers over the type's range
+        let r = run("#[ensures(r == (a == 255))]\npub fn f(a: u8) -> r: bool { r => for x: u8 { x <= a; } !r => exists x: u8 { x > a; } }");
+        assert!(is_ok(status(&r, "f", "ensures 0")), "{:?}", status(&r, "f", "ensures 0"));
+        assert!(r.all_ok, "{:?}", r.decls[0].checks);
+        // a false universal makes the relation unsatisfiable
+        let r = run("pub fn g(a: u8) -> r: bool { r == true; for x: u8 { x <= a; } }");
+        assert!(!r.all_ok, "{:?}", r.decls[0].checks);
+    }
+
+    #[test]
+    fn exists_over_a_sequence_and_a_range() {
+        let r = run("#[ensures(r => a.len() >= 1)]\n#[ensures((for x in a: x <= 0) => !r)]\npub fn f(a: &[i64]) -> r: bool { r == exists x in a: x > 0; }\n\
+                     #[requires(a.len() == 3)]\n#[ensures(r == (a[0] == 0 || a[1] == 0 || a[2] == 0))]\npub fn g(a: &[i64]) -> r: bool { r => exists i in 0..3 { a[i] == 0; } !r => for i in 0..=2: a[i] != 0; }\n\
+                     #[ensures(r == exists x in a: x > 0 && x < 10)]\npub fn h(a: &[i64]) -> r: bool { r => exists x in a { x > 0; x < 10; } !r => for x in a: x <= 0 || x >= 10; }");
+        for f in ["f", "g", "h"] {
+            assert!(is_ok(status(&r, f, "ensures 0")), "{f}: {:?}", status(&r, f, "ensures 0"));
+        }
+        assert!(is_ok(status(&r, "f", "ensures 1")), "{:?}", status(&r, "f", "ensures 1"));
+        assert!(r.all_ok, "{:?}", r.decls.iter().map(|d| (&d.name, &d.checks)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn range_quantifiers_with_symbolic_bounds() {
+        // `exists i in lo..hi` and the expression forms take the bounds `for`
+        // takes: `a.len()` is a term, not a literal
+        let r = run("#[ensures(r == exists i in 0..a.len(): a[i] == 0)]\npub fn f(a: &[i64]) -> r: bool { r => exists i in 0..a.len() { a[i] == 0; } !r => for i in 0..a.len() { a[i] != 0; } }\n\
+                     #[requires(for i in 0..a.len(): a[i] > 0)]\n#[ensures(r => a.len() >= 1)]\npub fn g(a: &[i64]) -> r: bool { r == exists i in 0..a.len(): a[i] > 0; }\n\
+                     #[ensures(r == exists i in 0..=n: i * 2 == n)]\npub fn h(n: u8) -> r: bool { r == (n % 2 == 0); }");
+        for f in ["f", "g", "h"] {
+            assert!(is_ok(status(&r, f, "ensures 0")), "{f}: {:?}", status(&r, f, "ensures 0"));
+        }
+        assert!(r.all_ok, "{:?}", r.decls.iter().map(|d| (&d.name, &d.checks)).collect::<Vec<_>>());
+        // an index the bound does not cover is still found under `exists`
+        let r = run("#[requires(a.len() == 2)]\npub fn f(a: &[i64]) -> r: bool { r == exists i in 0..3: a[i] == 0; }");
+        assert!(status(&r, "f", "well-formedness").is_problem(), "{:?}", status(&r, "f", "well-formedness"));
     }
 
     #[test]

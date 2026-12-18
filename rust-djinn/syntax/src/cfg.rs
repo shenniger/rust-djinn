@@ -316,6 +316,52 @@ pub fn verified_features(table: &BTreeMap<String, Vec<String>>, default: &Featur
     active
 }
 
+/// The crate's features its verified files test: every `feature = "X"` (any spacing) in the
+/// specification files (`project::spec_files`) and in the solution files under `work_dir`
+/// (`djinn/solution/`, and each `djinn/profiles/*/solution/`).
+pub fn tested_features(crate_dir: &std::path::Path, spec_manual: Option<&[String]>, work_dir: &std::path::Path) -> BTreeSet<String> {
+    fn rs(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rs(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files: Vec<std::path::PathBuf> = crate::project::spec_files(crate_dir, spec_manual).into_iter().map(|f| f.path).collect();
+    rs(&work_dir.join("solution"), &mut files);
+    for e in std::fs::read_dir(work_dir.join("profiles")).into_iter().flatten().flatten() {
+        rs(&e.path().join("solution"), &mut files);
+    }
+    let mut out = BTreeSet::new();
+    for f in files {
+        let t: String = std::fs::read_to_string(&f).unwrap_or_default().split_whitespace().collect();
+        let mut rest = t.as_str();
+        while let Some(i) = rest.find("feature=\"") {
+            rest = &rest[i + 9..];
+            if let Some(j) = rest.find('"') {
+                out.insert(rest[..j].to_string());
+                rest = &rest[j..];
+            }
+        }
+    }
+    out
+}
+
+/// The feature set that names the profile: the verified features (`verified_features`), with
+/// every feature the verified files do not test (`tested_features`) at its default value. A
+/// feature nothing verified depends on (a C ABI's `capi`, a benchmark's) selects no profile: the
+/// build with it compiles exactly the verified files, so the default profile's verification is the
+/// one that holds.
+pub fn profile_features(table: &BTreeMap<String, Vec<String>>, default: &Features, active: Features, tested: &BTreeSet<String>) -> Features {
+    let v = verified_features(table, default, active);
+    let mut out: Features = default.iter().filter(|f| !tested.contains(*f)).cloned().collect();
+    out.extend(v.into_iter().filter(|f| tested.contains(f)));
+    out
+}
+
 /// Deterministic profile subdirectory under `work_dir` for a feature set.
 /// Returns `None` when `active == default` (keeping the standard `djinn/`
 /// layout 100% backwards-compatible).
@@ -415,6 +461,21 @@ mod tests {
         assert!(expand_cfg_attrs(&plat, &feats(&[])).is_err());
     }
 
+    fn untested_features_select_no_profile() {
+        let mut t: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        t.insert("default".into(), vec!["std".into()]);
+        t.insert("std".into(), vec![]);
+        t.insert("capi".into(), vec![]);
+        t.insert("fast".into(), vec![]);
+        let def = resolve_features(&t, false, &[]);
+        let tested: BTreeSet<String> = ["fast".to_string()].into_iter().collect();
+        // `capi` on top of the default: the default profile
+        assert_eq!(profile_subdir(&profile_features(&t, &def, resolve_features(&t, false, &["capi".into()]), &tested), &def), None);
+        // a tested feature still names its profile
+        assert_eq!(profile_subdir(&profile_features(&t, &def, resolve_features(&t, false, &["fast".into(), "capi".into()]), &tested), &def).as_deref(), Some("profiles/fast+std"));
+    }
+
+    #[test]
     #[test]
     fn resolve_and_profile_subdir() {
         let mut tbl = BTreeMap::new();
