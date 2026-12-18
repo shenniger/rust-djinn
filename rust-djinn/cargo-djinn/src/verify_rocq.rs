@@ -403,6 +403,35 @@ fn allowed_axioms(cfg: &Config) -> Vec<String> {
     v
 }
 
+/// The `#[assume]` properties among the allowed axioms: not allowed to a
+/// `consistent` obligation, which says that the assumptions hold of some
+/// instance of the open rels. Assuming them would prove it of any.
+fn assumed_axioms(cfg: &Config) -> Vec<String> {
+    let Ok(prog) = crate::verify::parse_spec(cfg) else { return Vec::new() };
+    prog.decls.iter().filter(|d| d.assumption).map(|d| format!("{}.Spec.{}_holds", cfg.ns, d.name)).collect()
+}
+
+/// An obligation's status from the assumptions `Print Assumptions` printed
+/// for it: `admitted` (with the `Admitted` ones), `axioms ..` (those not
+/// allowed to it) or `proved`.
+fn verdict<'a>(ns: &str, name: &str, assumptions: &'a [String], allowed: &[String], assumed: &[String]) -> (String, Vec<&'a String>) {
+    let admitted: Vec<&String> = assumptions.iter().filter(|a| a.starts_with("Proofs.") || a.starts_with(&format!("{ns}.Proofs")) || a.contains(".Proofs.")).collect();
+    let other: Vec<&String> = assumptions.iter().filter(|a| !admitted.contains(a) && (!is_allowed(allowed, a) || (name.ends_with(".consistent") && is_allowed(assumed, a)))).collect();
+    let st = if !admitted.is_empty() {
+        "admitted".to_string()
+    } else if !other.is_empty() {
+        format!("axioms {}", other.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "))
+    } else {
+        "proved".to_string()
+    };
+    (st, admitted)
+}
+
+/// Is the assumption `a` (as `Print Assumptions` prints it) one of `allowed`?
+fn is_allowed(allowed: &[String], a: &str) -> bool {
+    allowed.iter().any(|x| x == a || x.ends_with(&format!(".{a}")))
+}
+
 pub fn decl_statuses(cfg: &Config, lowered: &[Lowered]) -> Vec<DeclStatus> {
     let fns = crate::verify::solution_fns(cfg);
     let Ok(prog) = crate::verify::parse_spec(cfg) else { return Vec::new() };
@@ -1010,20 +1039,13 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let out = compile(cfg, log)?;
     let verdicts = emit_rocq::parse_audit(&out);
     let allowed = allowed_axioms(cfg);
+    let assumed = assumed_axioms(cfg);
     let expected: Vec<String> = report.obligations.keys().cloned().collect();
     let mut bad = Vec::new();
     let mut seen = HashSet::new();
     for (name, assumptions) in &verdicts {
         seen.insert(name.clone());
-        let admitted: Vec<&String> = assumptions.iter().filter(|a| a.starts_with("Proofs.") || a.starts_with(&format!("{}.Proofs", cfg.ns)) || a.contains(".Proofs.")).collect();
-        let other: Vec<&String> = assumptions.iter().filter(|a| !admitted.contains(a) && !allowed.iter().any(|x| x == *a || x.ends_with(&format!(".{a}")))).collect();
-        let st = if !admitted.is_empty() {
-            "admitted".to_string()
-        } else if !other.is_empty() {
-            format!("axioms {}", other.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "))
-        } else {
-            "proved".to_string()
-        };
+        let (st, admitted) = verdict(&cfg.ns, name, assumptions, &allowed, &assumed);
         if st != "proved" {
             bad.push(format!("{name}: {}", if st == "admitted" { format!("not proved (Admitted: {})", admitted.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) } else { st.clone() }));
         }
@@ -1045,6 +1067,22 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_consistent_obligation_may_not_use_the_assumptions() {
+        let allowed: Vec<String> = ["Stdlib.Logic.Classical_Prop.classic", "R.Spec.ext_spec", "R.Spec.a_holds", "R.Spec.b_holds"].iter().map(|s| s.to_string()).collect();
+        let assumed: Vec<String> = ["R.Spec.a_holds", "R.Spec.b_holds"].iter().map(|s| s.to_string()).collect();
+        let printed: Vec<String> = ["R.Spec.ext_spec", "R.Spec.a_holds"].iter().map(|s| s.to_string()).collect();
+        // any other obligation may use them
+        assert_eq!(verdict("R", "lem.holds", &printed, &allowed, &assumed).0, "proved");
+        // the consistency of the assumptions may not (`exist _ ext_spec a_holds`)
+        assert_eq!(verdict("R", "a.consistent", &printed, &allowed, &assumed).0, "axioms R.Spec.a_holds");
+        let short: Vec<String> = vec!["b_holds".to_string()];
+        assert_eq!(verdict("R", "a.consistent", &short, &allowed, &assumed).0, "axioms b_holds");
+        assert_eq!(verdict("R", "a.consistent", &printed[..1], &allowed, &assumed).0, "proved");
+        let adm: Vec<String> = vec!["R.Proofs.a_consistent".to_string()];
+        assert_eq!(verdict("R", "a.consistent", &adm, &allowed, &assumed).0, "admitted");
+    }
 
     #[test]
     fn relative_paths() {

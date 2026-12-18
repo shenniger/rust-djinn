@@ -352,8 +352,15 @@ a Rocq library) are the Rocq backend's alone. In Rocq:
   `Vocab.v`.
 - **Open relations** are a `Parameter` of `Spec.v`, **assumptions** an
   `Axiom` over the open rels their body names. The axiom audit accepts
-  exactly these; in return each assumption has a `consistent` obligation
-  that some instance of its open rels satisfies it.
+  exactly these. In return each group of assumptions that share open rels
+  has one obligation, on its first assumption, that one instance of the
+  group's open rels satisfies all of them at once
+  (`exists (ext_spec : ..) (other_spec : ..), a_spec_of ext_spec /\ b_spec_of
+  ext_spec other_spec`), as in Lean
+  ([SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md#consistency-one-obligation-per-group-of-assumptions)).
+  The axiom audit refuses a `consistent` obligation that depends on a
+  `_holds` axiom: with them, `exist _ ext_spec a_holds` would prove any
+  assumption consistent.
 
 ## What is not supported
 

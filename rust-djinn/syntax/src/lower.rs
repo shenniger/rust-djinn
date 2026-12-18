@@ -399,14 +399,17 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
 /// Lean types (`Lowered::assumption`). One reached only through another rel
 /// would escape the assumption's consistency obligation: an error.
 pub fn resolve_assumptions(prog: &Program, out: &mut [Lowered], names: &TypeNames) -> Result<()> {
-    let abstract_names: Vec<(String, String)> = out
-        .iter()
-        .filter(|l| l.abstract_rel)
-        .map(|l| {
-            let tys: Vec<String> = l.inputs.iter().chain(l.outputs.iter()).map(|(_, t)| view_type(t, names)).collect();
-            (format!("{}_spec", l.name), if tys.is_empty() { "Prop".to_string() } else { format!("{} → Prop", tys.join(" → ")) })
-        })
-        .collect();
+    resolve_assumptions_with(prog, out, |l| {
+        let tys: Vec<String> = l.inputs.iter().chain(l.outputs.iter()).map(|(_, t)| view_type(t, names)).collect();
+        if tys.is_empty() { "Prop".to_string() } else { format!("{} → Prop", tys.join(" → ")) }
+    })
+}
+
+/// [`resolve_assumptions`] for any backend: `rel_type` is the backend's type
+/// of an open rel (the Rocq backend's `Z -> Z -> Prop`). Also groups the
+/// assumptions ([`assume_groups`]).
+pub fn resolve_assumptions_with(prog: &Program, out: &mut [Lowered], rel_type: impl Fn(&Lowered) -> String) -> Result<()> {
+    let abstract_names: Vec<(String, String)> = out.iter().filter(|l| l.abstract_rel).map(|l| (format!("{}_spec", l.name), rel_type(l))).collect();
     let mut reaches: HashMap<String, bool> = HashMap::new();
     for l in out.iter() {
         // callees come first: whether a rel reaches an open one, transitively

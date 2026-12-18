@@ -211,10 +211,6 @@ pub fn check_type(t: &RType, types: &TypeDefs, seen: &mut Vec<String>, span: pro
     }
 }
 
-fn out_abstract(abstract_names: &[(String, String)], n: &str) -> bool {
-    abstract_names.iter().any(|(a, _)| a == &format!("{n}_spec"))
-}
-
 /// The text of the context `c` around `p`, in Rocq.
 pub fn around(c: &Cx, p: &str) -> String {
     match c {
@@ -490,39 +486,12 @@ pub fn lower_program(prog: &Program, names: &TypeNames) -> Result<Vec<Lowered>> 
         }
         out.push(l);
     }
-    // an assumption's abstract rels: those its statement names directly; one
-    // reached only through another rel would escape its consistency obligation
-    let abstract_names: Vec<(String, String)> = out
-        .iter()
-        .filter(|l| l.abstract_rel)
-        .map(|l| {
-            let tys: Vec<String> = l.inputs.iter().chain(l.outputs.iter()).map(|(_, t)| rparen(rocq_view_type(t, names))).collect();
-            (format!("{}_spec", l.name), if tys.is_empty() { "Prop".to_string() } else { format!("{} -> Prop", tys.join(" -> ")) })
-        })
-        .collect();
-    let mentions = |text: &str, id: &str| text.match_indices(id).any(|(i, _)| {
-        let before = text[..i].chars().next_back();
-        let after = text[i + id.len()..].chars().next();
-        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'');
-        !word(before) && !word(after)
-    });
-    let mut reaches: HashMap<String, bool> = HashMap::new();
-    for l in &out {
-        // callees come first: whether a rel reaches an abstract one, transitively
-        let text = l.spec.join(" ");
-        let r = l.abstract_rel || abstract_names.iter().any(|(a, _)| mentions(&text, a)) || reaches.iter().any(|(n, r)| *r && mentions(&text, &format!("{n}_spec")));
-        reaches.insert(l.name.clone(), r);
-    }
-    for l in out.iter_mut() {
-        if l.assumption.is_some() {
-            let text = l.spec.join(" ");
-            if let Some((n, _)) = reaches.iter().find(|(n, r)| **r && !out_abstract(&abstract_names, n) && mentions(&text, &format!("{n}_spec"))) {
-                let d = prog.decls.iter().find(|d| d.name == l.name).unwrap();
-                return Err(Error::new(d.name_span, format!("`{}` is an assumption about abstract rels, and `{n}` uses one: name the abstract rels in the assumption itself, so that its consistency obligation covers them", l.name)).in_file(d.file));
-            }
-            l.assumption = Some(abstract_names.iter().filter(|(a, _)| mentions(&text, a)).cloned().collect());
-        }
-    }
+    // an assumption's open rels (those its statement names directly), and
+    // its group (`lower::assume_groups`), as in Lean, with Rocq types
+    crate::lower::resolve_assumptions_with(prog, &mut out, |l| {
+        let tys: Vec<String> = l.inputs.iter().chain(l.outputs.iter()).map(|(_, t)| rparen(rocq_view_type(t, names))).collect();
+        if tys.is_empty() { "Prop".to_string() } else { format!("{} -> Prop", tys.join(" -> ")) }
+    })?;
     Ok(out)
 }
 

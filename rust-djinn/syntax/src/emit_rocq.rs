@@ -566,15 +566,10 @@ pub fn obligations(cx: &RocqCx, d: &Lowered) -> Vec<Obligation> {
     let ch_names = choice_names(&d.choices);
     let app = |outs: &str| format!("{body}{}{}{}", sp(&in_names), sp(&ch_names), sp(outs));
 
-    if let Some(params) = &d.assumption {
-        let bs: String = params.iter().map(|(n, t)| format!("({n} : {t}) ")).collect();
-        let ns: String = params.iter().map(|(n, _)| format!(" {n}")).collect();
-        v.push(Obligation {
-            name: format!("{}.consistent", d.name),
-            doc: "GUARANTEE: the assumption is consistent: some instance of the abstract rels it\n    speaks of satisfies it, so assuming it proves nothing false.".to_string(),
-            statement: if params.is_empty() { format!("{}_spec_of", d.name) } else { format!("exists {}, {}_spec_of{ns}", bs.trim_end(), d.name) },
-            generated_proof: None,
-        });
+    // one obligation per group of assumptions sharing open rels, on its
+    // first: the others are consistent as part of it (`emit::consistent_obligation`)
+    if let Some(o) = crate::emit::consistent_obligation(d, "exists", "/\\", "open") {
+        v.push(Obligation { name: o.name, doc: o.doc, statement: o.statement, generated_proof: None });
     }
     if d.kind == Kind::Func {
         // no Rust name has a `'`: these binders capture nothing
@@ -911,10 +906,19 @@ djinn! {
         let obs: Vec<Obligation> = lowered.iter().flat_map(|d| obligations(&cx, d)).collect();
         let c = obs.iter().find(|o| o.name == "ext_det.consistent").unwrap();
         assert_eq!(c.statement, "exists (ext_spec : Z -> Z -> Prop), ext_det_spec_of ext_spec");
-        // an assumption must name its abstract rels itself
+        assert_eq!(c.doc, "GUARANTEE: the assumption is consistent: some instance of the open rels it\n    speaks of satisfies it, so assuming it proves nothing false.");
+        // assumptions sharing open rels: one obligation over all of them
+        let joint = "djinn! {\n    #[open]\n    pub rel ext(x: int, y: int);\n    #[open]\n    pub rel other(x: int);\n    #[assume]\n    pub rel a() { ext(0, 0); }\n    #[assume]\n    pub rel b() { !ext(0, 0); other(1); }\n    #[assume]\n    pub rel c() { other(2); }\n    #[assume]\n    pub rel d() { 1 + 1 == 2; }\n}";
+        let jl = lower_program(&crate::parse_program(joint).unwrap(), &names).unwrap();
+        let obs: Vec<Obligation> = jl.iter().flat_map(|d| obligations(&cx, d)).collect();
+        assert_eq!(obs.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["a.consistent", "d.consistent"]);
+        assert_eq!(obs[0].statement, "exists (ext_spec : Z -> Z -> Prop) (other_spec : Z -> Prop),\n      a_spec_of ext_spec /\\\n      b_spec_of ext_spec other_spec /\\\n      c_spec_of other_spec");
+        assert!(obs[0].doc.contains("consistent together: `a`, `b`, `c`."), "{}", obs[0].doc);
+        assert_eq!(obs[1].statement, "d_spec_of");
+        // an assumption must name its open rels itself
         let bad = "djinn! {\n    #[open]\n    pub rel ext(x: int, y: int);\n    pub rel via(x: int) { ext(x, x); }\n    #[assume]\n    pub rel a() { via(0); }\n}";
         let e = lower_program(&crate::parse_program(bad).unwrap(), &names).unwrap_err();
-        assert!(e.msg.contains("name the abstract rels in the assumption itself"), "{}", e.msg);
+        assert!(e.msg.contains("name the open rels in the assumption itself"), "{}", e.msg);
         if let Ok(dir) = std::env::var("DJINN_ROCQ_DUMP") {
             std::fs::write(format!("{dir}/Spec.v"), spec).unwrap();
         }
