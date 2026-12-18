@@ -126,10 +126,39 @@ djinn! {
 
 Both are trusted, like the rest of `Spec.lean`. The audit's list of allowed
 axioms names exactly these declarations: `<NS>.Spec.<r>_spec` for each open
-rel and `<NS>.Spec.<a>_holds` for each assumption. Each assumption also has an
-obligation, `a.consistent`: `∃ (external_call_spec : …), a_spec_of
-external_call_spec`. Some instance of the open rels satisfies it, so the
-assumption alone cannot prove `False`.
+rel and `<NS>.Spec.<a>_holds` for each assumption.
+
+### Consistency: one obligation per group of assumptions
+
+Assumptions are checked for consistency together, not one at a time. Two
+assumptions about the same open rel can each be satisfiable and still
+contradict each other: `ext(0, 0)` holds of `fun _ _ => True` and `!ext(0, 0)`
+of `fun _ _ => False`, but no `ext` satisfies both, and assuming both proves
+`False`. So the assumptions are put in groups. Two assumptions are in the same
+group when they name a common open rel, directly or through other assumptions
+of the group. Each group has one obligation, on its first assumption in
+source order:
+
+```lean
+theorem a.consistent :
+    ∃ (ext_spec : ℤ → ℤ → Prop) (other_spec : ℤ → Prop),
+      a_spec_of ext_spec ∧
+      b_spec_of ext_spec other_spec ∧
+      c_spec_of other_spec
+```
+
+One instance of all the group's open rels satisfies all its assumptions at
+once. The group's other assumptions (`b`, `c`) have no `consistent`
+obligation of their own: they are covered by this one. An assumption that
+shares no open rel with any other is a group by itself, and its obligation is
+`a.consistent : ∃ (external_call_spec : …), a_spec_of external_call_spec`.
+Assumptions in different groups constrain disjoint sets of open rels, so
+instances that satisfy each group combine into one that satisfies them all.
+
+A `consistent` obligation must be proved without the assumptions: the audit
+refuses it if it depends on any `<NS>.Spec.<a>_holds` axiom (`allowedFor` in
+`Audit.lean`). Otherwise `⟨ext_spec, a_holds⟩` would prove any assumption
+consistent. Every other obligation may use the assumptions.
 
 ## Values
 
@@ -158,16 +187,9 @@ and `Audit.lean`, plus `Vocab.lean`. Each extension changes them as follows.
 | `#[djinn::ghost]` type | `structure` / `inductive` + projections + `Inhabited` in `Spec.lean` | Adds trusted definitions, reviewed like rels. They are not tied to any Rust type, and Charon and Aeneas never see them. |
 | `Stream<T>`, `TotalMap<K, V>` | `ℕ → T`, `K → V`; `djinn_upd` in `Vocab.lean` (only when used) | `djinn_upd` is a definition over `Classical.propDecidable`, which the audit already allows. A stream index has the `wf` obligation `0 ≤ i`. |
 | `#[open]` rel | `axiom r_spec : … → Prop` | Adds a new axiom, listed by name in the audit's allowed set. It is an opaque constant of an inhabited type, so it adds no logical strength. Every theorem must hold for all interpretations of the rel. |
-| `#[assume]` rel | `def a_spec_of (open rels) : Prop`, `axiom a_holds : a_spec`; obligation `a.consistent : ∃ rels, a_spec_of rels` | Adds a real logical assumption, listed by name in the audit's allowed set. The obligation shows that some instance of the open rels satisfies it. See the caveat below. |
+| `#[assume]` rel | `def a_spec_of (open rels) : Prop`, `axiom a_holds : a_spec`; one obligation per group of assumptions sharing open rels, `a.consistent : ∃ rels, a_spec_of rels ∧ b_spec_of rels ∧ …` | Adds a real logical assumption, listed by name in the audit's allowed set. The obligation, proved without any `_holds` axiom, shows that one instance of the open rels satisfies all the assumptions of the group at once. |
 | values (`vec!`, `concat`, struct update, blocks) | list literals, `++`, `S.mk …` | None. These are new syntax for existing terms. |
 
 The audit's allowed axioms grow only by the `#[open]` and `#[assume]`
 declarations of the crate's own `Spec.lean`, named one by one. A
 specification without them gets the same audit as before.
-
-**Caveat: assumptions are checked one at a time.** Each `#[assume]` has its
-own `consistent` obligation. Two assumptions about the same open rel can each
-be satisfiable while contradicting each other (`ext(0, 0)` and
-`!ext(0, 0)`). Together they would prove `False`. Until the obligation covers
-every group of assumptions that share an open rel, state everything assumed of
-one open rel in a single `#[assume]` rel, and review the assumptions together.

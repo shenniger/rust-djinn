@@ -81,6 +81,13 @@ pub struct Lowered {
     /// `#[assume]`: the open rels its statement mentions, with their Lean
     /// types (`Some(..)` for an assumption).
     pub assumption: Option<Vec<(String, String)>>,
+    /// `#[assume]`: its group, every assumption (itself included) linked to
+    /// it through open rels they both name, transitively, in source order,
+    /// each with its open rels (as in `assumption`); empty otherwise. The
+    /// group's assumptions are consistent together or not at all (`ext(0, 0)`
+    /// and `!ext(0, 0)` each hold of some `ext`, never both), so the group has
+    /// one `consistent` obligation, on its first assumption, over all of them.
+    pub assume_group: Vec<(String, Vec<(String, String)>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,6 +386,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         rec_group: Vec::new(),
         abstract_rel: d.abstract_rel,
         assumption: if d.assumption { Some(Vec::new()) } else { None },
+        assume_group: Vec::new(),
     })
 }
 
@@ -412,7 +420,39 @@ pub fn resolve_assumptions(prog: &Program, out: &mut [Lowered], names: &TypeName
             l.assumption = Some(abstract_names.iter().filter(|(a, _)| mentions_ident(&text, a)).cloned().collect());
         }
     }
+    assume_groups(out);
     Ok(())
+}
+
+/// `Lowered::assume_group` for every assumption: the connected components of
+/// "names an open rel the other names too", in source order. Two assumptions
+/// that share no open rel, directly or through others, constrain disjoint
+/// relations: instances satisfying each combine into one satisfying both.
+pub fn assume_groups(out: &mut [Lowered]) {
+    let asm: Vec<(String, Vec<(String, String)>)> = out.iter().filter_map(|l| l.assumption.as_ref().map(|p| (l.name.clone(), p.clone()))).collect();
+    // union-find over the assumptions, by index
+    let mut parent: Vec<usize> = (0..asm.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..asm.len() {
+        for j in 0..i {
+            if asm[i].1.iter().any(|(a, _)| asm[j].1.iter().any(|(b, _)| a == b)) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                parent[ri.max(rj)] = ri.min(rj);
+            }
+        }
+    }
+    let roots: Vec<usize> = (0..asm.len()).map(|i| root(&mut parent, i)).collect();
+    for l in out.iter_mut() {
+        if let Some(i) = asm.iter().position(|(n, _)| n == &l.name).filter(|_| l.assumption.is_some()) {
+            l.assume_group = (0..asm.len()).filter(|&j| roots[j] == roots[i]).map(|j| asm[j].clone()).collect();
+        }
+    }
 }
 
 /// The groups of mutual recursion: every declaration on a cycle of calls (a
@@ -3438,6 +3478,18 @@ mod lean_extensions {
         assert!(l[0].abstract_rel);
         assert_eq!(l[1].assumption, Some(vec![("ext_spec".to_string(), "ℤ → ℤ → Prop".to_string())]));
         assert_eq!(l[2].assumption, None);
+        assert_eq!(l[1].assume_group, vec![("ext_det".to_string(), vec![("ext_spec".to_string(), "ℤ → ℤ → Prop".to_string())])]);
+        assert!(l[0].assume_group.is_empty() && l[2].assume_group.is_empty());
+        // groups: linked through shared open rels, transitively, in source order
+        let l = lower("djinn! { #[open] pub rel p(a: int); #[open] pub rel q(a: int); #[open] pub rel s(a: int);
+            #[assume] pub rel a1() { p(0); } #[assume] pub rel a2() { s(0); } #[assume] pub rel a3() { q(0); }
+            #[assume] pub rel a4() { p(1) || q(1); } #[assume] pub rel a5() { 0 == 0; } }");
+        let group = |n: &str| l.iter().find(|d| d.name == n).unwrap().assume_group.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>();
+        for n in ["a1", "a3", "a4"] {
+            assert_eq!(group(n), ["a1", "a3", "a4"], "{n}");
+        }
+        assert_eq!(group("a2"), ["a2"]);
+        assert_eq!(group("a5"), ["a5"]);
         // an assumption must name the open rels it constrains itself
         let e = refused("djinn! { #[open] pub rel ext(a: int, b: int); pub rel w(a: int, b: int) { ext(a, b); } #[assume] pub rel bad() { for a: int { exists b: int { w(a, b); } } } }");
         assert!(e.contains("name the open rels in the assumption itself"), "{e}");

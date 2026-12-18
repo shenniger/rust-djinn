@@ -404,6 +404,46 @@ pub struct Obligation {
     pub generated_proof: Option<String>,
 }
 
+/// `a.consistent` for the assumption `d` when it is the first of its group
+/// (`Lowered::assume_group`): one instance of the open rels the group names
+/// satisfies all its assumptions at once, so assuming them proves nothing
+/// false. An assumption alone in its group gets the same obligation over its
+/// own open rels. `None` for the group's other assumptions. `ex`, `and` and
+/// `open` are the backend's words for ∃, ∧ and the open rels.
+pub fn consistent_obligation(d: &Lowered, ex: &str, and: &str, open: &str) -> Option<Obligation> {
+    let own = d.assumption.as_ref()?;
+    let one = vec![(d.name.clone(), own.clone())];
+    let group = if d.assume_group.is_empty() { &one } else { &d.assume_group };
+    if group[0].0 != d.name {
+        return None;
+    }
+    // the group's open rels, each once, in order of first mention
+    let mut params: Vec<&(String, String)> = Vec::new();
+    for p in group.iter().flat_map(|(_, ps)| ps) {
+        if !params.iter().any(|q| q.0 == p.0) {
+            params.push(p);
+        }
+    }
+    let props: Vec<String> = group.iter().map(|(a, ps)| format!("{a}_spec_of{}", ps.iter().map(|(n, _)| format!(" {n}")).collect::<String>())).collect();
+    let body = props.join(&format!(" {and}\n      "));
+    let doc = if group.len() == 1 {
+        format!("GUARANTEE: the assumption is consistent: some instance of the {open} rels it\n    speaks of satisfies it, so assuming it proves nothing false.")
+    } else {
+        let names: Vec<String> = group.iter().map(|(a, _)| format!("`{a}`")).collect();
+        format!(
+            "GUARANTEE: these assumptions, which constrain the same {open} rels, are\n    consistent together: {}. One instance of the {open} rels they speak of\n    satisfies all of them at once, so assuming them proves nothing false. Each\n    alone being satisfiable would not do: `r(0)` and `!r(0)` each are.",
+            names.join(", ")
+        )
+    };
+    let bs: Vec<String> = params.iter().map(|(n, t)| format!("({n} : {t})")).collect();
+    Some(Obligation {
+        name: format!("{}.consistent", d.name),
+        doc,
+        statement: if params.is_empty() { body } else if group.len() == 1 { format!("{ex} {}, {body}", bs.join(" ")) } else { format!("{ex} {},\n      {body}", bs.join(" ")) },
+        generated_proof: None,
+    })
+}
+
 /// The short names an obligation may have (for recognizing theorems in `Proofs.lean`).
 pub const OBLIGATION_KINDS: &[&str] = &["unambiguous", "wf", "impl_correct", "exists", "holds", "consistent"];
 
@@ -428,15 +468,12 @@ pub fn obligations(cx: &EmitCx, d: &Lowered) -> Vec<Obligation> {
     // `_body ins choices outs`, or `_spec ins outs` without choices
     let app = |outs: &str| format!("{body} {in_names}{}{}", sp(&ch_names), sp(outs));
 
-    if let Some(params) = &d.assumption {
-        let bs: String = params.iter().map(|(n, t)| format!("({n} : {t}) ")).collect();
-        let ns: String = params.iter().map(|(n, _)| format!(" {n}")).collect();
-        v.push(Obligation {
-            name: format!("{}.consistent", d.name),
-            doc: "GUARANTEE: the assumption is consistent: some instance of the open rels it\n    speaks of satisfies it, so assuming it proves nothing false.".to_string(),
-            statement: if params.is_empty() { format!("{}_spec_of", d.name) } else { format!("∃ {}, {}_spec_of{ns}", bs.trim_end(), d.name) },
-            generated_proof: None,
-        });
+    if d.assumption.is_some() {
+        // one obligation per group of assumptions sharing open rels, on its
+        // first: the others are consistent as part of it
+        if let Some(o) = consistent_obligation(d, "∃", "∧", "open") {
+            v.push(o);
+        }
         return v;
     }
     // a dependency's `fn`: unambiguity and `ensures` are the dependency's
@@ -851,6 +888,20 @@ pub fn audit_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
             }
         })
         .collect();
+    // a `consistent` obligation is proved without the assumptions: assuming
+    // them would prove any of them consistent
+    let assumed: Vec<String> = decls.iter().filter(|d| d.assumption.is_some()).map(|d| name_term(&format!("{}.Spec.{}_holds", cx.ns, d.name))).collect();
+    let unassuming: Vec<String> = decls.iter().flat_map(|d| obligations(cx, d)).filter(|o| o.name.ends_with(".consistent")).map(|o| name_term(&format!("{}.Obligations.{}", cx.ns, o.name))).collect();
+    let assumed_defs = if assumed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\n/-- What the specification assumes (`#[assume]`): not allowed to the\n    obligations that say the assumptions are consistent (`unassuming`). -/\ndef assumed : Array Name := #[{}]\n\ndef unassuming : Array Name := #[{}]\n\n/-- The axioms allowed to the obligation `o`. -/\ndef allowedFor (o : Name) : Array Name :=\n  if unassuming.contains o then allowed.filter (!assumed.contains ·) else allowed",
+            assumed.join(", "),
+            unassuming.join(", ")
+        )
+    };
+    let allowed_for = |o: &str| if assumed.is_empty() { "allowed".to_string() } else { format!("(allowedFor {o})") };
     let names = audit_names(cx, decls);
     let list: Vec<String> = names.iter().map(|n| format!("  {}", name_term(n))).collect();
     if cx.audit_kernel {
@@ -868,7 +919,9 @@ pub fn audit_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
             .replace("@REFERENCE@", &name_term(&format!("{}.Statements", cx.ns)))
             .replace("@OBLIGATIONS@", &list.join(",\n"))
             .replace("@PROOFNAMES@", &proofs.join(",\n"))
-            .replace("@SPECAXIOMS@", &spec_axioms);
+            .replace("@SPECAXIOMS@", &spec_axioms)
+            .replace("@ASSUMED@", &assumed_defs)
+            .replace("@ALLOWED@", &allowed_for("obligations[i]!"));
     }
     AUDIT_TEMPLATE
         .replace("@NS@", &name_term(cx.ns))
@@ -876,6 +929,8 @@ pub fn audit_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
         .replace("@REFERENCE@", &name_term(&format!("{}.Statements", cx.ns)))
         .replace("@OBLIGATIONS@", &list.join(",\n"))
         .replace("@SPECAXIOMS@", &spec_axioms)
+        .replace("@ASSUMED@", &assumed_defs)
+        .replace("@ALLOWED@", &allowed_for("o"))
 }
 
 const AUDIT_TEMPLATE: &str = r#"/-  Audit.lean — generated; `cargo djinn verify` runs it (`lake env lean --run`,
@@ -899,7 +954,7 @@ def reference : Name := @REFERENCE@
 def obligations : Array Name := #[
 @OBLIGATIONS@]
 
-def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]@SPECAXIOMS@]
+def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]@SPECAXIOMS@]@ASSUMED@
 
 abbrev EnvM := ReaderT Environment Id
 
@@ -1008,7 +1063,7 @@ def phaseStatements : IO Unit := do
     match sameStatement env refFind refModuleOf o with
     | .error e => IO.println s!"djinn-audit {i} statement {clean e}"
     | .ok () =>
-      let axs := ((collectAxioms o : EnvM (Array Name)).run env).filter (!allowed.contains ·)
+      let axs := ((collectAxioms o : EnvM (Array Name)).run env).filter (!@ALLOWED@.contains ·)
       if axs.contains (nm ["sorryAx"]) then IO.println s!"djinn-audit {i} sorry"
       else if axs.isEmpty then IO.println s!"djinn-audit {i} ok"
       else IO.println s!"djinn-audit {i} axioms {clean (", ".intercalate (axs.toList.map toString))}"
@@ -1128,7 +1183,7 @@ def obligations : Array Name := #[
 def proofNames : Array (Option Name) := #[
 @PROOFNAMES@]
 
-def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]@SPECAXIOMS@]
+def allowed : Array Name := #[nm ["propext"], nm ["Classical", "choice"], nm ["Quot", "sound"], nm ["Djinn", "Vocab", "platform_64"]@SPECAXIOMS@]@ASSUMED@
 
 def moduleOf (env : Environment) (n : Name) : Option Name :=
   (env.getModuleIdxFor? n).bind fun i => env.header.moduleNames[i.toNat]?
@@ -1327,7 +1382,7 @@ def phaseStatements : IO Unit := do
       | .ok _ =>
         let ((found, _), st) := (axiomsWalk find 0 obligations[i]!).run axSt
         axSt := st
-        let axs := found.toArray.filter (!allowed.contains ·)
+        let axs := found.toArray.filter (!@ALLOWED@.contains ·)
         if axs.contains (nm ["sorryAx"]) then IO.println s!"djinn-audit {i} sorry"
         else if axs.isEmpty then IO.println s!"djinn-audit {i} ok"
         else IO.println s!"djinn-audit {i} axioms {clean (", ".intercalate (axs.toList.map toString))}"
@@ -1800,6 +1855,76 @@ mod tests {
         assert_eq!(c.statement, "∃ (ext_spec : ℤ → ℤ → Prop), ext_det_spec_of ext_spec");
         let audit = audit_lean(&cx, &l);
         assert!(audit.contains(r#"nm ["T", "Spec", "ext_spec"], nm ["T", "Spec", "ext_det_holds"]"#), "{audit}");
+        // the consistency obligation may not use the assumption itself
+        assert!(audit.contains(r#"def unassuming : Array Name := #[nm ["T", "Obligations", "ext_det", "consistent"]]"#), "{audit}");
+        assert!(audit.contains("filter (!(allowedFor o).contains ·)"), "{audit}");
+    }
+
+    /// The obligations of a specification, by name.
+    fn obligations_of(src: &str) -> Vec<Obligation> {
+        let p = crate::parse_program(src).unwrap();
+        let l = crate::lower_program(&p).unwrap();
+        let names = HashMap::new();
+        let tn = TypeNames::new();
+        let cx = cx_with(&names, &tn);
+        l.iter().flat_map(|d| obligations(&cx, d)).collect()
+    }
+
+    #[test]
+    fn assumptions_sharing_open_rels_are_consistent_together() {
+        // `a` and `b` each hold of some `ext`, never both: one obligation
+        // over both, on the first, so that they cannot prove `False`
+        let src = "djinn! { #[open] pub rel ext(a: int, b: int); #[open] pub rel other(a: int); #[open] pub rel third(a: int);
+            #[assume] pub rel a() { ext(0, 0); }
+            #[assume] pub rel c() { third(1); }
+            #[assume] pub rel b() { !ext(0, 0); other(2); }
+            #[assume] pub rel d() { other(3); }
+            #[assume] pub rel e() { 1 + 1 == 2; } }";
+        let obs = obligations_of(src);
+        let ns: Vec<&str> = obs.iter().map(|o| o.name.as_str()).collect();
+        // `a`, `b` and `d` are one group (`b` links `ext` and `other`); `c`
+        // and `e` are alone
+        assert_eq!(ns, ["a.consistent", "c.consistent", "e.consistent"]);
+        assert_eq!(obs[0].statement, "∃ (ext_spec : ℤ → ℤ → Prop) (other_spec : ℤ → Prop),\n      a_spec_of ext_spec ∧\n      b_spec_of ext_spec other_spec ∧\n      d_spec_of other_spec");
+        assert!(obs[0].doc.contains("consistent together: `a`, `b`, `d`."), "{}", obs[0].doc);
+        // alone: as it always was
+        assert_eq!(obs[1].statement, "∃ (third_spec : ℤ → Prop), c_spec_of third_spec");
+        assert!(obs[1].doc.starts_with("GUARANTEE: the assumption is consistent: some instance of the open rels it\n"));
+        assert_eq!(obs[2].statement, "e_spec_of");
+        // the audit: no assumption is allowed to any of the three
+        let p = crate::parse_program(src).unwrap();
+        let l = crate::lower_program(&p).unwrap();
+        let names = HashMap::new();
+        let tn = TypeNames::new();
+        let cx = cx_with(&names, &tn);
+        let audit = audit_lean(&cx, &l);
+        assert!(audit.contains(r#"def unassuming : Array Name := #[nm ["T", "Obligations", "a", "consistent"], nm ["T", "Obligations", "c", "consistent"], nm ["T", "Obligations", "e", "consistent"]]"#), "{audit}");
+        for a in ["a", "b", "c", "d", "e"] {
+            assert!(audit.contains(&format!(r#"nm ["T", "Spec", "{a}_holds"]"#)), "{audit}");
+        }
+        let mut k = cx_with(&names, &tn);
+        k.audit_kernel = true;
+        let audit = audit_lean(&k, &l);
+        assert!(audit.contains("filter (!(allowedFor obligations[i]!).contains ·)"), "{audit}");
+        // the skeleton asks for the one joint proof
+        let skel = proofs_skeleton(&cx, &l);
+        assert_eq!(skel.matches("theorem a.consistent :\n    ∃ (ext_spec : ℤ → ℤ → Prop) (other_spec : ℤ → Prop),").count(), 1, "{skel}");
+        assert!(!skel.contains("b.consistent") && !skel.contains("d.consistent"), "{skel}");
+    }
+
+    #[test]
+    fn an_audit_without_assumptions_is_unchanged() {
+        let p = crate::parse_program("djinn! { pub rel f(x: u8) -> r: u8 { r == x; } }").unwrap();
+        let l = crate::lower_program(&p).unwrap();
+        let names = HashMap::new();
+        let tn = TypeNames::new();
+        for kernel in [false, true] {
+            let mut cx = cx_with(&names, &tn);
+            cx.audit_kernel = kernel;
+            let audit = audit_lean(&cx, &l);
+            assert!(!audit.contains("allowedFor") && !audit.contains("assumed") && !audit.contains("@ASSUMED@") && !audit.contains("@ALLOWED@"), "{audit}");
+            assert!(audit.contains("filter (!allowed.contains ·)"), "{audit}");
+        }
     }
 
     #[test]

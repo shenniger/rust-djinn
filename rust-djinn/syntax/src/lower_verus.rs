@@ -899,6 +899,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         rec_group: Vec::new(),
         abstract_rel: false,
         assumption: None,
+        assume_group: Vec::new(),
     })
 }
 
