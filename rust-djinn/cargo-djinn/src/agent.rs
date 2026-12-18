@@ -14,6 +14,10 @@ pub enum Agent {
     Codex,
     /// Oh My Pi (`omp`, github.com/can1357/oh-my-pi): any provider its models file configures
     Omp,
+    /// Antigravity CLI (`agy`, Google): headless with its NDJSON event stream (`--output-format stream-json`), the
+    /// prompt on stdin as one stream-json message, the djinn MCP server from the jail's `.agents/mcp_config.json`
+    /// and the jail's permission list as agy's own `permissions` rules (`--settings`, `write_agy_files`)
+    Agy,
     /// `--agent-cmd "CMD ARGS"`: any command, run in the jail with the prompt on stdin; its output is the
     /// transcript (agent.log). No MCP server is configured for it and it gets no one-shot calls (post-mortem,
     /// ideator). A scheduler's own agent wrapper, or a deterministic stub in tests.
@@ -26,6 +30,7 @@ impl Agent {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::Omp => "omp",
+            Agent::Agy => "agy",
             Agent::Custom => "custom",
         }
     }
@@ -161,15 +166,18 @@ pub fn no_local_runs() -> bool {
 pub const NO_LOCAL_RUNS_TOOLS: &[&str] = &[
     "Read", "Edit", "MultiEdit", "Write", "Glob", "Grep", "LS",
     "mcp__djinn__verify", "mcp__djinn__status",
-    "Bash(./verify*)", "Bash(./status*)", "Bash(./bench*)", "Bash(./verus-check*)", "Bash(./rocq-check*)",
-    "Bash(./tools/profile*)", "Bash(tools/profile*)", "Bash(./tools/request-tool*)", "Bash(tools/request-tool*)",
+    // exact names, not prefixes: `./verify2`, a file the agent could write, is not `./verify`
+    "Bash(./verify)", "Bash(./verify *)", "Bash(./status)", "Bash(./status *)", "Bash(./bench)", "Bash(./bench *)",
+    "Bash(./verus-check)", "Bash(./verus-check *)", "Bash(./rocq-check)", "Bash(./rocq-check *)",
+    "Bash(./tools/profile)", "Bash(./tools/profile *)", "Bash(tools/profile)", "Bash(tools/profile *)",
+    "Bash(./tools/request-tool)", "Bash(./tools/request-tool *)", "Bash(tools/request-tool)", "Bash(tools/request-tool *)",
     // exact: the toolbox's waiter, not any other name that starts with these letters
     "Bash(./tools/wait)", "Bash(./tools/wait *)", "Bash(tools/wait)", "Bash(tools/wait *)",
     "Bash(lake build*)", "Bash(lake env lean *)", "Bash(cd *)",
     "Bash(cargo build*)", "Bash(cargo check*)", "Bash(cargo clippy*)", "Bash(cargo rustc*)",
     "Bash(objdump *)", "Bash(nm *)",
     "Bash(cat *)", "Bash(ls*)", "Bash(grep *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)", "Bash(find *)",
-    "Bash(awk *)", "Bash(diff *)", "Bash(sort *)", "Bash(uniq *)", "Bash(echo *)", "Bash(cp *)", "Bash(mv *)", "Bash(mkdir *)",
+    "Bash(diff *)", "Bash(sort *)", "Bash(uniq *)", "Bash(echo *)", "Bash(mkdir *)",
 ];
 
 /// Denied outright under `DJINN_NO_LOCAL_RUNS` (deny rules win over every allow, Claude Code's
@@ -187,6 +195,20 @@ pub const NO_LOCAL_RUNS_DENIED: &[&str] = &[
     // run programs through options: `sed 'e CMD'`, `rg --pre CMD`, `sort --compress-program=CMD`
     // (the Read, Grep and Edit tools do what they are for here)
     "Bash(sed *)", "Bash(rg *)", "Bash(sort *--compress-program*)",
+    // `find -exec`/`-ok` run programs, `awk` runs them through `system()`; `cp`/`mv` would replace the
+    // jail's scripts (`./verify`, `./tools/*`) with programs of the agent's, then run as those
+    "Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)",
+    "Bash(awk *)", "Bash(gawk *)", "Bash(mawk *)", "Bash(cp *)", "Bash(mv *)", "Bash(ln *)", "Bash(chmod *)",
+];
+
+/// Files of a jail the agent may not edit under `DJINN_NO_LOCAL_RUNS` (Claude Code's `Edit(…)` rules hold for
+/// every file-editing tool), relative to the jail: what `cargo build`, `lake` and the allowed scripts run or
+/// are configured by (the manifest, a build script, cargo's and rustup's configuration, the scripts and the
+/// toolbox, the Lean project's lakefile, toolchain and manifest). None of them is taken back from a jail.
+pub const NO_LOCAL_RUNS_FROZEN: &[&str] = &[
+    "Cargo.toml", "Cargo.lock", "build.rs", ".cargo/**", "rust-toolchain", "rust-toolchain.toml", "src/**",
+    "verify", "status", "bench", "verus-check", "expand", "tools/**", ".mcp.json",
+    "**/lakefile.lean", "**/lakefile.toml", "**/lean-toolchain", "**/lake-manifest.json",
 ];
 
 /// The allowed tools of this run, and the denied ones (empty unless `DJINN_NO_LOCAL_RUNS`).
@@ -250,7 +272,12 @@ fn claude_permission_args(jail: &Path, yolo: bool, no_runs: bool) -> Vec<String>
     // the jail scripts, when the agent spells them with an absolute path
     let scripts: &[&str] = if no_runs { &["verify", "status", "bench", "verus-check", "tools/profile", "tools/request-tool"] } else { &["verify", "status", "bench", "rocq-check"] };
     for sc in scripts {
-        a.push(format!("Bash({}/{sc}*)", jail.display()));
+        if no_runs {
+            a.push(format!("Bash({}/{sc})", jail.display()));
+            a.push(format!("Bash({}/{sc} *)", jail.display()));
+        } else {
+            a.push(format!("Bash({}/{sc}*)", jail.display()));
+        }
     }
     if no_runs {
         a.push(format!("Bash({}/tools/wait)", jail.display()));
@@ -259,9 +286,188 @@ fn claude_permission_args(jail: &Path, yolo: bool, no_runs: bool) -> Vec<String>
     if !denied.is_empty() {
         a.push(s("--disallowedTools"));
         a.extend(denied.iter().map(|t| s(t)));
+        // `//` + the jail's absolute path: Claude Code's absolute-path form
+        a.extend(NO_LOCAL_RUNS_FROZEN.iter().map(|f| format!("Edit(/{}/{f})", jail.display())));
     }
     a
 }
+/// How many words an Antigravity rule for a Claude Code pattern with a `*` inside (`find *-exec*`) lets stand
+/// between the command and the matched word (`agy_command_rules`).
+const AGY_MAX_GAP: usize = 24;
+
+/// Antigravity's `command(...)` rules for a Claude Code `Bash(PATTERN)` rule. agy checks each command of a compound
+/// line (`a && b`, `a | b`, `a; b`) on its own, by its words: `W` and `W *` (no other wildcard) become agy's
+/// word-by-word prefix rule `command(W)` (`W` alone or with arguments). A `regex:` rule is matched word by word too
+/// (each space-separated part of the expression against one word of the command, as a prefix of the command's
+/// words; Antigravity CLI 1.6.0): `.*` never spans a space there. So a `*` inside a word is "any text in this word"
+/// (`ls*` also matches `lsblk`, `./verify*` `./verify2`), and a word that starts with `*` after the command
+/// (`find *-exec*`, `sort *--compress-program*`: the option anywhere among the arguments) becomes one rule per
+/// position, with up to `AGY_MAX_GAP` words before it.
+pub fn agy_command_rules(pattern: &str) -> Vec<String> {
+    if !pattern.contains('*') {
+        return vec![format!("command({pattern})")];
+    }
+    if let Some(w) = pattern.strip_suffix(" *") {
+        if !w.contains('*') {
+            return vec![format!("command({w})")];
+        }
+    }
+    let word = |w: &str| w.split('*').map(regex_escape).collect::<Vec<_>>().join(".*");
+    let words: Vec<&str> = pattern.split(' ').filter(|w| !w.is_empty()).collect();
+    let rule = |ws: &[String]| format!("command(regex:^{}$)", ws.join(" "));
+    match words.iter().skip(1).position(|w| w.starts_with('*')).map(|i| i + 1) {
+        None => vec![rule(&words.iter().map(|w| word(w)).collect::<Vec<_>>())],
+        Some(i) => (0..=AGY_MAX_GAP)
+            .map(|gap| {
+                let mut ws: Vec<String> = words[..i].iter().map(|w| word(w)).collect();
+                ws.extend(std::iter::repeat_n(".*".to_string(), gap));
+                ws.extend(words[i..].iter().map(|w| word(w)));
+                rule(&ws)
+            })
+            .collect(),
+    }
+}
+
+fn regex_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        if "\\.+?()[]{}|^$".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
+}
+
+/// Antigravity's `write_file(...)` rules for a Claude Code `Edit(//PATH)` deny rule (`p` is `/PATH`): agy matches a
+/// path and everything under it, without globs, so `DIR/**` is `DIR`, and `ROOT/**/NAME` is every file `NAME` under
+/// `ROOT` now (the jail's Lean project files: the jail is complete when the agent starts).
+fn agy_write_rules(p: &str) -> Vec<String> {
+    if let Some((root, name)) = p.split_once("/**/") {
+        let mut found = Vec::new();
+        fn walk(d: &Path, name: &str, depth: usize, out: &mut Vec<String>) {
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                let n = e.file_name();
+                if p.is_dir() {
+                    if depth < 8 && !matches!(n.to_str(), Some("target" | ".lake" | ".git" | "node_modules")) {
+                        walk(&p, name, depth + 1, out);
+                    }
+                } else if n.to_str() == Some(name) {
+                    out.push(format!("write_file({})", p.display()));
+                }
+            }
+        }
+        walk(Path::new(root), name, 0, &mut found);
+        found.sort();
+        return found;
+    }
+    vec![format!("write_file({})", p.strip_suffix("/**").unwrap_or(p))]
+}
+
+/// What agy's file tools may not read: Antigravity's own sign-in (agy keeps its tools off its OAuth token by itself)
+/// and its credential scope. Not a boundary against shell commands (`cat` reads them; a pattern cannot cover every
+/// way to name a file): a sandbox that hands the agent its own copy of the sign-in is (docs/OPTIMIZE.md).
+pub fn agy_credential_rules() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    vec![format!("read_file({home}/.config/antigravity)"), format!("read_file({home}/.gemini/antigravity-cli/antigravity-oauth-token)")]
+}
+
+/// The jail's permission list (`claude_permission_args`, the same allowed and denied shell commands, the same files
+/// frozen under `DJINN_NO_LOCAL_RUNS`) as Antigravity rules, `(allow, deny)`. Reading is allowed everywhere (Claude
+/// Code's `Read`), editing only in the jail (agy's workspace, `--mode accept-edits`; edits elsewhere would ask, and
+/// a headless run is refused what would ask). Its own configuration in the jail (`.agents/`) is never the agent's.
+pub fn agy_rules(jail: &Path, no_runs: bool) -> (Vec<String>, Vec<String>) {
+    let mut allow = vec!["read_file(*)".to_string(), "mcp(djinn/*)".to_string()];
+    let mut deny = agy_credential_rules();
+    deny.push(format!("write_file({})", jail.join(".agents").display()));
+    let mut denying = false;
+    for a in claude_permission_args(jail, false, no_runs) {
+        match a.as_str() {
+            "--allowedTools" => denying = false,
+            "--disallowedTools" => denying = true,
+            _ => {
+                if let Some(p) = a.strip_prefix("Bash(").and_then(|x| x.strip_suffix(')')) {
+                    let list = if denying { &mut deny } else { &mut allow };
+                    for r in agy_command_rules(p) {
+                        if !list.contains(&r) {
+                            list.push(r);
+                        }
+                    }
+                } else if let Some(p) = a.strip_prefix("Edit(/").and_then(|x| x.strip_suffix(')')) {
+                    if denying {
+                        deny.extend(agy_write_rules(p));
+                    }
+                }
+            }
+        }
+    }
+    (allow, deny)
+}
+
+/// `--settings` of an agy run in a jail: accept-edits mode, every other tool call checked against the rules
+/// (`request-review`, which a headless run turns into a refusal for anything no rule allows), agy's own terminal
+/// sandbox off (the jail and the host's sandbox are the boundary, as for the other agents), the jail trusted (its
+/// workspace MCP configuration is loaded). With `yolo` (not under `DJINN_NO_LOCAL_RUNS`) everything is allowed but
+/// the credentials.
+pub fn agy_settings(jail: &Path, yolo: bool, no_runs: bool) -> serde_json::Value {
+    let yolo = yolo && !no_runs;
+    let (allow, deny) = if yolo { (Vec::new(), agy_credential_rules()) } else { agy_rules(jail, no_runs) };
+    serde_json::json!({
+        "agentMode": "accept-edits",
+        "toolPermission": if yolo { "always-proceed" } else { "request-review" },
+        "allowNonWorkspaceAccess": false,
+        "enableTerminalSandbox": false,
+        "artifactReviewPolicy": "always-proceed",
+        "disableSlashCommands": true,
+        "trustedWorkspaces": [jail.to_string_lossy()],
+        "permissions": { "allow": allow, "ask": [], "deny": deny },
+    })
+}
+
+/// agy's per-run settings file in a jail (`--settings`).
+pub const AGY_SETTINGS: &str = ".agents/djinn-settings.json";
+
+/// What `agy` reads from a jail: `.agents/mcp_config.json`, its workspace MCP configuration (the djinn server of
+/// `.mcp.json`, with a tool timeout a whole verify fits in: agy's default is 180 s), and `AGY_SETTINGS`. Written
+/// before every start, a resume's too.
+pub fn write_agy_files(jail: &Path, yolo: bool, no_runs: bool) -> Result<(), String> {
+    let dir = jail.join(".agents");
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mcp: serde_json::Value = fs::read_to_string(jail.join(".mcp.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| format!("{}: no .mcp.json", jail.display()))?;
+    let mut servers = mcp["mcpServers"].clone();
+    if let Some(m) = servers.as_object_mut() {
+        for s in m.values_mut() {
+            // a verify runs Charon, Aeneas and lake: the full gate of a big drop-in takes ~40 min (see Codex's)
+            s["timeoutSeconds"] = 7200.into();
+        }
+    }
+    let w = |name: &str, v: &serde_json::Value| fs::write(dir.join(name), serde_json::to_string_pretty(v).unwrap()).map_err(|e| format!("{}: {e}", dir.join(name).display()));
+    w("mcp_config.json", &serde_json::json!({ "mcpServers": servers }))?;
+    w("djinn-settings.json", &agy_settings(jail, yolo, no_runs))
+}
+
+/// One stream-json message for agy's stdin: its print mode takes a prompt only on the command line, or as this.
+pub fn agy_message(prompt: &str) -> String {
+    serde_json::json!({ "event": "user", "message": { "content": prompt } }).to_string()
+}
+
+/// Before an agent starts in `jail`: the files it reads there beyond the jail's own (agy's), and the file its
+/// prompt is fed from (run.sh's stdin): `prompt_file`, or for agy `<prompt_file>.jsonl` with the prompt as a message.
+fn prepare_agent(opts: &Opts, jail: &Path, prompt_file: &str, prompt: &str) -> Result<String, String> {
+    if opts.agent != Agent::Agy {
+        return Ok(prompt_file.to_string());
+    }
+    let no_runs = no_local_runs();
+    if opts.yolo && no_runs {
+        eprintln!("DJINN_NO_LOCAL_RUNS: --yolo ignored (the permission list is the ban)");
+    }
+    write_agy_files(jail, opts.yolo, no_runs)?;
+    let name = format!("{prompt_file}.jsonl");
+    fs::write(jail.join(&name), agy_message(prompt) + "\n").map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -609,11 +815,7 @@ pub fn clean(cfg: &Config) -> Result<(), String> {
 /// watchdog kills the whole process group as soon as the driver is gone, so
 /// an agent never outlives a driver that died by SIGKILL, SIGHUP or a crash;
 /// background runs and manual `bash run.sh` re-runs have no driver to watch.
-fn run_script(jail: &Path, argv: &[String], log: &Path) -> String {
-    run_script_with(jail, argv, log, "PROMPT.md")
-}
-
-/// `run_script` with the prompt read from `prompt` (a file in the jail).
+/// The agent's stdin is `prompt` (a file in the jail: `PROMPT.md`, or what `prepare_agent` names).
 fn run_script_with(jail: &Path, argv: &[String], log: &Path, prompt: &str) -> String {
     format!(
         "#!/bin/bash\n# how the agent was invoked; re-run with `bash run.sh`\ncd {jail}\n\
@@ -781,7 +983,57 @@ fn agent_argv_resume(cfg: &Config, opts: &Opts, jail: &Path, bin: &Path, manifes
             a.extend(opts.extra_args.iter().cloned());
             a
         }
+        Agent::Agy => agy_argv(opts, jail, resume, no_local_runs()),
     }
+}
+
+/// Antigravity CLI, headless: the prompt arrives on stdin as one stream-json message (run.sh feeds
+/// `PROMPT.md.jsonl`), the events go to agent.log; `--no-server` keeps the language server, which runs the tools, in
+/// this process tree (a shared server would run them outside the jail's process group and environment); the djinn
+/// MCP server and the permission rules are the jail's `.agents/` files (`write_agy_files`); a resumed round
+/// continues its conversation (`--conversation`).
+fn agy_argv(opts: &Opts, jail: &Path, resume: Option<&str>, no_runs: bool) -> Vec<String> {
+    let s = |x: &str| x.to_string();
+    let mut a = vec![
+        s("agy"),
+        s("--input-format"),
+        s("stream-json"),
+        s("--output-format"),
+        s("stream-json"),
+        s("--no-server"),
+        s("--disable-slash-commands"),
+        s("--mode"),
+        s("accept-edits"),
+        s("--settings"),
+        jail.join(AGY_SETTINGS).to_string_lossy().into_owned(),
+    ];
+    if opts.yolo && !no_runs {
+        a.push(s("--dangerously-skip-permissions"));
+    }
+    if let Some(sid) = resume {
+        a.extend([s("--conversation"), s(sid)]);
+    }
+    a.extend(agy_model_effort(opts.model.as_deref(), opts.effort.as_deref()));
+    a.extend(opts.extra_args.iter().cloned());
+    a
+}
+
+/// agy's `--model`/`--effort`: its model names mostly carry the effort (`gemini-4-neon-high`,
+/// `claude-opus-5-5-low`), and agy refuses a run whose `--effort` differs from the name's. With such a name the
+/// name wins (a differing `--effort`, a scheduler's default say, is dropped with a warning); with a bare name
+/// (`gemini-4-hydrogen`) or none, `--effort` goes through (levels none, low, medium, high, xhigh, max).
+pub fn agy_model_effort(model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+    let mut a = Vec::new();
+    let named = model.and_then(|m| ["none", "low", "medium", "high", "xhigh", "max"].into_iter().find(|l| m.ends_with(&format!("-{l}"))));
+    if let Some(m) = model {
+        a.extend(["--model".to_string(), m.to_string()]);
+    }
+    match (named, effort) {
+        (Some(n), Some(e)) if n != e => eprintln!("agy: --effort {e} dropped: the model {} names its effort ({n})", model.unwrap_or("")),
+        (None, Some(e)) => a.extend(["--effort".to_string(), e.to_string()]),
+        _ => {}
+    }
+    a
 }
 
 fn toml_str(s: &str) -> String {
@@ -870,12 +1122,13 @@ Option instead), then continue. The failure:\n{e}", x.map(|x| format!("{x}\n\n")
     };
     let prompt = task_prompt(cfg, extra.as_deref(), existing_status.as_deref());
     fs::write(jail.join("PROMPT.md"), &prompt).map_err(|e| e.to_string())?;
+    let stdin_file = prepare_agent(&opts, &jail, "PROMPT.md", &prompt)?;
     // a verify killed mid-run (Ctrl-C, the watchdog) leaves its stage behind;
     // the monitor must not report it as still running
     let _ = fs::remove_file(cfg.state_dir().join("verify-stage"));
     let argv = agent_argv(cfg, &opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"));
     let log_path = jail.join("agent.log");
-    let script = run_script(&jail, &argv, &log_path);
+    let script = run_script_with(&jail, &argv, &log_path, &stdin_file);
     fs::write(jail.join("run.sh"), &script).map_err(|e| e.to_string())?;
     eprintln!("jail: {}", jail.display());
     eprintln!("agent: {}", argv.join(" "));
@@ -887,6 +1140,9 @@ Option instead), then continue. The failure:\n{e}", x.map(|x| format!("{x}\n\n")
         cmd.env("LEAN_NUM_THREADS", n.to_string());
     }
     cmd.envs(opts.agent_env.iter().map(|(k, v)| (k, v)));
+    // set last (no agent environment overrides it): everything the agent runs knows it runs in a
+    // jail, whatever manifest it names (`cargo djinn bench --heldout` refuses there)
+    cmd.env(crate::jail::JAIL_ENV, &jail);
     if opts.background {
         use std::os::unix::process::CommandExt;
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -1151,9 +1407,9 @@ pub struct ResumeFrom {
 pub const RESUME_PROMPT: &str = "Your session was interrupted (a usage limit of the account, or the harness) and has been resumed, possibly on \
 other credentials. Continue the task where you left off; your files in this directory are as you left them.";
 
-/// Agents whose sessions `run_foreground_with` can resume.
+/// Agents whose sessions `run_foreground_with` can resume (agy: its conversation, `--conversation`).
 pub fn can_resume_session(a: Agent) -> bool {
-    matches!(a, Agent::Claude | Agent::Custom)
+    matches!(a, Agent::Claude | Agent::Agy | Agent::Custom)
 }
 
 /// Run an agent in a fresh jail with `prompt`, in the foreground, printing
@@ -1182,16 +1438,17 @@ pub fn run_foreground_with(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, 
                 return Err(format!("the jail to resume, {}, is gone", r.jail.display()));
             }
             if r.session.is_some() && !can_resume_session(opts.agent) {
-                return Err(format!("resuming a session is supported for claude and custom agents, not {}", opts.agent.name()));
+                return Err(format!("resuming a session is supported for claude, agy and custom agents, not {}", opts.agent.name()));
             }
             (r.jail.clone(), format!("PROMPT-resume-{}.md", r.n), format!("agent-resume-{}.log", r.n), format!("run-resume-{}.sh", r.n))
         }
     };
     fs::write(jail.join(&prompt_file), prompt).map_err(|e| e.to_string())?;
+    let stdin_file = prepare_agent(opts, &jail, &prompt_file, prompt)?;
     let session = resume.and_then(|r| r.session.clone());
     let argv = agent_argv_resume(cfg, opts, &jail, bin, &cfg.crate_dir.join("Cargo.toml"), session.as_deref());
     let log_path = jail.join(&log_name);
-    let script = run_script_with(&jail, &argv, &log_path, &prompt_file);
+    let script = run_script_with(&jail, &argv, &log_path, &stdin_file);
     fs::write(jail.join(&script_name), &script).map_err(|e| e.to_string())?;
     eprintln!("jail: {}{}", jail.display(), match (resume, &session) {
         (Some(_), Some(s)) => format!(" (resuming session {s})"),
@@ -1209,6 +1466,9 @@ pub fn run_foreground_with(cfg: &Config, opts: &Opts, prompt: &str, bin: &Path, 
         cmd.env("LEAN_NUM_THREADS", n.to_string());
     }
     cmd.envs(opts.agent_env.iter().map(|(k, v)| (k, v)));
+    // set last (no agent environment overrides it): everything the agent runs knows it runs in a
+    // jail, whatever manifest it names (`cargo djinn bench --heldout` refuses there)
+    cmd.env(crate::jail::JAIL_ENV, &jail);
     cmd.process_group(0);
     cmd.env("DJINN_DRIVER_PID", std::process::id().to_string());
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -1280,7 +1540,7 @@ pub fn one_shot(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
     let first = one_shot_run(agent, model, effort, prompt, workdir, timeout_s, log, max_turns, None)?;
     let has_json = |t: &str| crate::postmortem::extract_json(t).is_some() || crate::postmortem::extract_json_array(t).is_some();
     let unusable = first.max_turns_hit || first.is_error || first.text.trim().is_empty() || !has_json(&first.text);
-    if unusable && agent == Agent::Claude {
+    if unusable && matches!(agent, Agent::Claude | Agent::Agy) {
         if let Some(sid) = first.session_id.clone() {
             let why = if first.max_turns_hit { "ran out of turns" } else if first.is_error { "answered with an error" } else { "gave no usable answer" };
             eprintln!("== one-shot {why}; resuming session {sid} for the answer");
@@ -1289,7 +1549,7 @@ pub fn one_shot(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
             if !again.is_error && !again.text.trim().is_empty() && has_json(&again.text) {
                 return Ok((again.text, first.cost_usd + again.cost_usd));
             }
-            return Err(format!("claude {why} and the resumed answer was unusable: {}", again.text.chars().take(300).collect::<String>()));
+            return Err(format!("{} {why} and the resumed answer was unusable: {}", agent.name(), again.text.chars().take(300).collect::<String>()));
         }
     }
     if first.is_error || first.text.trim().is_empty() {
@@ -1331,6 +1591,28 @@ fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
             a.push(s("-"));
             a
         }
+        Agent::Agy => {
+            // read-only: no command, no edit, no MCP tool, no web; agy has no turn limit, so the time limit is
+            // its own `--print-timeout` (a partial answer, `finished_reason: print_timeout`) inside `timeout`'s
+            let mut deny = agy_credential_rules();
+            deny.extend(["command(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"].map(String::from));
+            let settings = serde_json::json!({
+                "agentMode": "",
+                "toolPermission": "request-review",
+                "allowNonWorkspaceAccess": false,
+                "enableTerminalSandbox": false,
+                "artifactReviewPolicy": "always-proceed",
+                "disableSlashCommands": true,
+                "trustedWorkspaces": [workdir.to_string_lossy()],
+                "permissions": { "allow": ["read_file(*)"], "ask": [], "deny": deny },
+            });
+            let mut a = vec![s("agy"), s("--input-format"), s("stream-json"), s("--output-format"), s("stream-json"), s("--no-server"), s("--disable-slash-commands"), s("--settings"), settings.to_string(), s("--print-timeout"), format!("{}s", timeout_s.saturating_sub(30).max(10))];
+            if let Some(sid) = resume {
+                a.extend([s("--conversation"), s(sid)]);
+            }
+            a.extend(agy_model_effort(model, effort));
+            a
+        }
         Agent::Omp => return Err("one-shot calls are not supported with omp".into()),
         Agent::Custom => return Err("one-shot calls are not supported with a custom agent command".into()),
     };
@@ -1342,7 +1624,7 @@ fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
     // stdin (a startup line on stderr) would otherwise fill its pipe while this side blocks on
     // the write, and nothing would move until `timeout`; `wait_with_output` drains both pipes
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
-    let text = prompt.to_string();
+    let text = if agent == Agent::Agy { agy_message(prompt) + "\n" } else { prompt.to_string() };
     let writer = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     // a child that exited without reading it all (a broken pipe) says so in its status and output
@@ -1366,6 +1648,23 @@ fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
             let max_turns_hit = v["subtype"] == "error_max_turns" || v["errors"].as_array().map(|a| a.iter().any(|e| e.as_str().map(|t| t.contains("maximum number of turns")).unwrap_or(false))).unwrap_or(false);
             Ok(Answer { session_id: v["session_id"].as_str().map(|x| x.to_string()), is_error: v["is_error"] == true, max_turns_hit, cost_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0), text: if text.is_empty() && v["is_error"] == true { stdout.chars().take(300).collect() } else { text } })
         }
+        Agent::Agy => {
+            // the stream's `result` event (its exit status is 3 on a print timeout, whose partial answer still counts)
+            let Some(v) = stdout.lines().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok().filter(|v| v["event"] == "result")) else {
+                return Err(format!("agy exited with {}: {}", out.status, stderr.chars().chain(stdout.chars()).take(400).collect::<String>()));
+            };
+            let r = &v["result"];
+            let text = r["response"].as_str().unwrap_or("").to_string();
+            let is_error = r["status"] != "SUCCESS" && r["finished_reason"] != "print_timeout";
+            Ok(Answer {
+                session_id: r["conversation_id"].as_str().filter(|x| !x.is_empty()).map(String::from),
+                is_error,
+                max_turns_hit: r["finished_reason"] == "print_timeout",
+                // agy reports tokens, not money
+                cost_usd: 0.0,
+                text: if text.is_empty() && is_error { r["error"].as_str().unwrap_or("").chars().take(300).collect() } else { text },
+            })
+        }
         _ => {
             if !out.status.success() {
                 return Err(format!("{} exited with {}: {}", agent.name(), out.status, stderr.chars().take(400).collect::<String>()));
@@ -1379,6 +1678,122 @@ fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_shell_rules_translate_to_agy_rules() {
+        let one = |p: &str| {
+            let r = agy_command_rules(p);
+            assert_eq!(r.len(), 1, "{r:?}");
+            r[0].clone()
+        };
+        assert_eq!(one("./verify"), "command(./verify)");
+        assert_eq!(one("cat *"), "command(cat)");
+        assert_eq!(one("cargo build*"), "command(regex:^cargo build.*$)");
+        assert_eq!(one("ls*"), "command(regex:^ls.*$)");
+        assert_eq!(one("/j.x/tools/profile *"), "command(/j.x/tools/profile)");
+        assert_eq!(one("/j.x/verify*"), "command(regex:^/j\\.x/verify.*$)");
+        assert_eq!(one("lake env ./*"), "command(regex:^lake env \\./.*$)");
+        // an option anywhere among the arguments: one rule per position (agy's `.*` stays within a word)
+        let r = agy_command_rules("sort *--compress-program*");
+        assert_eq!(r.len(), AGY_MAX_GAP + 1);
+        assert_eq!(r[0], "command(regex:^sort .*--compress-program.*$)");
+        assert_eq!(r[2], "command(regex:^sort .* .* .*--compress-program.*$)");
+        assert_eq!(agy_command_rules("find *-exec*")[1], "command(regex:^find .* .*-exec.*$)");
+    }
+
+    fn agy_jail(tag: &str) -> std::path::PathBuf {
+        let j = std::env::temp_dir().join(format!("djinn-agy-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&j);
+        fs::create_dir_all(j.join("proofs/.lake/packages/x")).unwrap();
+        fs::write(j.join("proofs/lakefile.lean"), "").unwrap();
+        fs::write(j.join("proofs/lean-toolchain"), "").unwrap();
+        // a dependency's under .lake is not the jail's
+        fs::write(j.join("proofs/.lake/packages/x/lakefile.lean"), "").unwrap();
+        fs::write(j.join(".mcp.json"), r#"{"mcpServers":{"djinn":{"command":"/bin/cargo-djinn","args":["mcp","--jail","/j"],"env":{"LEAN_NUM_THREADS":"4"}}}}"#).unwrap();
+        j
+    }
+
+    #[test]
+    fn agy_rules_hold_the_ban() {
+        let j = agy_jail("ban");
+        let (allow, deny) = agy_rules(&j, true);
+        let jd = j.display();
+        for ok in ["command(./verify)", "command(./bench)", "command(./tools/wait)", "command(regex:^cargo build.*$)", "command(regex:^lake build.*$)", "command(cat)", "mcp(djinn/*)", "read_file(*)"] {
+            assert!(allow.contains(&ok.to_string()), "{ok} is not allowed: {allow:?}");
+        }
+        assert!(allow.contains(&format!("command({jd}/tools/profile)")));
+        for no in ["command(regex:^cargo run.*$)", "command(regex:^python.*$)", "command(timeout)", "command(sleep)", "command(sed)", "command(regex:^find .*-exec.*$)", "command(regex:^find .* .* .*-exec.*$)", "command(cp)", "command(regex:^\\./target/.*$)"] {
+            assert!(deny.contains(&no.to_string()), "{no} is not denied: {deny:?}");
+        }
+        for f in ["verify", "tools", "build.rs", ".cargo", "src", ".mcp.json", ".agents", "proofs/lakefile.lean", "proofs/lean-toolchain"] {
+            assert!(deny.contains(&format!("write_file({jd}/{f})")), "{f} is not frozen: {deny:?}");
+        }
+        assert!(!deny.iter().any(|d| d.contains(".lake/")), "{deny:?}");
+        assert!(deny.iter().any(|d| d.contains("antigravity-oauth")));
+        assert!(deny.contains(&"command(regex:^sort .* .*--compress-program.*$)".to_string()));
+        // nothing both allowed and denied; no wildcard command allowed
+        assert!(allow.iter().all(|a| !deny.contains(a)));
+        assert!(!allow.contains(&"command(*)".to_string()));
+        // without the ban: the ordinary list, the jail's scripts by absolute path too, its config still frozen
+        let (allow, deny) = agy_rules(&j, false);
+        assert!(allow.contains(&"command(regex:^cargo run.*$)".to_string()) && allow.contains(&"command(python3)".to_string()));
+        assert!(allow.contains(&format!("command(regex:^{}/bench.*$)", regex_escape(&jd.to_string()))));
+        assert!(deny.contains(&format!("write_file({jd}/.agents)")) && !deny.contains(&format!("write_file({jd}/verify)")));
+        let _ = fs::remove_dir_all(&j);
+    }
+
+    #[test]
+    fn agy_files_and_argv() {
+        let j = agy_jail("files");
+        write_agy_files(&j, false, true).unwrap();
+        let mcp: serde_json::Value = serde_json::from_str(&fs::read_to_string(j.join(".agents/mcp_config.json")).unwrap()).unwrap();
+        assert_eq!(mcp["mcpServers"]["djinn"]["command"], "/bin/cargo-djinn");
+        assert_eq!(mcp["mcpServers"]["djinn"]["env"]["LEAN_NUM_THREADS"], "4");
+        assert_eq!(mcp["mcpServers"]["djinn"]["timeoutSeconds"], 7200);
+        let st: serde_json::Value = serde_json::from_str(&fs::read_to_string(j.join(AGY_SETTINGS)).unwrap()).unwrap();
+        assert_eq!(st["toolPermission"], "request-review");
+        assert_eq!(st["enableTerminalSandbox"], false);
+        assert_eq!(st["trustedWorkspaces"][0], j.to_string_lossy().as_ref());
+        assert!(st["permissions"]["deny"].as_array().unwrap().iter().any(|d| d == "command(regex:^cargo run.*$)"));
+        // yolo: everything but the credentials, unless the ban holds
+        let y = agy_settings(&j, true, false);
+        assert_eq!(y["toolPermission"], "always-proceed");
+        assert!(y["permissions"]["allow"].as_array().unwrap().is_empty());
+        assert_eq!(agy_settings(&j, true, true)["toolPermission"], "request-review");
+
+        let mut o = Opts::new(Agent::Agy);
+        o.model = Some("gemini-4-neon-high".into());
+        o.effort = Some("high".into());
+        o.extra_args = vec!["--add-dir".into(), "/x".into()];
+        let a = agy_argv(&o, &j, Some("conv-9"), false);
+        let pos = |k: &str| a.iter().position(|x| x == k).unwrap_or_else(|| panic!("{k} missing: {a:?}"));
+        assert_eq!(a[0], "agy");
+        assert_eq!(a[pos("--input-format") + 1], "stream-json");
+        assert_eq!(a[pos("--output-format") + 1], "stream-json");
+        assert_eq!(a[pos("--mode") + 1], "accept-edits");
+        assert_eq!(a[pos("--settings") + 1], j.join(AGY_SETTINGS).to_string_lossy());
+        assert_eq!(a[pos("--conversation") + 1], "conv-9");
+        assert_eq!(a[pos("--model") + 1], "gemini-4-neon-high");
+        // the name carries the effort: agy refuses a second one that differs, so none is passed
+        assert!(!a.contains(&"--effort".to_string()));
+        assert_eq!(agy_model_effort(Some("gemini-4-hydrogen"), Some("high")), ["--model", "gemini-4-hydrogen", "--effort", "high"]);
+        assert_eq!(agy_model_effort(Some("claude-opus-5-5-low"), Some("high")), ["--model", "claude-opus-5-5-low"]);
+        assert_eq!(agy_model_effort(None, Some("max")), ["--effort", "max"]);
+        assert!(agy_model_effort(Some("gemini-pro-orchestrator-neon"), None) == ["--model", "gemini-pro-orchestrator-neon"]);
+        assert!(a.contains(&"--no-server".to_string()) && !a.contains(&"-p".to_string()));
+        assert_eq!(&a[a.len() - 2..], &["--add-dir".to_string(), "/x".to_string()]);
+        assert!(!a.contains(&"--dangerously-skip-permissions".to_string()));
+        o.yolo = true;
+        assert!(agy_argv(&o, &j, None, false).contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(!agy_argv(&o, &j, None, true).contains(&"--dangerously-skip-permissions".to_string()));
+        // the prompt on stdin: one message, the text intact
+        let m: serde_json::Value = serde_json::from_str(&agy_message("line 1\n\"q\" `x`")).unwrap();
+        assert_eq!(m["event"], "user");
+        assert_eq!(m["message"]["content"], "line 1\n\"q\" `x`");
+        assert!(can_resume_session(Agent::Agy));
+        assert_eq!(Agent::Agy.name(), "agy");
+        let _ = fs::remove_dir_all(&j);
+    }
 
     #[test]
     fn agent_env_files_parse() {
@@ -1408,8 +1823,16 @@ mod tests {
         for d in ["Bash(cargo run*)", "Bash(cargo test*)", "Bash(cargo bench*)", "Bash(python*)", "Bash(timeout *)", "Bash(perf *)", "Bash(./target/*)", "Bash(./newtools/*)"] {
             assert!(denied.contains(&d), "{d} is not denied");
         }
-        for ok in ["Bash(./verify*)", "Bash(./status*)", "Bash(./bench*)", "Bash(./tools/profile*)", "Bash(./tools/request-tool*)", "Bash(cargo build*)", "Bash(cargo check*)", "Bash(lake build*)", "mcp__djinn__verify", "Read", "Edit"] {
+        for ok in ["Bash(./verify)", "Bash(./verify *)", "Bash(./status *)", "Bash(./bench *)", "Bash(./tools/profile *)", "Bash(./tools/request-tool *)", "Bash(cargo build*)", "Bash(cargo check*)", "Bash(lake build*)", "mcp__djinn__verify", "Read", "Edit"] {
             assert!(allowed.contains(&ok), "{ok} is not allowed");
+        }
+        // programs through options, and replacing the jail's scripts
+        for d in ["Bash(find *-exec*)", "Bash(awk *)", "Bash(cp *)", "Bash(mv *)"] {
+            assert!(denied.contains(&d) && !allowed.contains(&d), "{d} is not denied");
+        }
+        let a = claude_permission_args(Path::new("/j"), false, true);
+        for f in ["Edit(//j/verify)", "Edit(//j/tools/**)", "Edit(//j/build.rs)", "Edit(//j/.cargo/**)", "Edit(//j/**/lakefile.lean)"] {
+            assert!(a.contains(&f.to_string()), "{f} is not denied");
         }
         // nothing is both allowed and denied
         assert!(allowed.iter().all(|a| !denied.contains(a)));
@@ -1446,8 +1869,11 @@ mod tests {
         assert!(!a.contains(&"--dangerously-skip-permissions".to_string()));
         let i = a.iter().position(|x| x == "--permission-mode").unwrap();
         assert_eq!(a[i + 1], "acceptEdits");
-        assert!(a.contains(&"Bash(/j/tools/profile*)".to_string()));
-        assert!(a.contains(&"Bash(/j/tools/request-tool*)".to_string()));
+        assert!(a.contains(&"Bash(/j/tools/profile *)".to_string()));
+        assert!(a.contains(&"Bash(/j/tools/request-tool *)".to_string()));
+        // no prefix rule that would also run a script the agent wrote beside the jail's
+        let end = a.iter().position(|x| x == "--disallowedTools").unwrap();
+        assert!(!a[..end].iter().filter(|x| x.starts_with("Bash(./") || x.starts_with("Bash(/j/") || x.starts_with("Bash(tools/")).any(|x| x.ends_with("*)") && !x.ends_with(" *)")), "{a:?}");
         assert!(a.contains(&"Bash(/j/tools/wait *)".to_string()));
         assert!(!a.iter().any(|x| x.starts_with("Bash(/j/tools/wait*")));
         let d = a.iter().position(|x| x == "--disallowedTools").unwrap();

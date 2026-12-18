@@ -444,6 +444,8 @@ impl<'a> Lw<'a> {
             K::Bin(op, l, r) => {
                 let a = self.int(l)?;
                 let b = self.int(r)?;
+                // the template's own locals: fresh, so that no name of the specification is captured
+                let (ta, tb) = (self.fresh("a"), self.fresh("b"));
                 V::Int(match op {
                     BinOp::Add => quote! { (#a).checked_add(#b)? },
                     BinOp::Sub => quote! { (#a).checked_sub(#b)? },
@@ -456,10 +458,10 @@ impl<'a> Lw<'a> {
                             BinOp::BitOr => quote! { | },
                             _ => quote! { ^ },
                         };
-                        quote! { { let (__a, __b): (i128, i128) = (#a, #b); if __a < 0 || __b < 0 { return ::core::option::Option::None; } __a #o __b } }
+                        quote! { { let (#ta, #tb): (i128, i128) = (#a, #b); if #ta < 0 || #tb < 0 { return ::core::option::Option::None; } #ta #o #tb } }
                     }
-                    BinOp::Shl => quote! { { let (__a, __b): (i128, i128) = (#a, #b); if __a < 0 { return ::core::option::Option::None; } __a.checked_mul(2i128.checked_pow(<u32 as ::core::convert::TryFrom<i128>>::try_from(__b).ok()?)?)? } },
-                    BinOp::Shr => quote! { { let (__a, __b): (i128, i128) = (#a, #b); if __a < 0 || __b < 0 { return ::core::option::Option::None; } if __b >= 127 { 0i128 } else { __a >> __b } } },
+                    BinOp::Shl => quote! { { let (#ta, #tb): (i128, i128) = (#a, #b); if #ta < 0 { return ::core::option::Option::None; } #ta.checked_mul(2i128.checked_pow(<u32 as ::core::convert::TryFrom<i128>>::try_from(#tb).ok()?)?)? } },
+                    BinOp::Shr => quote! { { let (#ta, #tb): (i128, i128) = (#a, #b); if #ta < 0 || #tb < 0 { return ::core::option::Option::None; } if #tb >= 127 { 0i128 } else { #ta >> #tb } } },
                     _ => unreachable!(),
                 })
             }
@@ -567,14 +569,15 @@ impl<'a> Lw<'a> {
             (V::Place { tok: x, ty: tx, .. }, V::Place { tok: y, ty: ty_, .. }) if eq && elem_of(&tx).is_some() && elem_of(&ty_).is_some() => {
                 let (ex, ey) = (elem_of(&tx).unwrap(), elem_of(&ty_).unwrap());
                 let (sx, sy) = (seq_tok(&x, &tx), seq_tok(&y, &ty_));
-                let (ix, iy) = (format_ident!("__x"), format_ident!("__y"));
+                let (ix, iy) = (self.fresh("x"), self.fresh("y"));
+                let (ts, tt, ok) = (self.fresh("s"), self.fresh("t"), self.fresh("ok"));
                 let cx = place_int(&quote! { #ix }, &ex, 1).ok_or("`==` on sequences of non-integers")?;
                 let cy = place_int(&quote! { #iy }, &ey, 1).ok_or("`==` on sequences of non-integers")?;
                 neg(quote! { {
-                    let (__s, __t) = (#sx, #sy);
-                    let mut __ok = __s.len() == __t.len();
-                    if __ok { for (#ix, #iy) in __s.iter().zip(__t.iter()) { if #cx != #cy { __ok = false; break; } } }
-                    __ok
+                    let (#ts, #tt) = (#sx, #sy);
+                    let mut #ok = #ts.len() == #tt.len();
+                    if #ok { for (#ix, #iy) in #ts.iter().zip(#tt.iter()) { if #cx != #cy { #ok = false; break; } } }
+                    #ok
                 } })
             }
             (x, y) => {
@@ -598,13 +601,13 @@ impl<'a> Lw<'a> {
     fn contains(&mut self, s: &Expr, x: &Expr) -> R<V> {
         let (st, el) = self.seq(s)?;
         let xi = self.int(x)?;
-        let e = format_ident!("__e");
+        let (e, tx, tf) = (self.fresh("e"), self.fresh("x"), self.fresh("f"));
         let ce = place_int(&quote! { #e }, &el, 1).ok_or("`in`/`contains` over a sequence of non-integers")?;
         Ok(V::Bool(quote! { {
-            let __x: i128 = #xi;
-            let mut __f = false;
-            for #e in (#st).iter() { if #ce == __x { __f = true; break; } }
-            __f
+            let #tx: i128 = #xi;
+            let mut #tf = false;
+            for #e in (#st).iter() { if #ce == #tx { #tf = true; break; } }
+            #tf
         } }))
     }
 
@@ -629,10 +632,11 @@ impl<'a> Lw<'a> {
                 let (st, el) = self.seq(seq)?;
                 let e = self.fresh("e");
                 let p = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.boolean(pred))?;
+                let t_ok = self.fresh("ok");
                 if all {
-                    V::Bool(quote! { { let mut __ok = true; for #e in (#st).iter() { if !(#p) { __ok = false; break; } } __ok } })
+                    V::Bool(quote! { { let mut #t_ok = true; for #e in (#st).iter() { if !(#p) { #t_ok = false; break; } } #t_ok } })
                 } else {
-                    V::Bool(quote! { { let mut __ok = false; for #e in (#st).iter() { if #p { __ok = true; break; } } __ok } })
+                    V::Bool(quote! { { let mut #t_ok = false; for #e in (#st).iter() { if #p { #t_ok = true; break; } } #t_ok } })
                 }
             }
             M::RangeAll { lo, hi, var, pred } | M::RangeAny { lo, hi, var, pred } => {
@@ -641,42 +645,48 @@ impl<'a> Lw<'a> {
                 let hi = self.int(hi)?;
                 let k = self.fresh("k");
                 let p = self.with_binder(var, V::Int(quote! { #k }), |s| s.boolean(pred))?;
+                let (t_ok, tlo, thi) = (self.fresh("ok"), self.fresh("lo"), self.fresh("hi"));
                 if all {
-                    V::Bool(quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = true; let mut #k = __lo; while #k < __hi { if !(#p) { __ok = false; break; } #k += 1; } __ok } })
+                    V::Bool(quote! { { let (#tlo, #thi): (i128, i128) = (#lo, #hi); let mut #t_ok = true; let mut #k = #tlo; while #k < #thi { if !(#p) { #t_ok = false; break; } #k += 1; } #t_ok } })
                 } else {
-                    V::Bool(quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = false; let mut #k = __lo; while #k < __hi { if #p { __ok = true; break; } #k += 1; } __ok } })
+                    V::Bool(quote! { { let (#tlo, #thi): (i128, i128) = (#lo, #hi); let mut #t_ok = false; let mut #k = #tlo; while #k < #thi { if #p { #t_ok = true; break; } #k += 1; } #t_ok } })
                 }
             }
             M::Windows2All { seq, var, pred } => {
                 let (st, el) = self.seq(seq)?;
                 let w = self.fresh("w");
                 let p = self.with_binder(var, V::Place { tok: quote! { #w }, ty: RType::Seq(Box::new(el), SeqKind::Slice), depth: 1 }, |s| s.boolean(pred))?;
-                V::Bool(quote! { { let mut __ok = true; for #w in (#st).windows(2) { if !(#p) { __ok = false; break; } } __ok } })
+                let t_ok = self.fresh("ok");
+                V::Bool(quote! { { let mut #t_ok = true; for #w in (#st).windows(2) { if !(#p) { #t_ok = false; break; } } #t_ok } })
             }
             M::Count { seq, var, pred } => {
                 let (st, el) = self.seq(seq)?;
                 let e = self.fresh("e");
                 let p = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.boolean(pred))?;
-                V::Int(quote! { { let mut __n: i128 = 0; for #e in (#st).iter() { if #p { __n += 1; } } __n } })
+                let tn = self.fresh("n");
+                V::Int(quote! { { let mut #tn: i128 = 0; for #e in (#st).iter() { if #p { #tn += 1; } } #tn } })
             }
             M::Sum(s) => {
                 let (st, el) = self.seq(s)?;
-                let e = format_ident!("__e");
+                let e = self.fresh("e");
                 let ce = place_int(&quote! { #e }, &el, 1).ok_or("`.sum()` of a sequence of non-integers")?;
-                V::Int(quote! { { let mut __n: i128 = 0; for #e in (#st).iter() { __n = __n.checked_add(#ce)?; } __n } })
+                let tn = self.fresh("n");
+                V::Int(quote! { { let mut #tn: i128 = 0; for #e in (#st).iter() { #tn = #tn.checked_add(#ce)?; } #tn } })
             }
             M::FilterSum { seq, var, pred } => {
                 let (st, el) = self.seq(seq)?;
                 let e = self.fresh("e");
                 let ce = place_int(&quote! { #e }, &el, 1).ok_or("`.filter(..).sum()` of a sequence of non-integers")?;
                 let p = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.boolean(pred))?;
-                V::Int(quote! { { let mut __n: i128 = 0; for #e in (#st).iter() { if #p { __n = __n.checked_add(#ce)?; } } __n } })
+                let tn = self.fresh("n");
+                V::Int(quote! { { let mut #tn: i128 = 0; for #e in (#st).iter() { if #p { #tn = #tn.checked_add(#ce)?; } } #tn } })
             }
             M::MapSum { seq, var, body } => {
                 let (st, el) = self.seq(seq)?;
                 let e = self.fresh("e");
                 let b = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.int(body))?;
-                V::Int(quote! { { let mut __n: i128 = 0; for #e in (#st).iter() { __n = __n.checked_add(#b)?; } __n } })
+                let tn = self.fresh("n");
+                V::Int(quote! { { let mut #tn: i128 = 0; for #e in (#st).iter() { #tn = #tn.checked_add(#b)?; } #tn } })
             }
             M::RangeSum { lo, hi, filter, var, body } => {
                 // over the integers `lo..hi` (none when `hi <= lo`), as the Lean model's `List.range`
@@ -688,7 +698,8 @@ impl<'a> Lw<'a> {
                     None => quote! { true },
                 };
                 let b = self.with_binder(var, V::Int(quote! { #k }), |s| s.int(body))?;
-                V::Int(quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __n: i128 = 0; let mut #k = __lo; while #k < __hi { if #keep { __n = __n.checked_add(#b)?; } #k += 1; } __n } })
+                let (tlo, thi, tn) = (self.fresh("lo"), self.fresh("hi"), self.fresh("n"));
+                V::Int(quote! { { let (#tlo, #thi): (i128, i128) = (#lo, #hi); let mut #tn: i128 = 0; let mut #k = #tlo; while #k < #thi { if #keep { #tn = #tn.checked_add(#b)?; } #k += 1; } #tn } })
             }
             M::Abs(x) => {
                 let a = self.int(x)?;
@@ -805,7 +816,26 @@ impl<'a> Lw<'a> {
                 });
             }
             let id = Ident::new(f, Span::call_site());
-            let call = quote! { #id(#(#toks),*) };
+            // an ambient function that panics must not unwind out of a `_pre` (it may sit behind
+            // an `extern "C"` shell, or a caller may catch and go on): a guard that only an unwind
+            // drops panics again, and a panic during unwinding aborts the process, with the message
+            let args: Vec<Ident> = toks.iter().map(|_| self.fresh("arg")).collect();
+            let (guard, ty, r) = (self.fresh("guard"), self.fresh("AbortOnUnwind"), self.fresh("r"));
+            let msg = format!("djinn: the function `{f}`, called by a precondition check (`_pre`/`_checked`), panicked; a precondition check never unwinds, so the process aborts");
+            let call = quote! { {
+                #(let #args = #toks;)*
+                #[allow(non_camel_case_types)]
+                struct #ty;
+                impl ::core::ops::Drop for #ty {
+                    fn drop(&mut self) {
+                        ::core::panic!("{}", #msg);
+                    }
+                }
+                let #guard = #ty;
+                let #r = #id(#(#args),*);
+                ::core::mem::forget(#guard);
+                #r
+            } };
             return Ok(Self::place_v(call, a.ret.clone(), 0));
         }
         if self.prog.decls.is_empty() {
@@ -861,7 +891,16 @@ impl<'a> Lw<'a> {
                 guards.push(self.boolean(q)?);
             }
             let body = match &d.ret {
-                Some((rn, _)) => self.value_body(&d.body, rn)?,
+                Some((rn, rty)) => match (self.value_body(&d.body, rn)?, rty) {
+                    // a value outside the declared type is no value: Lean's relation has none there
+                    // (`-> r: u8` holds of no `U8` equal to 400), so the call cannot be satisfied
+                    (V::Int(t), RType::Int { signed, bits }) => {
+                        let ty = int_rust_ty(*signed, *bits);
+                        let v = self.fresh("v");
+                        V::Int(quote! { { let #v: i128 = #t; if <#ty as ::core::convert::TryFrom<i128>>::try_from(#v).is_err() { return ::core::option::Option::None; } #v } })
+                    }
+                    (b, _) => b,
+                },
                 None => V::Bool(self.stmts(&d.body)?),
             };
             Ok(match body {
@@ -951,7 +990,15 @@ impl<'a> Lw<'a> {
                     let (n, ty, scope) = pending.remove(i);
                     let x = self.fresh(&n);
                     let v = match ty {
-                        RType::Int { .. } | RType::MathInt => {
+                        RType::Int { signed, bits } => {
+                            // `exists y: u8 { y == e; }` holds only when `e` is a `u8`
+                            let t = self.int(e)?;
+                            let rt = int_rust_ty(signed, bits);
+                            let fail = if rn.is_some() { quote! { return ::core::option::Option::None; } } else { quote! { break #label false; } };
+                            out.push(quote! { let #x: i128 = #t; if <#rt as ::core::convert::TryFrom<i128>>::try_from(#x).is_err() { #fail } });
+                            V::Int(quote! { #x })
+                        }
+                        RType::MathInt => {
                             let t = self.int(e)?;
                             out.push(quote! { let #x: i128 = #t; });
                             V::Int(quote! { #x })
@@ -1121,10 +1168,11 @@ impl<'a> Lw<'a> {
                 let hi = self.int(hi)?;
                 let i = self.fresh(var);
                 let b = self.with_binder(var, V::Int(quote! { #i }), |s| s.stmts(body))?;
+                let (t_ok, tlo, thi) = (self.fresh("ok"), self.fresh("lo"), self.fresh("hi"));
                 if all {
-                    quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = true; let mut #i = __lo; while #i < __hi { if !(#b) { __ok = false; break; } #i += 1; } __ok } }
+                    quote! { { let (#tlo, #thi): (i128, i128) = (#lo, #hi); let mut #t_ok = true; let mut #i = #tlo; while #i < #thi { if !(#b) { #t_ok = false; break; } #i += 1; } #t_ok } }
                 } else {
-                    quote! { { let (__lo, __hi): (i128, i128) = (#lo, #hi); let mut __ok = false; let mut #i = __lo; while #i < __hi { if #b { __ok = true; break; } #i += 1; } __ok } }
+                    quote! { { let (#tlo, #thi): (i128, i128) = (#lo, #hi); let mut #t_ok = false; let mut #i = #tlo; while #i < #thi { if #b { #t_ok = true; break; } #i += 1; } #t_ok } }
                 }
             }
             StmtKind::ForIn { var, seq, body } | StmtKind::ExistsIn { var, seq, body } => {
@@ -1132,10 +1180,11 @@ impl<'a> Lw<'a> {
                 let (st, el) = self.seq(seq)?;
                 let e = self.fresh(var);
                 let b = self.with_binder(var, Self::place_v(quote! { #e }, el, 1), |s| s.stmts(body))?;
+                let t_ok = self.fresh("ok");
                 if all {
-                    quote! { { let mut __ok = true; for #e in (#st).iter() { if !(#b) { __ok = false; break; } } __ok } }
+                    quote! { { let mut #t_ok = true; for #e in (#st).iter() { if !(#b) { #t_ok = false; break; } } #t_ok } }
                 } else {
-                    quote! { { let mut __ok = false; for #e in (#st).iter() { if #b { __ok = true; break; } } __ok } }
+                    quote! { { let mut #t_ok = false; for #e in (#st).iter() { if #b { #t_ok = true; break; } } #t_ok } }
                 }
             }
             StmtKind::Exists { .. } => match self.body(std::slice::from_ref(s), None)? {
@@ -1339,6 +1388,26 @@ mod tests {
         let s = pre(src, "f").unwrap();
         assert_eq!(s.matches("checked_add").count() >= 4, true, "{s}");
         assert!(s.contains("while __djinn_k") && s.contains(". get ("), "{s}");
+    }
+
+    #[test]
+    fn bounded_binders_and_values_are_range_checked() {
+        // `exists y: u8 { y == a; }` holds only for `a` in 0..=255; `-> r: u8` has no value 400
+        let s = pre("djinn! { pub rel fits(a: i32) -> b: bool { b == true; exists y: u8 { y == a; } } #[requires(fits(a))] pub fn f(a: i32) -> r: u8 { r == a; } }", "f").unwrap();
+        assert!(s.contains("< u8 as :: core :: convert :: TryFrom < i128 >> :: try_from"), "{s}");
+        let s = pre("djinn! { pub rel double(x: u8) -> r: u8 { r == x * 2; } #[requires(double(x) > 0)] pub fn f(x: u8) -> r: u8 { r == x; } }", "f").unwrap();
+        assert!(s.contains("< u8 as :: core :: convert :: TryFrom < i128 >> :: try_from"), "{s}");
+        // an unbounded binder is not checked
+        let s = pre("djinn! { pub rel any(a: i32) -> b: bool { b == true; exists y: int { y == a; } } #[requires(any(a))] pub fn f(a: i32) -> r: i32 { r == a; } }", "f").unwrap();
+        assert!(!s.contains("try_from"), "{s}");
+    }
+
+    #[test]
+    fn template_locals_are_fresh() {
+        // a parameter named like a template local is not captured
+        let s = pre("djinn! { #[requires(v.iter().all(|x| x < __ok) && (0..__lo).map(|i| i).sum() < __hi && v.iter().filter(|y| y > 1).count() < __n)] pub fn f(v: &[u8], __ok: u8, __lo: u32, __hi: u32, __n: u32) -> r: u8 { r == 0; } }", "f").unwrap();
+        assert!(!s.contains("let mut __ok") && !s.contains("let (__lo") && !s.contains("let mut __n"), "{s}");
+        assert!(s.contains("__djinn_ok") && s.contains("__djinn_lo"), "{s}");
     }
 
     #[test]

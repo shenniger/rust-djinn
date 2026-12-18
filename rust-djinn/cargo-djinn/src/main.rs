@@ -46,7 +46,7 @@ fn usage() -> ExitCode {
                                                statements phase included (sorry, axioms, statement mismatches), but no
                                                kernel replay; report.toml untouched. For intermediate checks: the
                                                harness's own verify always replays
-  implement [--agent codex|claude|omp|custom] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
+  implement [--agent codex|claude|omp|agy|custom] [--background] [-B|--reimplement] [--yolo] [--model M] [--effort E]
             [--limit USD] [--max-budget-usd N] [--args \"...\"] [--prompt TEXT | --prompt-file F] [--prompt-extra F]
             (reuses existing solution/proofs and only completes what is missing; -B starts over)
   agent selection (implement, optimize):
@@ -85,9 +85,9 @@ fn usage() -> ExitCode {
   bench --heldout                              the same over the held-out set (bench_heldout = \"bench::workload_heldout\"),
                                                which optimize never measures; refused from a jail
   optimize (--cycles N | --limit USD) [--min-time S] [--batches K] [--jobs J] [--threshold PCT]
-           [--agent codex|claude|omp] [--model M] [--args \"...\"] [--prompt TEXT]
-           [--postmortem-agent claude|codex|none] [--postmortem-model M] [--postmortem-effort E] [--postmortem-max-turns N]
-           [--ideator-agent claude|codex|none] [--ideator-every K] [--ideator-after-stalls M] [--ideator-model M]
+           [--agent codex|claude|omp|agy] [--model M] [--args \"...\"] [--prompt TEXT]
+           [--postmortem-agent claude|codex|agy|none] [--postmortem-model M] [--postmortem-effort E] [--postmortem-max-turns N]
+           [--ideator-agent claude|codex|agy|none] [--ideator-every K] [--ideator-after-stalls M] [--ideator-model M]
            [--ideator-effort E] [--ideator-max-turns N]
            [--judge default|weighted] [--weights FILE] [--class-slack PCT] [--prompt-extra FILE] [--bench-wrapper CMD]
            [--paired [--rounds N]] [--max-minutes N] [--prompt-template FILE] [--no-history]
@@ -99,7 +99,7 @@ fn usage() -> ExitCode {
                                                is advice) for accept/reject. Exit: 0 accepted, 10 rejected, 11 held,
                                                12 refused (a round is held), 14 interrupted, 5 agent API error, 1 error
   optimize --round --resume [--json] [opts]   continue the round an API error (exit 5) or --max-minutes (exit 14) cut
-                                               short: the same jail and agent session (claude --resume), on the
+                                               short: the same jail and agent session (claude --resume, agy --conversation), on the
                                                credentials given now (--agent-env-file); refused (13) if the checkpoint moved
   optimize pending [--json]                    the held round (exit 11), or none (exit 0)
   optimize accept [--json]                     land the held round: verify its jail against the checkpoint, checkpoint it
@@ -201,6 +201,10 @@ fn paired_job(file: Option<PathBuf>) -> ExitCode {
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // the Lean sandbox's reaper (`sandbox::reaper_main`): run a program, then end what it left behind
+    if args.first().map(|s| s == cargo_djinn::sandbox::REAPER_ARG).unwrap_or(false) {
+        return ExitCode::from(cargo_djinn::sandbox::reaper_main(&args[1..]).clamp(0, 255) as u8);
+    }
     if args.first().map(|s| s == "djinn").unwrap_or(false) {
         args.remove(0);
     }
@@ -208,6 +212,10 @@ fn main() -> ExitCode {
     // `paired-job JOB.json`: run a paired job here and print its result (what a remote bench wrapper runs); no crate
     if args.first().map(|s| s == "paired-job").unwrap_or(false) {
         return paired_job(args.get(1).map(PathBuf::from));
+    }
+    // `djinn-link ARGS`: the runner builds' linker under layout variants (`layout.rs`): link, keep the link kit
+    if args.first().map(|s| s == "djinn-link").unwrap_or(false) {
+        return ExitCode::from(cargo_djinn::layout::link_main(&args[1..]).clamp(0, 255) as u8);
     }
     let mut manifest = PathBuf::from("Cargo.toml");
     let mut cmd: Option<String> = None;
@@ -252,12 +260,13 @@ fn main() -> ExitCode {
     let mut no_replay = false;
     let mut show: Option<String> = None;
     let mut side = optimize::Side::default();
-    // `claude|codex|omp`, `none`/`off`
+    // `claude|codex|omp|agy`, `none`/`off`
     let parse_agent = |v: &str| -> Option<Option<agent::Agent>> {
         match v {
             "claude" => Some(Some(agent::Agent::Claude)),
             "codex" => Some(Some(agent::Agent::Codex)),
             "omp" => Some(Some(agent::Agent::Omp)),
+            "agy" | "antigravity" => Some(Some(agent::Agent::Agy)),
             "none" | "off" => Some(None),
             _ => None,
         }
@@ -331,6 +340,7 @@ fn main() -> ExitCode {
                     Ok("claude") => agent::Agent::Claude,
                     Ok("codex") => agent::Agent::Codex,
                     Ok("omp") => agent::Agent::Omp,
+                    Ok("agy" | "antigravity") => agent::Agent::Agy,
                     Ok("custom") => agent::Agent::Custom,
                     _ => return usage(),
                 }
@@ -482,6 +492,9 @@ fn main() -> ExitCode {
         eprintln!("--agent custom needs --agent-cmd \"CMD ARGS\"");
         return ExitCode::from(2);
     }
+    if opts.agent == agent::Agent::Agy && opts.limit_usd.is_some() {
+        eprintln!("warning: agy reports tokens, not money: --limit counts only an estimate from a price in [package.metadata.djinn.prices] matching the model (without one its runs count $0)");
+    }
     // only `optimize` has subcommands
     match (cmd.as_deref(), sub.as_deref()) {
         (_, None) | (Some("optimize"), Some("accept" | "reject" | "pending")) => {}
@@ -518,16 +531,27 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // a jail, decided by where the command runs (an agent's environment, a path inside a crate's
+    // jails), not only by the manifest named: `./bench --manifest-path <real crate> --heldout`
+    // from a jail is still a jail
+    let jailed = cargo_djinn::jail::jailed(cfg.in_jail, &manifest);
+    if jailed && (heldout || bench_override.is_some()) {
+        eprintln!("error: {} from a jail: the held-out set (and any workload but the crate's own) is measured from the real crate only, never from a jail: `optimize` must not see it", if heldout { "--heldout" } else { "--bench" });
+        return ExitCode::from(2);
+    }
     if let Some(b) = bench_override {
         cfg.bench = Some(b);
     }
     if heldout {
-        if cfg.in_jail {
-            eprintln!("error: the held-out set is measured from the real crate only, never from a jail: `optimize` must not see it");
-            return ExitCode::from(2);
-        }
         match cfg.bench_heldout.clone() {
-            Some(h) => cfg.bench = Some(h),
+            Some(h) => {
+                cfg.bench = Some(h);
+                // the held-out workload's code is compiled only for this build (`heldout_paths`)
+                let rf = std::env::var("RUSTFLAGS").unwrap_or_default();
+                if !rf.split_whitespace().any(|w| w == "djinn_heldout") {
+                    std::env::set_var("RUSTFLAGS", format!("{rf} --cfg djinn_heldout").trim_start());
+                }
+            }
             None => {
                 eprintln!("error: no held-out workload: set [package.metadata.djinn] bench_heldout = \"bench::workload_heldout\"");
                 return ExitCode::from(2);

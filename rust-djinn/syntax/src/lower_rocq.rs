@@ -441,6 +441,7 @@ pub fn lower_in_group(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeD
         abstract_rel: d.abstract_rel,
         rocq_bridge: d.rocq.is_some(),
         assumption: if d.assumption { Some(Vec::new()) } else { None },
+        assume_group: Vec::new(),
     })
 }
 
@@ -470,7 +471,7 @@ pub fn lower_program(prog: &Program, names: &TypeNames) -> Result<Vec<Lowered>> 
             return Err(Error::new(d.name_span, format!("duplicate declaration `{}`", d.name)).in_file(d.file));
         }
     }
-    let groups = recursion_groups(&prog.decls);
+    let groups = crate::lower::recursion_groups(&prog.decls);
     let mut out = Vec::with_capacity(prog.decls.len());
     for d in crate::dependency_order(&prog.decls) {
         let group = groups.get(&d.name).cloned().unwrap_or_default();
@@ -523,71 +524,6 @@ pub fn lower_program(prog: &Program, names: &TypeNames) -> Result<Vec<Lowered>> 
         }
     }
     Ok(out)
-}
-
-/// The groups of mutual recursion: every declaration on a cycle of calls (a
-/// self-call included) mapped to its strongly connected component, in source
-/// order. Tarjan's algorithm.
-pub fn recursion_groups(decls: &[Decl]) -> HashMap<String, Vec<String>> {
-    let index: HashMap<&str, usize> = decls.iter().enumerate().map(|(i, d)| (d.name.as_str(), i)).collect();
-    let succ: Vec<Vec<usize>> = decls.iter().map(|d| d.callees().iter().filter_map(|c| index.get(c.as_str()).copied()).collect()).collect();
-    struct T<'a> {
-        succ: &'a [Vec<usize>],
-        idx: Vec<Option<usize>>,
-        low: Vec<usize>,
-        on: Vec<bool>,
-        stack: Vec<usize>,
-        next: usize,
-        comps: Vec<Vec<usize>>,
-    }
-    fn go(t: &mut T, v: usize) {
-        t.idx[v] = Some(t.next);
-        t.low[v] = t.next;
-        t.next += 1;
-        t.stack.push(v);
-        t.on[v] = true;
-        for &w in &t.succ[v].clone() {
-            match t.idx[w] {
-                None => {
-                    go(t, w);
-                    t.low[v] = t.low[v].min(t.low[w]);
-                }
-                Some(iw) if t.on[w] => t.low[v] = t.low[v].min(iw),
-                _ => {}
-            }
-        }
-        if Some(t.low[v]) == t.idx[v] {
-            let mut c = Vec::new();
-            loop {
-                let w = t.stack.pop().unwrap();
-                t.on[w] = false;
-                c.push(w);
-                if w == v {
-                    break;
-                }
-            }
-            t.comps.push(c);
-        }
-    }
-    let n = decls.len();
-    let mut t = T { succ: &succ, idx: vec![None; n], low: vec![0; n], on: vec![false; n], stack: Vec::new(), next: 0, comps: Vec::new() };
-    for v in 0..n {
-        if t.idx[v].is_none() {
-            go(&mut t, v);
-        }
-    }
-    let mut out = HashMap::new();
-    for mut c in t.comps {
-        if c.len() == 1 && !succ[c[0]].contains(&c[0]) {
-            continue;
-        }
-        c.sort();
-        let names: Vec<String> = c.iter().map(|&i| decls[i].name.clone()).collect();
-        for &i in &c {
-            out.insert(decls[i].name.clone(), names.clone());
-        }
-    }
-    out
 }
 
 /// What Rust guarantees of a value of type `t` and its view does not say:

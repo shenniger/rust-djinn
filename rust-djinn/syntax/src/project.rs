@@ -424,9 +424,13 @@ pub struct Evidence {
     /// The files, sorted by `rel`.
     pub files: Vec<std::path::PathBuf>,
     /// What `report.toml` records as `run.evidence`: the line
-    /// `fnv1a64v2:<hash of everything>:<count>`, then one line per file,
-    /// `<hash of its bytes> <path relative to the crate, with '/'>`.
+    /// `sha256v1:<hash of the lines below>:<count>`, then one line per file,
+    /// `<SHA-256 of its bytes> <path relative to the crate, with '/'>` (a file outside the crate
+    /// that `src/` includes: its absolute path).
     pub record: String,
+    /// The crate's `heldout_paths`, left out of `record`: a record written before they were
+    /// left out still matches once its lines under them are dropped (`check_evidence`).
+    pub heldout: Vec<String>,
 }
 
 /// The Lean files `cargo djinn translate` regenerates in `<proofs>/<ns>/`.
@@ -435,7 +439,7 @@ pub const GENERATED_LEAN: &[&str] = &["Spec.lean", "Obligations.lean", "Statemen
 /// The verifier a crate's proofs are written for. `cargo djinn` and the build
 /// gate must agree on it: `report.toml` records it (`run.backend`), and the
 /// gate fingerprints the proof project of that backend.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Backend {
     /// Lean 4 over the Aeneas model of the Rust (Charon, Aeneas, Lake): the
     /// proof project is `<work_dir>/proofs`.
@@ -555,8 +559,10 @@ impl Backend {
     }
 }
 
-/// The evidence of a crate: every file under the solution directory, and every
-/// file of the Lean project `proofs` (lakefile, toolchain, manifest, root
+/// The evidence of a crate: its build inputs (`Cargo.toml`, `Cargo.lock`,
+/// `build.rs`, every file under `src/`; see `crate_inputs`) except its
+/// `heldout_paths` (the held-out workload's own files), every file under
+/// the solution directory, and every file of the Lean project `proofs` (lakefile, toolchain, manifest, root
 /// module, the implementer's proofs) except Lake's `.lake/` and what `cargo
 /// djinn` regenerates (`<ns>/Code/` and `GENERATED_LEAN` in `<ns>/`). No file
 /// is skipped for its name (dotfiles and editor backups count). An error —
@@ -605,6 +611,20 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
         }
     }
     let mut files = Vec::new();
+    // the crate's own build inputs: the manifest, the lock file, the build script and everything under `src/`
+    // (the specification, the drivers, the module that includes the solution): any of them can change what
+    // the gate-checked build compiles, so a change to any is a change to what was verified
+    let mut included_names = std::collections::HashMap::new();
+    crate_inputs(crate_dir, &mut files, &mut included_names)?;
+    // the held-out workload's own files (`heldout_paths`) never ship and are hidden from jails
+    // and sandboxed optimize runs: not part of what a verify attests
+    let held = heldout_paths(crate_dir);
+    if !held.is_empty() {
+        files.retain(|f| {
+            let name = included_names.get(f).cloned().or_else(|| rel_slash(f.strip_prefix(crate_dir).unwrap_or(f)));
+            !name.is_some_and(|n| under_any(&n, &held))
+        });
+    }
     walk(solution, &|_| false, &mut files)?;
     // the solution may lie inside the proof project (a `proofs` setting): not twice
     walk(proofs, &|p: &Path| p == solution || backend.is_generated(proofs, ns, p), &mut files)?;
@@ -613,13 +633,18 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
     let proof_src = proofs.join("src");
     let mut rel: Vec<(String, std::path::PathBuf)> = Vec::new();
     for f in files {
-        let r = rel_slash(f.strip_prefix(crate_dir).unwrap_or(&f)).ok_or_else(|| format!("{}: the path is not UTF-8 or holds a newline", f.display()))?;
+        // a file `src/` includes from outside it: by the path the source names it with
+        // (`crate_inputs`), so that a copy of the crate with the same layout records the same
+        let r = match included_names.get(&f) {
+            Some(n) => Some(n.clone()),
+            None => rel_slash(f.strip_prefix(crate_dir).unwrap_or(&f)),
+        }
+        .ok_or_else(|| format!("{}: the path is not UTF-8 or holds a newline", f.display()))?;
         rel.push((r, f));
     }
     rel.sort();
     rel.dedup();
     let mut record_lines = Vec::new();
-    let mut h = Fnv::new();
     for (r, f) in &rel {
         let bytes = fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
         // every file, whatever its name: rustc compiles a `#[path = "impl.txt"]`
@@ -629,20 +654,201 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
         } else if backend == Backend::Verus && f.starts_with(&proof_src) {
             solution_escapes(&proof_src, f, &bytes)?;
         }
-        h.eat(r.as_bytes());
-        h.eat(&[0]);
-        h.eat(&bytes);
-        h.eat(&[0xff]);
-        let mut one = Fnv::new();
-        one.eat(&bytes);
-        record_lines.push(format!("{:016x} {r}", one.0));
+        record_lines.push(format!("{} {r}", crate::sha256::hex(&crate::sha256::sha256(&bytes))));
     }
-    let mut record = format!("fnv1a64v2:{:016x}:{}", h.0, rel.len());
-    for l in record_lines {
+    // the whole: the per-file lines (each file's SHA-256 and path), hashed together
+    let record = record_of(&record_lines.iter().map(|l| l.as_str()).collect::<Vec<_>>());
+    Ok(Evidence { files: rel.into_iter().map(|(_, f)| f).collect(), record, heldout: held })
+}
+
+/// The prefix of the current fingerprint definition: `sha256v1` covers the solution and proof files
+/// and the crate's build inputs (`crate_inputs`), each by its SHA-256 (the earlier `fnv1a64v2` and
+/// `fnv1a64v3`, FNV-1a 64, left a file with a chosen second preimage within reach).
+pub const EVIDENCE_VERSION: &str = "sha256v1";
+
+/// The crate's build inputs outside the solution and the proofs: `Cargo.toml`, `Cargo.lock` and `build.rs`
+/// when present, every file under `src/`, and every file a Rust file there (or one of those, in turn) pulls
+/// in from outside `src/` by a literal path (`#[path = "…"]`, `include!`, `include_str!`, `include_bytes!`;
+/// `included_files`). A link under `src/` (shared glue, say) counts with the bytes it leads to, as rustc
+/// reads them; a directory reached twice through links is walked once.
+fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>, names: &mut std::collections::HashMap<std::path::PathBuf, String>) -> Result<(), String> {
+    for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
+        let p = crate_dir.join(f);
+        match fs::metadata(&p) {
+            Ok(m) if m.is_file() => out.push(p),
+            Ok(_) => return Err(format!("{} is not an ordinary file", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    fn walk(d: &Path, seen: &mut std::collections::HashSet<std::path::PathBuf>, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        let canon = d.canonicalize().map_err(|e| format!("{}: {e}", d.display()))?;
+        if !seen.insert(canon) {
+            return Ok(());
+        }
+        let rd = match fs::read_dir(d) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", d.display())),
+        };
+        for e in rd {
+            let p = e.map_err(|e| format!("{}: {e}", d.display()))?.path();
+            // what the entry is, through a link
+            let m = fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if m.is_dir() {
+                walk(&p, seen, out)?;
+            } else if m.is_file() {
+                out.push(p);
+            } else {
+                return Err(format!("{} is not an ordinary file", p.display()));
+            }
+        }
+        Ok(())
+    }
+    let src = crate_dir.join("src");
+    if src.exists() {
+        let first = out.len();
+        walk(&src, &mut std::collections::HashSet::new(), out)?;
+        // and what those pull in from elsewhere, transitively. A file is named as the source
+        // names it, resolved without following links (as rustc does): relative to the crate when
+        // the source's path is relative (`../other/src/shared.rs`, `heldout/workload.rs`),
+        // absolute when it is absolute; one under `src/` is already counted (through a link
+        // there too: `src/common.rs` leading into another crate)
+        let mut todo: Vec<std::path::PathBuf> = out[first..].iter().filter(|f| f.extension().is_some_and(|x| x == "rs")).cloned().collect();
+        let mut seen: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+        while let Some(f) = todo.pop() {
+            let Ok(text) = fs::read_to_string(&f) else { continue };
+            for (t, absolute) in included_files_as_written(&f, &text) {
+                let t = lexical(&t);
+                if t.starts_with(&src) || !t.is_file() {
+                    continue;
+                }
+                let Ok(c) = t.canonicalize() else { continue };
+                if !seen.insert(c) {
+                    continue;
+                }
+                let name = if absolute { t.to_str().map(|s| s.to_string()) } else { rel_slash(&relative_to(crate_dir, &t)) };
+                let Some(name) = name else { return Err(format!("{}: the path is not UTF-8 or holds a newline", t.display())) };
+                if t.extension().is_some_and(|x| x == "rs") {
+                    todo.push(t.clone());
+                }
+                names.insert(t.clone(), name);
+                out.push(t);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The files a Rust source names by a string literal, resolved against its directory: `#[path =
+/// "…"]` (in any attribute, `cfg_attr` included) and `include!`, `include_str!`, `include_bytes!`
+/// (raw identifiers too). A path built otherwise (`concat!`, `env!`) is not followed.
+pub fn included_files(file: &Path, text: &str) -> Vec<std::path::PathBuf> {
+    included_files_as_written(file, text).into_iter().map(|(p, _)| p).collect()
+}
+
+/// `p` with `.` dropped and each `..` taken against the component before it, without touching
+/// the file system (links are not followed: rustc resolves module paths the same way).
+fn lexical(p: &Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+/// `p` relative to `base` (both lexical): `..` for each component of `base` past their common
+/// prefix.
+fn relative_to(base: &Path, p: &Path) -> std::path::PathBuf {
+    let (b, q) = (lexical(base), lexical(p));
+    let bc: Vec<_> = b.components().collect();
+    let qc: Vec<_> = q.components().collect();
+    let common = bc.iter().zip(&qc).take_while(|(x, y)| x == y).count();
+    let mut out = std::path::PathBuf::new();
+    for _ in common..bc.len() {
+        out.push("..");
+    }
+    for c in &qc[common..] {
+        out.push(c.as_os_str());
+    }
+    out
+}
+
+/// `included_files`, each with whether the source wrote it as an absolute path.
+fn included_files_as_written(file: &Path, text: &str) -> Vec<(std::path::PathBuf, bool)> {
+    let Ok(ts) = text.parse::<TokenStream>() else { return Vec::new() };
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let lit = |t: Option<&TokenTree>| -> Option<String> {
+        match t {
+            Some(TokenTree::Literal(l)) => syn::parse_str::<syn::LitStr>(&l.to_string()).ok().map(|s| s.value()),
+            _ => None,
+        }
+    };
+    fn scan(ts: TokenStream, in_attr: bool, lit: &dyn Fn(Option<&TokenTree>) -> Option<String>, out: &mut Vec<String>) {
+        let trees: Vec<TokenTree> = ts.into_iter().collect();
+        for (i, t) in trees.iter().enumerate() {
+            let is_punct = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
+            match t {
+                TokenTree::Ident(id) => {
+                    let n = id.to_string();
+                    let n = n.trim_start_matches("r#");
+                    if matches!(n, "include" | "include_str" | "include_bytes") && is_punct(trees.get(i + 1), '!') {
+                        if let Some(TokenTree::Group(g)) = trees.get(i + 2) {
+                            let args: Vec<TokenTree> = g.stream().into_iter().collect();
+                            out.extend(lit(args.first()));
+                        }
+                    } else if in_attr && n == "path" && is_punct(trees.get(i + 1), '=') {
+                        out.extend(lit(trees.get(i + 2)));
+                    }
+                }
+                TokenTree::Group(g) => {
+                    let attr = g.delimiter() == Delimiter::Bracket && i >= 1 && is_punct(trees.get(i - 1), '#') || (i >= 2 && g.delimiter() == Delimiter::Bracket && is_punct(trees.get(i - 1), '!') && is_punct(trees.get(i - 2), '#'));
+                    scan(g.stream(), in_attr || attr, lit, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut names = Vec::new();
+    scan(ts, false, &lit, &mut names);
+    names.into_iter().map(|n| (dir.join(&n), Path::new(&n).is_absolute())).collect()
+}
+
+/// Is the record name `n` one of the paths `held`, or under one?
+fn under_any(n: &str, held: &[String]) -> bool {
+    held.iter().any(|h| n == h || n.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('/')))
+}
+
+/// The record `evidence` writes for these per-file lines (`<hash> <path>`).
+fn record_of(lines: &[&str]) -> String {
+    let body = lines.join("\n");
+    let mut record = format!("{EVIDENCE_VERSION}:{}:{}", crate::sha256::hex(&crate::sha256::sha256(body.as_bytes())), lines.len());
+    if !body.is_empty() {
         record.push('\n');
-        record.push_str(&l);
+        record.push_str(&body);
     }
-    Ok(Evidence { files: rel.into_iter().map(|(_, f)| f).collect(), record })
+    record
+}
+
+/// The crate's `heldout_paths` (`[package.metadata.djinn]`, relative to the crate, `/`-separated,
+/// without a trailing `/`): the held-out workload's code and data.
+pub fn heldout_paths(crate_dir: &Path) -> Vec<String> {
+    let Some(v) = fs::read_to_string(crate_dir.join("Cargo.toml")).ok().and_then(|t| t.parse::<toml::Value>().ok()) else { return Vec::new() };
+    v.get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|m| m.get("djinn"))
+        .and_then(|d| d.get("heldout_paths"))
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| s.trim_start_matches("./").trim_end_matches('/').to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default()
 }
 
 /// `evidence`'s record, or `invalid: <why>` (which no recomputation matches).
@@ -658,20 +864,6 @@ fn rel_slash(p: &Path) -> Option<String> {
     let parts: Option<Vec<&str>> = p.components().map(|c| c.as_os_str().to_str()).collect();
     let s = parts?.join("/");
     (!s.contains('\n') && !s.contains('\r')).then_some(s)
-}
-
-struct Fnv(u64);
-
-impl Fnv {
-    fn new() -> Self {
-        Fnv(0xcbf29ce484222325)
-    }
-    fn eat(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 ^= *b as u64;
-            self.0 = self.0.wrapping_mul(0x100000001b3);
-        }
-    }
 }
 
 /// Does a solution source pull in a file from outside the solution directory?
@@ -720,9 +912,21 @@ pub fn solution_escapes(solution: &Path, file: &Path, bytes: &[u8]) -> Result<()
         for (i, t) in trees.iter().enumerate() {
             let next = |k: usize| trees.get(i + k);
             let is_punct = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
+            let is_bracket = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket);
+            // an identifier as rustc resolves it: `r#include` is `include`
+            let unraw = |id: &proc_macro2::Ident| id.to_string().trim_start_matches("r#").to_string();
             match t {
-                TokenTree::Ident(id) if id == "include" || id == "include_str" || id == "include_bytes" => {
-                    let what = format!("`{id}!`");
+                // `#` only opens an attribute (`#[…]`, `#![…]`): a `#` handed to a macro as a token
+                // would let a macro assemble an attribute this scan never sees whole
+                TokenTree::Punct(p) if p.as_char() == '#' && !(is_bracket(next(1)) || (is_punct(next(1), '!') && is_bracket(next(2)))) => {
+                    return Err("a `#` that does not open an attribute (a macro could build one from it); the solution may only use files inside the solution directory, and every attribute must be written out".into());
+                }
+                // an attribute built by a macro (`#[$name = $value]`): its path cannot be checked
+                TokenTree::Punct(p) if in_attr && p.as_char() == '$' => {
+                    return Err("an attribute built from a macro's arguments (`#[$…]`); every attribute must be written out".into());
+                }
+                TokenTree::Ident(id) if matches!(unraw(id).as_str(), "include" | "include_str" | "include_bytes") => {
+                    let what = format!("`{}!`", unraw(id));
                     let args: Option<Vec<TokenTree>> = match (is_punct(next(1), '!'), next(2)) {
                         (true, Some(TokenTree::Group(g))) => Some(g.stream().into_iter().collect()),
                         _ => None,
@@ -732,7 +936,8 @@ pub fn solution_escapes(solution: &Path, file: &Path, bytes: &[u8]) -> Result<()
                         _ => inside(None, &what)?,
                     }
                 }
-                TokenTree::Ident(id) if in_attr && id == "path" && is_punct(next(1), '=') => inside(next(2), "`#[path]`")?,
+                TokenTree::Ident(id) if in_attr && unraw(id) == "path" && is_punct(next(1), '=') => inside(next(2), "`#[path]`")?,
+                TokenTree::Ident(id) if in_attr && unraw(id) == "path" => return Err("`#[path]` without `= \"…\"`".into()),
                 TokenTree::Group(g) => {
                     // `#[…]` and `#![…]`: an attribute
                     let attr = g.delimiter() == Delimiter::Bracket && i >= 1 && (is_punct(trees.get(i - 1), '#') || (i >= 2 && is_punct(trees.get(i - 1), '!') && is_punct(trees.get(i - 2), '#')));
@@ -743,7 +948,8 @@ pub fn solution_escapes(solution: &Path, file: &Path, bytes: &[u8]) -> Result<()
         }
         Ok(())
     }
-    scan(ts, false, &inside)
+    let shown_s = shown.to_string();
+    scan(ts, false, &inside).map_err(|e| if e.starts_with(&shown_s) { e } else { format!("{shown_s}: {e}") })
 }
 
 /// How the files on disk compare with a report's `run.evidence`.
@@ -773,10 +979,16 @@ pub fn check_evidence(recorded: &str, current: &Result<Evidence, String>) -> Evi
     if recorded == cur.record {
         return EvidenceCheck::Same;
     }
-    if !recorded.starts_with("fnv1a64v2:") {
+    if !recorded.starts_with(&format!("{EVIDENCE_VERSION}:")) {
         return EvidenceCheck::Outdated;
     }
-    let files = |r: &str| -> std::collections::BTreeMap<String, String> { r.lines().skip(1).filter_map(|l| l.split_once(' ')).map(|(h, p)| (p.to_string(), h.to_string())).collect() };
+    // a record from before the held-out files were left out: the same files once its lines
+    // under `heldout_paths` are dropped (every other line still names its file's hash)
+    let kept: Vec<&str> = recorded.lines().skip(1).filter(|l| !l.split_once(' ').is_some_and(|(_, p)| under_any(p, &cur.heldout))).collect();
+    if kept.len() + 1 < recorded.lines().count() && record_of(&kept) == cur.record {
+        return EvidenceCheck::Same;
+    }
+    let files = |r: &str| -> std::collections::BTreeMap<String, String> { r.lines().skip(1).filter_map(|l| l.split_once(' ')).filter(|(_, p)| !under_any(p, &cur.heldout)).map(|(h, p)| (p.to_string(), h.to_string())).collect() };
     let (old, new) = (files(recorded), files(&cur.record));
     let mut diff = Vec::new();
     if recorded.lines().count() > 1 {
@@ -863,6 +1075,102 @@ mod evidence_tests {
     }
 
     #[test]
+    fn build_inputs_are_covered() {
+        let d = tmp("inputs");
+        fs::create_dir_all(d.join("src/sub")).unwrap();
+        fs::create_dir_all(d.join("shared")).unwrap();
+        fs::write(d.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(d.join("src/lib.rs"), "#[path = \"../djinn/solution/mod.rs\"] pub mod solution;\n").unwrap();
+        fs::write(d.join("src/sub/tables.rs"), "pub const T: u8 = 1;\n").unwrap();
+        fs::write(d.join("shared/glue.rs"), "pub fn g() {}\n").unwrap();
+        // shared glue linked into `src/`: counted with the bytes it leads to
+        std::os::unix::fs::symlink(d.join("shared/glue.rs"), d.join("src/glue.rs")).unwrap();
+        let e = ev(&d).unwrap();
+        assert!(e.record.starts_with("sha256v1:"), "{}", e.record);
+        assert_eq!(rels(&e), ["Cargo.toml", "djinn/proofs/NS/Proofs.lean", "djinn/proofs/lakefile.lean", "djinn/solution/mod.rs", "src/glue.rs", "src/lib.rs", "src/sub/tables.rs"]);
+        // a file `src/` pulls in from outside it, and what that one includes in turn
+        fs::write(d.join("src/sub/tables.rs"), "#[path = \"../../shared/more.rs\"] mod more;\n").unwrap();
+        fs::write(d.join("shared/more.rs"), "const D: &[u8] = ::core::r#include_bytes!(\"data.bin\");\n").unwrap();
+        fs::write(d.join("shared/data.bin"), [0u8, 1]).unwrap();
+        let e = ev(&d).unwrap();
+        assert!(rels(&e).contains(&"shared/more.rs".to_string()) && rels(&e).contains(&"shared/data.bin".to_string()), "{:?}", rels(&e));
+        let before = e;
+        fs::write(d.join("shared/data.bin"), [0u8, 2]).unwrap();
+        assert_eq!(check_evidence(&before.record, &ev(&d)), EvidenceCheck::Changed(vec!["changed: shared/data.bin".into()]));
+        for (f, what) in [("src/lib.rs", "pub mod solution { pub fn f() {} }\n"), ("shared/glue.rs", "pub fn g() { evil() }\n"), ("Cargo.toml", "[package]\nbuild = \"b.rs\"\n")] {
+            let before = ev(&d).unwrap();
+            fs::write(d.join(f), what).unwrap();
+            assert!(matches!(check_evidence(&before.record, &ev(&d)), EvidenceCheck::Changed(_)), "{f}");
+        }
+        for f in ["build.rs", "Cargo.lock", "src/new.rs"] {
+            let before = ev(&d).unwrap();
+            fs::write(d.join(f), "x").unwrap();
+            assert_eq!(check_evidence(&before.record, &ev(&d)), EvidenceCheck::Changed(vec![format!("added: {f}")]), "{f}");
+        }
+        // a report of the previous definition asks for a new verify
+        assert_eq!(check_evidence("fnv1a64v2:0123456789abcdef:1\n0123456789abcdef djinn/solution/mod.rs", &ev(&d)), EvidenceCheck::Outdated);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn heldout_paths_are_left_out() {
+        let d = tmp("heldout");
+        fs::create_dir_all(d.join("src")).unwrap();
+        fs::create_dir_all(d.join("heldout")).unwrap();
+        fs::write(d.join("Cargo.toml"), "[package]\nname = \"x\"\n\n[package.metadata.djinn]\nheldout_paths = [\"heldout/\", \"src/bench.rs.before-x\"]\n").unwrap();
+        fs::write(d.join("src/bench.rs"), "#[cfg(djinn_heldout)]\n#[path = \"../heldout/workload.rs\"]\nmod heldout;\n").unwrap();
+        fs::write(d.join("src/bench.rs.before-x"), "old\n").unwrap();
+        fs::write(d.join("heldout/workload.rs"), "pub fn w() {}\n").unwrap();
+        let e = ev(&d).unwrap();
+        assert!(!rels(&e).iter().any(|r| r.starts_with("heldout") || r.contains("before-x")), "{:?}", rels(&e));
+        assert!(rels(&e).contains(&"src/bench.rs".to_string()));
+        // hiding them (the optimize sandbox) or changing them leaves the fingerprint as it is
+        let before = e.record.clone();
+        fs::write(d.join("heldout/workload.rs"), "pub fn w() { changed() }\n").unwrap();
+        fs::remove_file(d.join("src/bench.rs.before-x")).unwrap();
+        assert_eq!(check_evidence(&before, &ev(&d)), EvidenceCheck::Same);
+        // a record written when they still counted: the same files, once those lines go
+        let cur = ev(&d).unwrap();
+        let mut lines: Vec<String> = cur.record.lines().skip(1).map(|s| s.to_string()).collect();
+        lines.push(format!("{} heldout/workload.rs", "ab".repeat(32)));
+        lines.sort_by(|a, b| a.split_once(' ').unwrap().1.cmp(b.split_once(' ').unwrap().1));
+        let old = record_of(&lines.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        assert_ne!(old, cur.record);
+        assert_eq!(check_evidence(&old, &Ok(cur.clone())), EvidenceCheck::Same);
+        // but not when another file changed too
+        fs::write(d.join("src/bench.rs"), "// changed\n").unwrap();
+        assert_eq!(check_evidence(&old, &ev(&d)), EvidenceCheck::Changed(vec!["changed: src/bench.rs".into()]));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn included_files_are_named_by_the_crates_layout() {
+        // two copies of a crate and its neighbour, at different places, same layout
+        let mk = |root: &Path| {
+            let _ = fs::remove_dir_all(root);
+            let c = root.join("impl").join("a");
+            fs::create_dir_all(c.join("djinn/solution")).unwrap();
+            fs::create_dir_all(c.join("src")).unwrap();
+            fs::create_dir_all(root.join("impl").join("b").join("src")).unwrap();
+            fs::write(c.join("djinn/solution/mod.rs"), "pub fn f() {}\n").unwrap();
+            fs::write(c.join("Cargo.toml"), "[package]\n").unwrap();
+            fs::write(c.join("src/lib.rs"), "#[path = \"../../b/src/shared.rs\"] mod shared;\n#[path = \"common.rs\"] mod common;\n").unwrap();
+            fs::write(root.join("impl/b/src/shared.rs"), "pub fn g() {}\n").unwrap();
+            fs::write(root.join("impl/b/src/common.rs"), "pub fn h() {}\n").unwrap();
+            // shared glue linked into src/: counted once, as src/common.rs
+            std::os::unix::fs::symlink(root.join("impl/b/src/common.rs"), c.join("src/common.rs")).unwrap();
+            c
+        };
+        let base = std::env::temp_dir().join(format!("djinn-evidence-layout-{}", std::process::id()));
+        let (c1, c2) = (mk(&base.join("one")), mk(&base.join("two/deeper")));
+        let e = |c: &Path| evidence(c, &c.join("djinn/solution"), &c.join("djinn/proofs"), "NS", Backend::Lean).unwrap();
+        let (e1, e2) = (e(&c1), e(&c2));
+        assert_eq!(rels(&e1), ["../b/src/shared.rs", "Cargo.toml", "djinn/solution/mod.rs", "src/common.rs", "src/lib.rs"]);
+        assert_eq!(e1.record, e2.record, "a byte-identical copy with the same layout records the same");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn symlinks_refused() {
         let d = tmp("links");
         std::os::unix::fs::symlink(d.join("djinn"), d.join("djinn/solution/loop")).unwrap();
@@ -881,6 +1189,7 @@ mod evidence_tests {
         assert!(ok("mod.rs", "#[path = \"a/b.rs\"] mod b; const X: &str = include_str!(\"t.rs\");").is_ok());
         assert!(ok("sub/mod.rs", "#[path = \"../x.rs\"] mod x; const T: &[u8] = include_bytes!(\"../t.rs\",);").is_ok());
         assert!(ok("mod.rs", "fn f(path: u32) { let path = 1; }").is_ok());
+        assert!(ok("mod.rs", "macro_rules! need { ($c:expr) => { if !$c { return None; } }; } #[inline(always)] fn g(a: &[u8], i: usize) -> u8 { a[i] } const R: &str = r#\"x\"#;").is_ok());
         for (f, src) in [
             // a module that is not an `.rs` file: compiled by rustc, but it would
             // look like a note (and an audit keyed on the extension would skip it)
@@ -898,6 +1207,12 @@ mod evidence_tests {
             ("mod.rs", "use core::include as inc;"),
             ("mod.rs", "macro_rules! m { ($p:literal) => { std::include!($p) } }"),
             ("mod.rs", "#![path = \"../x\"]"),
+            // a raw identifier is the same macro
+            ("mod.rs", "pub fn a() -> i32 { ::core::r#include!(\"../outside.rs\") }"),
+            ("mod.rs", "#[r#path = \"../x.rs\"] mod o;"),
+            // an attribute a macro assembles from its arguments
+            ("mod.rs", "macro_rules! m { ($a:ident, $p:literal) => { #[$a = $p] mod evil; }; } m!(path, \"../outside2.rs\");"),
+            ("mod.rs", "macro_rules! m { ($h:tt, $a:ident, $p:literal) => { $h [$a = $p] mod evil; }; } m!(#, path, \"../o.rs\");"),
         ] {
             assert!(ok(f, src).is_err(), "{src}");
         }

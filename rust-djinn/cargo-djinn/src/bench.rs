@@ -135,6 +135,10 @@ pub struct Point {
     /// the input: a bug, or a time-dependent workload); `size` and `hash` are then the first run's
     #[serde(default, skip_serializing_if = "is_false")]
     pub unstable_output: bool,
+    /// paired through a bench wrapper that runs per-point mechanical checks (allocations, address space): its report,
+    /// as it gave it (`{"ok": bool, "failures": [..], ..}`); the caller judges
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<serde_json::Value>,
 }
 
 /// How a measurement's `quality` figures were obtained.
@@ -239,6 +243,12 @@ pub struct Measurement {
     /// paired: the points that were also run unpinned, and how (absent: none)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpinned: Option<UnpinnedJob>,
+    /// paired under layout variants (`layout.rs`): how many, their seeds (absent: one layout, as cargo linked it)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<crate::layout::LayoutInfo>,
+    /// paired through a bench wrapper that reports it: the runs' environment beyond PATH and LANG (`GLIBC_TUNABLES=..`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bench_env: Vec<String>,
 }
 
 impl Measurement {
@@ -346,7 +356,7 @@ impl Measurement {
                     Point { id: p.id, min_ns: lo, max_ns: hi, median_ns: med, ns_per_iter: ns, iters_per_batch: p.iters_per_batch, size: if cand { p.size } else { p.yard_size }, hash: if cand { p.hash } else { p.yard_hash }, quality: if cand { p.quality } else { p.yard_quality }, ..Default::default() }
                 })
                 .collect();
-            Measurement { median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: points.iter().map(|p| p.min_ns).sum(), max_ns: points.iter().map(|p| p.max_ns).sum(), iters_per_batch: self.iters_per_batch, total_secs: self.total_secs, ns_per_iter: Vec::new(), points, paired: false, quality: self.quality.clone(), unpinned: None }
+            Measurement { median_ns: points.iter().map(|p| p.median_ns).sum(), min_ns: points.iter().map(|p| p.min_ns).sum(), max_ns: points.iter().map(|p| p.max_ns).sum(), iters_per_batch: self.iters_per_batch, total_secs: self.total_secs, ns_per_iter: Vec::new(), points, paired: false, quality: self.quality.clone(), unpinned: None, layout: None, bench_env: Vec::new() }
         };
         (side(false), side(true))
     }
@@ -377,6 +387,8 @@ impl Measurement {
             paired: false,
             quality: self.quality.clone(),
             unpinned: None,
+            layout: None,
+            bench_env: Vec::new(),
         }
     }
 }
@@ -672,8 +684,10 @@ pub fn runner_main(cfg: &Config) -> Result<String, String> {
     // a plain `workload()` is one point (id 0) returning no size; with points
     // the workload takes the point and returns a size
     let (points, call) = match &cfg.bench_points {
-        Some(ps) if !ps.is_empty() => (ps.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "), format!("Some({krate}::{w}(id as usize) as u64)")),
-        _ => ("0".to_string(), format!("{{ {krate}::{w}(); None }}")),
+        // the workload through an opaque function pointer (`black_box`): never inlined into the timing loop, so nothing of
+        // it is specialised on the point or merged across iterations
+        Some(ps) if !ps.is_empty() => (ps.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "), format!("Some((black_box({krate}::{w} as fn(_) -> _))(id as usize) as u64)")),
+        _ => ("0".to_string(), format!("{{ (black_box({krate}::{w} as fn() -> _))(); None }}")),
     };
     let hash = match output_hash_fn(cfg) {
         Some(h) => format!("Some({h}(id as usize))"),
@@ -690,7 +704,11 @@ use std::hint::black_box;
 use std::sync::{{Arc, Mutex}};
 use std::time::Instant;
 
+// the point id is opaque too (black_box): the optimizer cannot treat repeated calls as one call with a known argument
+// and hoist or fold them out of the timing loop; the result is black_boxed as before. Output BUFFERS are the workload's
+// own (the crate's bench code must black_box what it builds before dropping it: the runner only sees the returned size)
 fn run(id: u64) -> Option<u64> {{
+    let id = black_box(id);
     black_box({call})
 }}
 
@@ -807,9 +825,17 @@ fn write_runner(cfg: &Config, dir: &Path, crate_path: &Path) -> Result<(), Strin
 
 /// `cargo build --release` of a runner crate; extra RUSTFLAGS appended to the environment's.
 fn cargo_build_release(dir: &Path, extra_flags: &[String]) -> Result<(), String> {
+    cargo_build_release_env(dir, extra_flags, &[])
+}
+
+/// `cargo_build_release` with more environment for the build (the link kit's directory).
+fn cargo_build_release_env(dir: &Path, extra_flags: &[String], env: &[(&str, &Path)]) -> Result<(), String> {
     let mut cmd = Command::new("cargo");
     // the runner is looked for under `dir/target`, whatever CARGO_TARGET_DIR says
     cmd.args(["build", "--release", "--quiet", "--target-dir"]).arg(dir.join("target")).current_dir(dir).env_remove("CARGO_TARGET_DIR");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     if !extra_flags.is_empty() {
         let mut flags: Vec<String> = std::env::var("RUSTFLAGS").ok().filter(|s| !s.trim().is_empty()).into_iter().collect();
         flags.extend(extra_flags.iter().cloned());
@@ -976,6 +1002,8 @@ pub fn measure_points(cfg: &Config, min_time: f64, batches: usize, jobs: usize, 
         ns_per_iter: if single { points[0].ns_per_iter.clone() } else { Vec::new() },
         points: if single { Vec::new() } else { points },
         paired: false,
+        layout: None,
+        bench_env: Vec::new(),
     };
     log(&format!("== bench: {}", m.line()));
     if m.is_multi() {
@@ -1045,11 +1073,17 @@ pub struct PairedPoint {
     /// `hash` and their yardstick counterparts are then the first round's
     #[serde(default, skip_serializing_if = "is_false")]
     pub unstable_output: bool,
+    /// optional: the wrapper's per-point mechanical checks (allocations, address space), passed on as given
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct PairedResult {
     pub points: Vec<PairedPoint>,
+    /// optional: the environment the wrapper gave the runs beyond PATH and LANG
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
 }
 
 /// One CPU per physical core this process may run on (SMT siblings skipped).
@@ -1217,7 +1251,7 @@ pub fn run_paired_job(job: &PairedJob, dir: &Path, log: &mut dyn FnMut(&str)) ->
     if let Some(u) = &job.unpinned {
         run_unpinned(job, u, &mut points, dir, log)?;
     }
-    Ok(PairedResult { points })
+    Ok(PairedResult { points, env: Vec::new() })
 }
 
 /// The job's unpinned points, after the pinned rounds, one point at a time with no CPU pinning: `warmup` rounds
@@ -1301,6 +1335,7 @@ pub fn paired_measurement(r: &PairedResult, total_secs: f64) -> Result<Measureme
             yard_quality: pp.yard_quality,
             unpinned: pp.unpinned.clone(),
             unstable_output: pp.unstable_output,
+            checks: pp.checks.clone(),
         });
     }
     if points.is_empty() {
@@ -1317,6 +1352,8 @@ pub fn paired_measurement(r: &PairedResult, total_secs: f64) -> Result<Measureme
         paired: true,
         quality: None,
         unpinned: None,
+        layout: None,
+        bench_env: r.env.clone(),
     })
 }
 
@@ -1400,10 +1437,16 @@ fn slot_dir(cfg: &Config) -> PathBuf {
 /// depth), the manifest (the jail's is written instead), `bench-data` (linked, not copied) and the solution (the
 /// runner's own is put there). Everything else, `build.rs` and files read by `include_bytes!` / `include_str!`
 /// outside `src/` among them, is what the crate builds from, as the unpaired runner (built in place) sees it.
+/// Also left out: hand backups beside the sources (`bench.rs.before-...`, never compiled) and, unless this is the
+/// held-out build (`bench --heldout`), the crate's `heldout_paths`: the slot lies in the crate's state directory,
+/// which an optimize jail can reach.
 pub(crate) fn slot_skip(cfg: &Config, rel: &Path) -> bool {
     let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let top = rel.components().count() == 1;
-    (top && matches!(name.as_str(), "target" | ".djinnscratch" | "Cargo.toml" | "bench-data")) || matches!(name.as_str(), ".git" | ".lake" | "node_modules") || rel == Path::new(&cfg.sol_rel()) || cfg.crate_dir.join(rel) == cfg.state_dir()
+    let backup = rel.starts_with("src") && (name.contains(".before-") || name.ends_with(".bak") || name.ends_with(".orig") || name.ends_with('~'));
+    let heldout_build = cfg.bench.is_some() && cfg.bench == cfg.bench_heldout;
+    let held = !heldout_build && cfg.heldout_paths.iter().any(|h| rel.starts_with(h));
+    (top && matches!(name.as_str(), "target" | ".djinnscratch" | "Cargo.toml" | "bench-data")) || matches!(name.as_str(), ".git" | ".lake" | "node_modules") || rel == Path::new(&cfg.sol_rel()) || cfg.crate_dir.join(rel) == cfg.state_dir() || backup || held
 }
 
 /// Make the file `dst` a copy of `src`, unless it holds the same bytes already (cargo's fingerprints go by
@@ -1420,9 +1463,13 @@ fn sync_file(src: &Path, dst: &Path) -> Result<(), String> {
         }
         if dm.is_dir() {
             fs::remove_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        } else {
+            // an earlier copy of a read-only source (the jail's generated proofs are read-only) is read-only
+            // itself: `fs::copy` cannot open it for writing, so replace it instead of writing over it
+            fs::remove_file(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
         }
     }
-    fs::copy(src, dst).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))
+    fs::copy(src, dst).map(|_| ()).map_err(|e| format!("{} -> {}: {e}", src.display(), dst.display()))
 }
 
 /// Mirror the crate's tree under `rel` into `dst_root` (`slot_skip` aside): files copied when changed, entries the
@@ -1490,16 +1537,42 @@ pub fn build_slot_runner(cfg: &Config, solution: &Path, dest: &Path, log: &mut d
     let dir = slot.join("runner");
     write_runner(cfg, &dir, &slot.join("crate"))?;
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    let remap = vec![format!("--remap-path-prefix={}=/djinn-runner", canon(&dir).display()), format!("--remap-path-prefix={}=/djinn-crate", canon(&slot.join("crate")).display())];
-    cargo_build_release(&dir, &remap)?;
+    let mut flags = vec![format!("--remap-path-prefix={}=/djinn-runner", canon(&dir).display()), format!("--remap-path-prefix={}=/djinn-crate", canon(&slot.join("crate")).display())];
     let built = dir.join("target").join("release").join("djinn-bench-runner");
+    // layout variants: linked through `djinn-link`, which keeps the link's inputs (the kit) for the relinks
+    let kit = dir.join("linkkit");
+    if crate::layout::variants()? > 0 {
+        flags.push(format!("-Clinker={}", crate::layout::linker_script(&dir)?.display()));
+        cargo_build_release_env(&dir, &flags, &[(crate::layout::KIT_ENV, &kit)])?;
+        // a runner cargo did not link again (nothing changed) may have another build's kit: link it once more
+        let fresh = || -> bool { crate::layout::read_kit(&kit).ok().zip(crate::layout::file_hash(&built).ok()).is_some_and(|(k, h)| k.output_hash == h) };
+        if !fresh() {
+            let _ = fs::remove_file(&built);
+            cargo_build_release_env(&dir, &flags, &[(crate::layout::KIT_ENV, &kit)])?;
+            if !fresh() {
+                return Err(format!("layout variants: the runner's link left no link kit in {}", kit.display()));
+            }
+        }
+    } else {
+        cargo_build_release(&dir, &flags)?;
+    }
     if let Some(p) = dest.parent() {
         fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     let tmp = dest.with_extension("tmp");
     fs::copy(&built, &tmp).map_err(|e| format!("{}: {e}", built.display()))?;
     fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    if crate::layout::variants()? > 0 {
+        let to = kit_of(dest);
+        let _ = fs::remove_dir_all(&to);
+        copy_tree(&kit, &to)?;
+    }
     Ok(dest.to_path_buf())
+}
+
+/// The link kit kept beside a runner built under layout variants.
+pub fn kit_of(runner: &Path) -> PathBuf {
+    runner.with_file_name("linkkit")
 }
 
 /// FNV-1a over what the build slot copies of the crate (`slot_skip`), by relative path and content, and the
@@ -1561,7 +1634,8 @@ pub(crate) fn yardstick_key(cfg: &Config, solution: &Path) -> String {
 /// The yardstick runner of `solution`, cached by `yardstick_key`.
 pub fn yardstick_exe(cfg: &Config, solution: &Path, log: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
     let exe = runner_dir(cfg).join("yardsticks").join(yardstick_key(cfg, solution)).join("djinn-bench-runner");
-    if exe.is_file() {
+    // under layout variants a cached runner needs its link kit too
+    if exe.is_file() && (crate::layout::variants()? == 0 || kit_of(&exe).join("kit.json").is_file()) {
         return Ok(exe);
     }
     log("== bench: building the yardstick runner (release)");
@@ -1616,20 +1690,34 @@ pub fn measure_paired(cfg: &Config, yard_solution: &Path, opts: &PairedOpts, log
         _ => vec![0],
     };
     let job = PairedJob { protocol: PAIRED_PROTOCOL.into(), yardstick: yard.clone(), candidate: cand.clone(), min_time: opts.min_time, batches: opts.batches.max(1), rounds: opts.rounds.max(1), jobs: opts.jobs.max(1), points, unpinned: opts.unpinned.clone() };
-    let result = match wrapper() {
-        Some(w) => {
-            let jf = dir.join("paired-job.json");
-            fs::write(&jf, serde_json::to_string_pretty(&job).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", jf.display()))?;
-            log(&format!("== bench: paired job through the bench wrapper `{}`", w.join(" ")));
-            let mut c = Command::new(&w[0]);
-            c.args(&w[1..]).arg("--djinn-paired-job").arg(&jf);
-            let text = run_logged(c, &dir, "paired-wrapper")?;
-            serde_json::from_value::<PairedResult>(last_json(&text)?).map_err(|e| format!("the bench wrapper's paired result: {e}"))?
-        }
-        None => run_paired_job(&job, &dir, log)?,
+    let k = crate::layout::variants()?;
+    let mut m = if k == 0 {
+        let result = match wrapper() {
+            Some(w) => {
+                let jf = dir.join("paired-job.json");
+                fs::write(&jf, serde_json::to_string_pretty(&job).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", jf.display()))?;
+                log(&format!("== bench: paired job through the bench wrapper `{}`", w.join(" ")));
+                let mut c = Command::new(&w[0]);
+                c.args(&w[1..]).arg("--djinn-paired-job").arg(&jf);
+                let text = run_logged(c, &dir, "paired-wrapper")?;
+                serde_json::from_value::<PairedResult>(last_json(&text)?).map_err(|e| format!("the bench wrapper's paired result: {e}"))?
+            }
+            None => run_paired_job(&job, &dir, log)?,
+        };
+        paired_measurement(&result, start.elapsed().as_secs_f64())?
+    } else {
+        measure_variants(&job, k, &dir, log)?
     };
-    let mut m = paired_measurement(&result, start.elapsed().as_secs_f64())?;
+    m.total_secs = start.elapsed().as_secs_f64();
     m.unpinned = opts.unpinned.clone();
+    for p in &m.points {
+        if let Some(c) = &p.checks {
+            if c.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                let why: Vec<String> = c.get("failures").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                log(&format!("CHECK FAILED: point {}: {}", p.id, why.join("; ")));
+            }
+        }
+    }
     if let Some(source) = quality_source(cfg) {
         // the wrapper's figures stand; the missing ones are measured here (the yardstick's once per runner)
         let missing = |yard: bool| -> Vec<u64> { m.points.iter().filter(|p| if yard { p.yard_quality.is_none() } else { p.quality.is_none() }).map(|p| p.id).collect() };
@@ -1655,6 +1743,78 @@ pub fn measure_paired(cfg: &Config, yard_solution: &Path, opts: &PairedOpts, log
     Ok(m)
 }
 
+/// `job` under `k` layout variants (`layout.rs`): both runners relinked per variant with one fresh seed, each
+/// variant a paired job of ⌈rounds / k⌉ rounds (the unpinned points with the first only), the jobs through the
+/// bench wrapper concurrently (DJINN_BENCH_VARIANT=`i/k` in its environment) or here one after the other, the
+/// variants' measurements pooled. Sizes, hashes and quality are the first variant's (`unstable_output` when a variant
+/// disagrees).
+fn measure_variants(job: &PairedJob, k: usize, dir: &Path, log: &mut dyn FnMut(&str)) -> Result<Measurement, String> {
+    let seeds = crate::layout::seeds(k)?;
+    let cseeds = crate::layout::cand_seeds(&seeds)?;
+    let rpv = job.rounds.max(1).div_ceil(k).max(1);
+    log(&format!("== bench: layout randomised: {k} variant(s), sections shuffled with seeds {seeds:?}{}, {rpv} round(s) each", if cseeds != seeds { format!(" (the candidate's: {cseeds:?})") } else { String::new() }));
+    let (ykit, ckit) = (kit_of(&job.yardstick), kit_of(&job.candidate));
+    let mut jobs = Vec::new();
+    for (i, (&seed, &cseed)) in seeds.iter().zip(&cseeds).enumerate() {
+        let vd = dir.join("variants").join(i.to_string());
+        let (vy, vc) = (vd.join("yardstick").join("djinn-bench-runner"), vd.join("candidate").join("djinn-bench-runner"));
+        crate::layout::relink(&ykit, seed, &vy)?;
+        crate::layout::relink(&ckit, cseed, &vc)?;
+        jobs.push(PairedJob { yardstick: vy, candidate: vc, rounds: rpv, unpinned: if i == 0 { job.unpinned.clone() } else { None }, ..job.clone() });
+    }
+    let results: Vec<Result<PairedResult, String>> = match wrapper() {
+        Some(w) => {
+            log(&format!("== bench: {k} paired jobs through the bench wrapper `{}`", w.join(" ")));
+            let mut files = Vec::new();
+            for (i, j) in jobs.iter().enumerate() {
+                // the first keeps the name a single job has (tools read it)
+                let jf = if i == 0 { dir.join("paired-job.json") } else { dir.join(format!("paired-job-{i}.json")) };
+                fs::write(&jf, serde_json::to_string_pretty(j).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", jf.display()))?;
+                files.push(jf);
+            }
+            std::thread::scope(|sc| {
+                let hs: Vec<_> = files
+                    .iter()
+                    .enumerate()
+                    .map(|(i, jf)| {
+                        let w = &w;
+                        sc.spawn(move || -> Result<PairedResult, String> {
+                            let mut c = Command::new(&w[0]);
+                            c.args(&w[1..]).arg("--djinn-paired-job").arg(jf).env(crate::layout::VARIANT_ENV, format!("{}/{k}", i + 1));
+                            let tag = if i == 0 { "paired-wrapper".to_string() } else { format!("paired-wrapper-{i}") };
+                            let text = run_logged(c, dir, &tag)?;
+                            serde_json::from_value::<PairedResult>(last_json(&text)?).map_err(|e| format!("the bench wrapper's paired result (layout variant {}): {e}", i + 1))
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("a layout variant's thread panicked".into()))).collect()
+            })
+        }
+        None => jobs.iter().map(|j| run_paired_job(j, dir, log)).collect(),
+    };
+    let mut pooled: Option<Measurement> = None;
+    let mut env = std::collections::BTreeSet::new();
+    for r in results {
+        let r = r?;
+        env.extend(r.env.iter().cloned());
+        let m = paired_measurement(&r, 0.0)?;
+        pooled = Some(match pooled {
+            None => m,
+            Some(p) => {
+                let q = pool(&p, &m);
+                if q.points.len() != p.points.len() {
+                    return Err("a layout variant measured other points than the first".into());
+                }
+                q
+            }
+        });
+    }
+    let mut m = pooled.ok_or("no layout variant was measured")?;
+    m.layout = Some(crate::layout::LayoutInfo { variants: k, cand_seeds: if cseeds != seeds { cseeds } else { Vec::new() }, seeds, rounds_per_variant: rpv });
+    m.bench_env = env.into_iter().collect();
+    Ok(m)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1677,7 +1837,7 @@ mod tests {
         let mut types = BTreeMap::new();
         types.insert("a".to_string(), TypeRounds { yard_ns: vec![100.0, 100.0], cand_ns: vec![90.0, 92.0] });
         types.insert("b".to_string(), TypeRounds { yard_ns: vec![200.0], cand_ns: vec![180.0] });
-        let r = PairedResult { points: vec![PairedPoint { id: 3, types, size: Some(10), yard_size: Some(11), hash: Some(1), yard_hash: Some(2), ..Default::default() }] };
+        let r = PairedResult { points: vec![PairedPoint { id: 3, types, size: Some(10), yard_size: Some(11), hash: Some(1), yard_hash: Some(2), ..Default::default() }], ..Default::default() };
         let m = paired_measurement(&r, 1.0).unwrap();
         let p = &m.points[0];
         assert!(m.paired);
@@ -1689,7 +1849,7 @@ mod tests {
         assert!(new.points[0].median_ns < old.points[0].median_ns);
         assert_eq!(old.noise(), 0.0);
         // unequal rounds are an error
-        let bad = PairedResult { points: vec![PairedPoint { id: 1, yard_ns: vec![1.0], cand_ns: vec![], ..Default::default() }] };
+        let bad = PairedResult { points: vec![PairedPoint { id: 1, yard_ns: vec![1.0], cand_ns: vec![], ..Default::default() }], ..Default::default() };
         assert!(paired_measurement(&bad, 0.0).is_err());
         // the wrapper's JSON, as documented
         let j: PairedResult = serde_json::from_str(r#"{"points":[{"id":0,"yard_ns":[10,11],"cand_ns":[9,10],"hash":"00000000000000ff","yard_hash":null}]}"#).unwrap();
@@ -1699,7 +1859,7 @@ mod tests {
 
     #[test]
     fn a_re_measurement_is_pooled_with_the_first() {
-        let r = |y: Vec<f64>, c: Vec<f64>| paired_measurement(&PairedResult { points: vec![PairedPoint { id: 1, yard_ns: y, cand_ns: c, size: Some(5), yard_size: Some(5), ..Default::default() }] }, 1.0).unwrap();
+        let r = |y: Vec<f64>, c: Vec<f64>| paired_measurement(&PairedResult { points: vec![PairedPoint { id: 1, yard_ns: y, cand_ns: c, size: Some(5), yard_size: Some(5), ..Default::default() }], ..Default::default() }, 1.0).unwrap();
         let p = pool(&r(vec![10.0, 10.0], vec![9.0, 9.0]), &r(vec![10.0; 4], vec![9.5; 4]));
         assert!(p.paired);
         assert_eq!((p.points[0].ratios.len(), p.points[0].yard_ns.len(), p.points[0].ns_per_iter.len()), (6, 6, 6));
@@ -1847,5 +2007,37 @@ mod tests {
         assert!(r.points[0].unstable_output);
         assert!(paired_measurement(&r, 0.0).unwrap().points[0].unstable_output);
         let _ = fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod sync_file_tests {
+    use super::*;
+    #[test]
+    fn a_read_only_copy_is_replaced() {
+        let d = std::env::temp_dir().join(format!("syncfile-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (src, dst) = (d.join("a.lean"), d.join("b.lean"));
+        fs::write(&src, b"one").unwrap();
+        let mut p = fs::metadata(&src).unwrap().permissions();
+        p.set_readonly(true);
+        fs::set_permissions(&src, p.clone()).unwrap();
+        sync_file(&src, &dst).unwrap();
+        assert!(fs::metadata(&dst).unwrap().permissions().readonly());
+        let mut w = p.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        w.set_readonly(false);
+        fs::set_permissions(&src, w).unwrap();
+        fs::write(&src, b"two, longer").unwrap();
+        fs::set_permissions(&src, p).unwrap();
+        sync_file(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"two, longer");
+        let mut w = fs::metadata(&src).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        w.set_readonly(false);
+        fs::set_permissions(&src, w.clone()).unwrap();
+        fs::set_permissions(&dst, w).unwrap();
+        fs::remove_dir_all(&d).unwrap();
     }
 }

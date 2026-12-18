@@ -72,17 +72,26 @@ pub struct Lowered {
     /// structural-equality `spec fn`s for the user types that hold sequences
     /// (`lower_verus::eq_fn`). Always empty in the Lean backend.
     pub helpers: Vec<(String, String)>,
-    /// The Rocq backend: a recursive declaration's group of mutual recursion
-    /// (itself included), in source order; empty when not recursive. The group
-    /// is emitted as one (mutual) `Inductive`.
+    /// `#[inductive]`: the declaration's group of mutual recursion (itself
+    /// included), in source order; empty when not inductive. The group is
+    /// emitted as one `mutual` block of least fixpoints (`inductive_fixpoint`)
+    /// in Lean, as one (mutual) `Inductive` in Rocq.
     pub rec_group: Vec<String>,
-    /// `#[open]` (Rocq backend): a `Parameter`.
+    /// `#[open]`: an `axiom` (`emit::spec_lean`), a Rocq `Parameter`.
     pub abstract_rel: bool,
-    /// `#[rocq(..)]`: its statement refers to the Rocq library (and the mirror).
+    /// `#[rocq(..)]` (Rocq backend): its statement refers to the Rocq library
+    /// (and the mirror).
     pub rocq_bridge: bool,
-    /// `#[assume]` (Rocq backend): the abstract rels its statement mentions,
-    /// with their Rocq types (`Some(..)` for an assumption).
+    /// `#[assume]`: the open rels its statement mentions, with their Lean
+    /// (or Rocq) types (`Some(..)` for an assumption).
     pub assumption: Option<Vec<(String, String)>>,
+    /// `#[assume]`: its group, every assumption (itself included) linked to
+    /// it through open rels they both name, transitively, in source order,
+    /// each with its open rels (as in `assumption`); empty otherwise. The
+    /// group's assumptions are consistent together or not at all (`ext(0, 0)`
+    /// and `!ext(0, 0)` each hold of some `ext`, never both), so the group has
+    /// one `consistent` obligation, on its first assumption, over all of them.
+    pub assume_group: Vec<(String, Vec<(String, String)>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -382,6 +391,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         abstract_rel: d.abstract_rel,
         rocq_bridge: false,
         assumption: if d.assumption { Some(Vec::new()) } else { None },
+        assume_group: Vec::new(),
     })
 }
 
@@ -415,7 +425,104 @@ pub fn resolve_assumptions(prog: &Program, out: &mut [Lowered], names: &TypeName
             l.assumption = Some(abstract_names.iter().filter(|(a, _)| mentions_ident(&text, a)).cloned().collect());
         }
     }
+    assume_groups(out);
     Ok(())
+}
+
+/// `Lowered::assume_group` for every assumption: the connected components of
+/// "names an open rel the other names too", in source order. Two assumptions
+/// that share no open rel, directly or through others, constrain disjoint
+/// relations: instances satisfying each combine into one satisfying both.
+pub fn assume_groups(out: &mut [Lowered]) {
+    let asm: Vec<(String, Vec<(String, String)>)> = out.iter().filter_map(|l| l.assumption.as_ref().map(|p| (l.name.clone(), p.clone()))).collect();
+    // union-find over the assumptions, by index
+    let mut parent: Vec<usize> = (0..asm.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..asm.len() {
+        for j in 0..i {
+            if asm[i].1.iter().any(|(a, _)| asm[j].1.iter().any(|(b, _)| a == b)) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                parent[ri.max(rj)] = ri.min(rj);
+            }
+        }
+    }
+    let roots: Vec<usize> = (0..asm.len()).map(|i| root(&mut parent, i)).collect();
+    for l in out.iter_mut() {
+        if let Some(i) = asm.iter().position(|(n, _)| n == &l.name).filter(|_| l.assumption.is_some()) {
+            l.assume_group = (0..asm.len()).filter(|&j| roots[j] == roots[i]).map(|j| asm[j].clone()).collect();
+        }
+    }
+}
+
+/// The groups of mutual recursion: every declaration on a cycle of calls (a
+/// self-call included) mapped to its strongly connected component, in source
+/// order. Tarjan's algorithm.
+pub fn recursion_groups(decls: &[Decl]) -> HashMap<String, Vec<String>> {
+    let index: HashMap<&str, usize> = decls.iter().enumerate().map(|(i, d)| (d.name.as_str(), i)).collect();
+    let succ: Vec<Vec<usize>> = decls.iter().map(|d| d.callees().iter().filter_map(|c| index.get(c.as_str()).copied()).collect()).collect();
+    struct T<'a> {
+        succ: &'a [Vec<usize>],
+        idx: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        comps: Vec<Vec<usize>>,
+    }
+    fn go(t: &mut T, v: usize) {
+        t.idx[v] = Some(t.next);
+        t.low[v] = t.next;
+        t.next += 1;
+        t.stack.push(v);
+        t.on[v] = true;
+        for &w in &t.succ[v].clone() {
+            match t.idx[w] {
+                None => {
+                    go(t, w);
+                    t.low[v] = t.low[v].min(t.low[w]);
+                }
+                Some(iw) if t.on[w] => t.low[v] = t.low[v].min(iw),
+                _ => {}
+            }
+        }
+        if Some(t.low[v]) == t.idx[v] {
+            let mut c = Vec::new();
+            loop {
+                let w = t.stack.pop().unwrap();
+                t.on[w] = false;
+                c.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            t.comps.push(c);
+        }
+    }
+    let n = decls.len();
+    let mut t = T { succ: &succ, idx: vec![None; n], low: vec![0; n], on: vec![false; n], stack: Vec::new(), next: 0, comps: Vec::new() };
+    for v in 0..n {
+        if t.idx[v].is_none() {
+            go(&mut t, v);
+        }
+    }
+    let mut out = HashMap::new();
+    for mut c in t.comps {
+        if c.len() == 1 && !succ[c[0]].contains(&c[0]) {
+            continue;
+        }
+        c.sort();
+        let names: Vec<String> = c.iter().map(|&i| decls[i].name.clone()).collect();
+        for &i in &c {
+            out.insert(decls[i].name.clone(), names.clone());
+        }
+    }
+    out
 }
 
 /// Does `text` mention the identifier `id` (not as part of a longer one)?
@@ -2401,7 +2508,9 @@ impl<'a> L<'a> {
                 Method::RangeSum { lo, hi, filter, var, body } => {
                     let lo_t = self.num(lo)?;
                     let hi_t = self.num(hi)?;
-                    let range_list = format!("((List.range ({hi_t} - {lo_t}).toNat).map (fun (_k : ℕ) => {lo_t} + (_k : ℤ)))");
+                    // the index binder: `_k`, or a name the bounds do not mention (no capture)
+                    let k = crate::lower::unused_name("_k", &[&lo_t, &hi_t]);
+                    let range_list = format!("((List.range ({hi_t} - {lo_t}).toNat).map (fun ({k} : ℕ) => {lo_t} + ({k} : ℤ)))");
                     let filt_lean = if let Some((fvar, pred)) = filter {
                         let fv = lean_ident(fvar);
                         self.flush_guards();
@@ -2701,6 +2810,16 @@ fn subst_window(e: &Expr, w: &str, a: &str, b: &str) -> Expr {
         _ => return e2,
     };
     Expr::new(e2.span, ExprKind::Method(Box::new(m2)))
+}
+
+/// `base`, or `base0`, `base1`, ...: the first that is no identifier-like word of `texts`, for a
+/// binder the generated text wraps around them (it must not capture a name they use).
+pub(crate) fn unused_name(base: &str, texts: &[&str]) -> String {
+    let used = |n: &str| texts.iter().any(|t| t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'')).any(|w| w == n));
+    if !used(base) {
+        return base.to_string();
+    }
+    (0..).map(|i| format!("{base}{i}")).find(|n| !used(n)).unwrap()
 }
 
 #[cfg(test)]
@@ -3269,5 +3388,127 @@ mod bit_tests {
         assert!(l[1].spec[0].contains("((((List.range ((s.length : ℤ) - 0).toNat).map (fun (_k : ℕ) => 0 + (_k : ℤ))).filter (fun i => decide (mask[i.toNat]! = true))).map (fun i => (s[i.toNat]!).val)).sum"), "{}", l[1].spec[0]);
         assert!(l[1].spec[0].contains("(((List.range ((s.length : ℤ) - 0).toNat).map (fun (_k : ℕ) => 0 + (_k : ℤ))).map (fun i => (s[i.toNat]!).val)).sum"), "{}", l[1].spec[0]);
         assert!(l[1].wf.iter().any(|w| w.contains("0 ≤ i ∧ i < (s.length : ℤ)") && w.contains("i < (mask.length : ℤ)")), "{:?}", l[1].wf);
+    }
+}
+
+#[cfg(test)]
+mod lean_extensions {
+    use crate::ast::RType;
+
+    fn lower(src: &str) -> Vec<crate::lower::Lowered> {
+        crate::lower_program_named(&crate::parse_program(src).unwrap(), &crate::types::TypeNames::new()).unwrap()
+    }
+
+    fn refused(src: &str) -> String {
+        match crate::parse_program(src) {
+            Err(e) => e.msg,
+            Ok(p) => crate::lower_program_named(&p, &crate::types::TypeNames::new()).unwrap_err().msg,
+        }
+    }
+
+    #[test]
+    fn predicates_lower_to_props() {
+        let l = lower("djinn! { #[inductive] pub rel ev(n: int) { n == 0 || (n >= 2 && ev(n - 2)); } pub rel q(n: int) -> b: bool { !ev(n) || ev(n + 2); b == ev(n); } }");
+        assert_eq!(l[0].spec, vec!["(n = 0 ∨ (n ≥ 2 ∧ (ev_spec (n - 2))))".to_string()]);
+        assert_eq!(l[0].rec_group, vec!["ev".to_string()]);
+        assert_eq!(l[1].spec, vec!["((ev_spec n) → (ev_spec (n + 2)))".to_string(), "(b = true ↔ (ev_spec n))".to_string()]);
+        assert!(l[1].rec_group.is_empty());
+        // a predicate has no value
+        assert!(refused("djinn! { pub rel p(n: int) { n > 0; } pub rel q(n: int) -> r: int { r == p(n) + 1; } }").contains("is a predicate"));
+    }
+
+    #[test]
+    fn inductive_groups_are_checked() {
+        let l = lower("djinn! { #[inductive] pub rel ev(n: int) { n == 0 || (n >= 2 && od(n - 1)); } #[inductive] pub rel od(n: int) { n >= 1 && ev(n - 1); } }");
+        assert!(l.iter().all(|d| d.rec_group == vec!["ev".to_string(), "od".to_string()]), "{:?}", l.iter().map(|d| &d.rec_group).collect::<Vec<_>>());
+        let e = refused("djinn! { #[inductive] pub rel ev(n: int) { n == 0 || (n >= 2 && od(n - 1)); } pub rel od(n: int) { n >= 1 && ev(n - 1); } }");
+        assert!(e.contains("mark the whole group `#[inductive]`"), "{e}");
+        assert!(refused("djinn! { pub rel r(n: int) { n == 0 || r(n - 1); } }").contains("or mark the rel `#[inductive]`"));
+        assert!(refused("djinn! { #[inductive] pub fn f(n: u8) -> r: u8 { r == n; } }").contains("applies to rels only"));
+        assert!(refused("djinn! { #[inductive] #[decreases(n)] pub rel r(n: int) { n == 0 || r(n - 1); } }").contains("takes no `#[decreases(..)]`"));
+        // Verus has no least fixpoints
+        let p = crate::parse_program("djinn! { #[inductive] pub rel ev(n: int) { n == 0 || (n >= 2 && ev(n - 2)); } }").unwrap();
+        assert!(crate::lower_verus::lower_program(&p, &crate::types::TypeNames::new()).unwrap_err().msg.contains("Lean and Rocq backends only"));
+    }
+
+    #[test]
+    fn streams_universals_and_blocks() {
+        let l = lower("pub struct St { pub x: i32 }\ndjinn! { pub rel step(a: &St, b: &St) { b.x == a.x + 1; } pub rel diverges(s: &St) { some run: Stream<St> { run[0] == *s; for i: int { i >= 0 => step(&run[i], &run[i + 1]); } } } pub rel all(s: &St) { for t: St { step(s, &t) => diverges(&t); } } pub rel c(n: int) { cases { { n == 0; n < 1; } n == 2; } } }");
+        let d = l.iter().find(|d| d.name == "diverges").unwrap();
+        assert_eq!(d.spec[0], "(∃ (run : (ℕ → St)), ((run 0) = s ∧ (∀ (i : ℤ), (i ≥ 0 → (step_spec (run i.toNat) (run ((i + 1) : ℤ).toNat))))))");
+        // a stream index is a natural number: `wf` asks `0 ≤ i`
+        assert!(d.wf[0].ends_with("∀ i : ℤ, i ≥ 0 → (0 ≤ i) ∧ (0 ≤ (i + 1))"), "{:?}", d.wf);
+        let a = l.iter().find(|d| d.name == "all").unwrap();
+        assert_eq!(a.spec[0], "(∀ (t : St), ((step_spec s t) → (diverges_spec t)))");
+        let c = l.iter().find(|d| d.name == "c").unwrap();
+        assert_eq!(c.spec[0], "((n = 0 ∧ n < 1) ∨ n = 2)");
+    }
+
+    #[test]
+    fn guards_in_cases_are_conditioned_on_the_alternative() {
+        let l = lower("djinn! { pub rel f(l: &[i32]) -> r: int { cases { { l.len() == 0; r == 0; } { l.len() > 0; r == l[0]; } } } }");
+        assert_eq!(l[0].spec[0], "(((l.length : ℤ) = 0 ∧ r = 0) ∨ ((l.length : ℤ) > 0 ∧ r = (l[0]!).val))");
+        assert_eq!(l[0].wf, vec!["(l.length : ℤ) > 0 → (0 < (l.length : ℤ))".to_string()]);
+    }
+
+    #[test]
+    fn sequence_and_map_values() {
+        let l = lower("djinn! { pub rel f(x: int) -> r: Vec<int> { r == if x > 0 { vec![x, 1] } else { vec![] }; } pub rel g(m: TotalMap<u8, int>) -> r: TotalMap<u8, int> { r == if m[3] > 0 { m.set(3, 0) } else { TotalMap::constant(1) }; } pub rel h(a: &[u8], b: &[u8]) -> r: Vec<u8> { r == [a, b].concat(); } }");
+        assert_eq!(l[0].spec[0], "r = (if x > 0 then [x, 1] else [])");
+        assert_eq!(l[1].spec[0], "r = (if (m (3#u8)) > 0 then (djinn_upd m (3#u8) 0) else (fun _ => 1))");
+        assert_eq!(l[2].spec[0], "r = (a ++ b)");
+    }
+
+    #[test]
+    fn boxes_are_transparent_in_fields() {
+        let prog = crate::parse_program("pub enum E { Leaf(u8), Node(Box<E>, Option<Box<E>>) }\npub struct S { pub e: Box<E> }\ndjinn! { pub rel f(e: E, s: S) -> b: bool { b == true; } }").unwrap();
+        let fields = &prog.types.enums["E"].variants[1].fields;
+        assert!(matches!(&fields[0].1, RType::Named(n) if n == "E"));
+        assert!(matches!(&fields[1].1, RType::Option(t) if matches!(&**t, RType::Named(n) if n == "E")));
+        assert!(matches!(&prog.types.structs["S"].fields[0].1, RType::Named(n) if n == "E"));
+    }
+
+    #[test]
+    fn specification_only_types_stay_out_of_fns() {
+        let e = crate::parse_program("djinn! { pub fn f(s: Stream<u8>) -> r: u8 { r == 0; } }").unwrap_err();
+        assert!(e.msg.contains("`Stream` and `TotalMap` are only allowed in `rel` signatures"), "{}", e.msg);
+        let e = crate::parse_program("djinn! { pub fn f(n: u8) -> r: TotalMap<u8, u8> { r == TotalMap::constant(n); } }").unwrap_err();
+        assert!(e.msg.contains("only allowed in `rel` signatures"), "{}", e.msg);
+    }
+
+    #[test]
+    fn open_rels_and_assumptions() {
+        let src = "djinn! { #[open] pub rel ext(a: int, b: int); #[assume] pub rel ext_det() { for a: int, b: int, c: int { ext(a, b) && ext(a, c) => b == c; } } pub rel uses(a: int) -> b: int { ext(a, b); } }";
+        let l = lower(src);
+        assert!(l[0].abstract_rel);
+        assert_eq!(l[1].assumption, Some(vec![("ext_spec".to_string(), "ℤ → ℤ → Prop".to_string())]));
+        assert_eq!(l[2].assumption, None);
+        assert_eq!(l[1].assume_group, vec![("ext_det".to_string(), vec![("ext_spec".to_string(), "ℤ → ℤ → Prop".to_string())])]);
+        assert!(l[0].assume_group.is_empty() && l[2].assume_group.is_empty());
+        // groups: linked through shared open rels, transitively, in source order
+        let l = lower("djinn! { #[open] pub rel p(a: int); #[open] pub rel q(a: int); #[open] pub rel s(a: int);
+            #[assume] pub rel a1() { p(0); } #[assume] pub rel a2() { s(0); } #[assume] pub rel a3() { q(0); }
+            #[assume] pub rel a4() { p(1) || q(1); } #[assume] pub rel a5() { 0 == 0; } }");
+        let group = |n: &str| l.iter().find(|d| d.name == n).unwrap().assume_group.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>();
+        for n in ["a1", "a3", "a4"] {
+            assert_eq!(group(n), ["a1", "a3", "a4"], "{n}");
+        }
+        assert_eq!(group("a2"), ["a2"]);
+        assert_eq!(group("a5"), ["a5"]);
+        // an assumption must name the open rels it constrains itself
+        let e = refused("djinn! { #[open] pub rel ext(a: int, b: int); pub rel w(a: int, b: int) { ext(a, b); } #[assume] pub rel bad() { for a: int { exists b: int { w(a, b); } } } }");
+        assert!(e.contains("name the open rels in the assumption itself"), "{e}");
+        for (src, what) in [
+            ("djinn! { #[open] pub rel e(a: int) { a > 0; } }", "has no body"),
+            ("djinn! { #[open] #[requires(a > 0)] pub rel e(a: int); }", "no other attributes"),
+            ("djinn! { #[assume] pub rel a(n: int) { n > 0; } }", "no parameters, no output"),
+            ("djinn! { pub rel e(a: int); }", "at least one constraint"),
+        ] {
+            let e = refused(src);
+            assert!(e.contains(what), "{src}: {e}");
+        }
+        // Verus refuses them
+        let p = crate::parse_program(src).unwrap();
+        assert!(crate::lower_verus::lower_program(&p, &crate::types::TypeNames::new()).unwrap_err().msg.contains("only the Lean and Rocq backends"));
     }
 }

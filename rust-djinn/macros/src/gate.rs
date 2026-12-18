@@ -5,7 +5,7 @@
 //! the expansion carries a `compile_error!` at the function's name.
 //!
 //! Exempt: the verifier's own build (`DJINN_VERIFYING`), builds inside a
-//! jail (`in_jail` in the crate metadata), Clippy (`CLIPPY_ARGS`), and
+//! jail (`in_jail` in the crate metadata), Clippy (`CLIPPY_ARGS` in a `clippy-driver` process), and
 //! anything run with `DJINN_GATE=off` (the shipped rust-analyzer configs).
 
 use djinn_syntax::cfg::{self, Features};
@@ -160,10 +160,18 @@ fn project_with(with_deps: bool) -> Option<Project> {
         features: active_features,
         report_rel: report_path.strip_prefix(&dir).unwrap_or(&report_path).to_string_lossy().into_owned(),
         report: report_path,
-        in_jail: meta.get("in_jail").and_then(|v| v.as_bool()).unwrap_or(false),
+        // only a copy `cargo djinn` made under a crate's state directory (a jail, a build slot) is exempt: the
+        // real crate claiming `in_jail` would switch its own gate off
+        in_jail: meta.get("in_jail").and_then(|v| v.as_bool()).unwrap_or(false) && under_state_dir(&dir),
         checked_calls: meta.get("checked_calls").and_then(|v| v.as_bool()).unwrap_or(true),
         djinn_is_macros: toml.get("dependencies").and_then(|d| d.get("djinn")).and_then(|d| d.get("package")).and_then(|p| p.as_str()) == Some("djinn-macros"),
     })
+}
+
+/// Is `dir` inside a crate's state directory (`.djinnscratch/`), where `cargo djinn` makes its jails and build
+/// slots?
+fn under_state_dir(dir: &std::path::Path) -> bool {
+    dir.components().any(|c| c.as_os_str() == ".djinnscratch")
 }
 
 impl Project {
@@ -174,8 +182,44 @@ impl Project {
 }
 
 fn gate_off(p: &Project) -> bool {
+    p.in_jail || env_off()
+}
+
+/// The gate's environment switches (`DJINN_GATE=off`, the verifier's own build, Clippy).
+fn env_off() -> bool {
     let off = |k: &str| std::env::var(k).map(|v| matches!(v.as_str(), "off" | "0" | "false")).unwrap_or(false);
-    p.in_jail || off("DJINN_GATE") || std::env::var_os("DJINN_VERIFYING").is_some() || std::env::var_os("CLIPPY_ARGS").is_some()
+    off("DJINN_GATE") || std::env::var_os("DJINN_VERIFYING").is_some() || under_clippy()
+}
+
+/// Is this expansion part of a Clippy run? `cargo clippy` sets `CLIPPY_ARGS` and runs the crate
+/// through `clippy-driver`, which then is the process this macro runs in. The variable alone
+/// (`CLIPPY_ARGS=1 cargo build`) is not Clippy: rustc compiles the crate, gate on.
+fn under_clippy() -> bool {
+    std::env::var_os("CLIPPY_ARGS").is_some()
+        && std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).is_some_and(|n| n == "clippy-driver")
+}
+
+/// Without a readable manifest the gate cannot know the crate or its report: it refuses (fail
+/// closed), unless switched off.
+fn no_project() -> proc_macro2::TokenStream {
+    if env_off() {
+        return proc_macro2::TokenStream::new();
+    }
+    let msg = "djinn: the build gate cannot read the crate's manifest (CARGO_MANIFEST_DIR/Cargo.toml), so it cannot check the crate against its verification; build with cargo (or DJINN_GATE=off for tooling that needs no verified build)";
+    quote! { compile_error!(#msg); }
+}
+
+/// The fingerprint of the crate's verified files (`project::evidence`), computed once per compiler
+/// process (every `djinn!` block of the crate asks for it; SHA-256 over large proof trees is not
+/// free in an unoptimised proc macro).
+fn evidence_cached(p: &Project) -> Result<djinn_syntax::project::Evidence, String> {
+    use std::sync::{Mutex, OnceLock};
+    type Key = (PathBuf, PathBuf, PathBuf, String, Backend);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Result<djinn_syntax::project::Evidence, String>>>> = OnceLock::new();
+    let key: Key = (p.dir.clone(), p.solution.clone(), p.proofs.clone(), p.ns.clone(), p.backend);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.entry(key).or_insert_with(|| djinn_syntax::project::evidence(&p.dir, &p.solution, &p.proofs, &p.ns, p.backend)).clone()
 }
 
 /// The last verify's report.
@@ -205,7 +249,12 @@ fn read_report(p: &Project) -> Option<Report> {
         let kind = d.get("kind").and_then(|x| x.as_str()).unwrap_or("func").to_string();
         // as the macro sees the declaration: the macro calls it hoists unexpanded
         let tokens = d.get("written").or_else(|| d.get("tokens")).and_then(|x| x.as_str()).unwrap_or("").to_string();
-        pieces.extend(d.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())));
+        // a piece counts only as the expansion of a declaration the report accepts: a `fn` that
+        // failed (or was never implemented) lends its pieces to no other declaration
+        let lends = kind != "func" || (d.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) && d.get("implemented").and_then(|x| x.as_bool()).unwrap_or(false));
+        if lends {
+            pieces.extend(d.get("pieces").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.to_string())));
+        }
         if d.get("generated").and_then(|x| x.as_bool()).unwrap_or(false) {
             generated.insert(name.clone());
         }
@@ -232,12 +281,21 @@ fn read_report(p: &Project) -> Option<Report> {
     Some(Report { entries, verdicts, pieces, generated })
 }
 
-/// Charon's rustc pass (`CHARON_*` in its environment) must see only the
-/// stubs: the gate's trackers would become Lean constants holding the whole
-/// report as a byte array. Charon's build is fingerprinted separately (it
-/// runs through a rustc wrapper), so omitting them there is safe.
+/// Charon's rustc pass must see only the stubs: the gate's file trackers
+/// would become Lean constants holding the whole report as a byte array.
+/// Only the one variable `charon cargo` hands its driver (`CHARON_ARGS`)
+/// counts, and the expansion still tracks it ([`charon_tracker`]): a build
+/// made with it set is redone by cargo once it is unset, so an artifact
+/// compiled without the gate is never reused by an ordinary build.
 fn under_charon() -> bool {
-    std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CHARON_"))
+    std::env::var_os(CHARON_VAR).is_some()
+}
+
+const CHARON_VAR: &str = "CHARON_ARGS";
+
+/// `option_env!` of [`CHARON_VAR`]: cargo records the variable as an input of the crate.
+fn charon_tracker() -> proc_macro2::TokenStream {
+    quote! { const _: Option<&str> = option_env!(#CHARON_VAR); }
 }
 
 /// What a `djinn::stmts!` / `djinn::expr!` piece expands to in an ordinary
@@ -254,7 +312,7 @@ pub fn check_piece(kind: &str, canonical: &str) -> proc_macro2::TokenStream {
     if under_charon() {
         return out;
     }
-    let Some(p) = project_lite() else { return out };
+    let Some(p) = project_lite() else { return no_project() };
     if gate_off(&p) {
         return out;
     }
@@ -274,11 +332,20 @@ const EVIDENCE: &str = " evidence";
 /// Tokens to prepend to a block's expansion: dependency trackers, and one
 /// `compile_error!` per `fn` that may not be compiled.
 pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStream {
-    let mut out = proc_macro2::TokenStream::new();
+    let mut out = charon_tracker();
+    // the proofs assume a 64-bit `usize` (`Djinn.Vocab.platform_64`, an axiom the audit allows):
+    // no other target may compile the verified code
+    out.extend(quote! {
+        #[cfg(not(target_pointer_width = "64"))]
+        compile_error!("djinn: the proofs assume a 64-bit target (`usize` and `isize` of 64 bits, `Djinn.Vocab.platform_64`); this target's pointer width is not 64 bits");
+    });
     if under_charon() {
         return out;
     }
-    let Some(p) = project else { return out };
+    let Some(p) = project else {
+        out.extend(no_project());
+        return out;
+    };
     // cargo re-expands when these change: the report, and the gate's environment
     if p.report.exists() {
         let path = p.report.to_string_lossy().into_owned();
@@ -291,7 +358,7 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
     // covers, not only the modules rustc reads (a stray or backup file counts
     // too). A file added without any tracked file changing is seen at the
     // next rebuild; `cargo djinn status` and the editor see it at once.
-    let evidence = djinn_syntax::project::evidence(&p.dir, &p.solution, &p.proofs, &p.ns, p.backend);
+    let evidence = evidence_cached(p);
     for f in evidence.iter().flat_map(|e| e.files.iter()) {
         let path = f.to_string_lossy().into_owned();
         out.extend(quote! { const _: &[u8] = include_bytes!(#path); });
@@ -309,7 +376,7 @@ pub fn check(decls: &[Decl], project: Option<&Project>) -> proc_macro2::TokenStr
             djinn_syntax::project::EvidenceCheck::Outdated => Some(format!("the evidence fingerprint in {} is of an older `cargo djinn`: run `cargo djinn verify`", p.report_rel)),
             djinn_syntax::project::EvidenceCheck::Changed(d) => {
                 let which = if d.is_empty() { String::new() } else { format!(": {}", d.iter().take(8).cloned().collect::<Vec<_>>().join(", ") + if d.len() > 8 { ", …" } else { "" }) };
-                Some(format!("the solution or proof files changed since the last `cargo djinn verify` ({} records what was verified){which}; run `cargo djinn verify` (an editor backup or other stray file counts: delete it)", p.report_rel))
+                Some(format!("the verified files (solution, proofs, `src/`, `Cargo.toml`, `Cargo.lock`, `build.rs`) changed since the last `cargo djinn verify` ({} records what was verified){which}; run `cargo djinn verify` (an editor backup or other stray file counts: delete it)", p.report_rel))
             }
             djinn_syntax::project::EvidenceCheck::Invalid(e) => Some(format!("the solution or proof files cannot be fingerprinted: {e}")),
         }

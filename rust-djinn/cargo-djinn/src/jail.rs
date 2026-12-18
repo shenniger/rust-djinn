@@ -14,6 +14,21 @@ use crate::config::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Set (to the jail's directory) in the environment of an agent and of the jail's scripts: a
+/// command run there is jailed whatever manifest it is given (`jailed`).
+pub const JAIL_ENV: &str = "DJINN_JAIL";
+
+/// Does this process run for a jail: an agent's environment (`JAIL_ENV`), a jail's manifest
+/// (`in_jail`), or a manifest or working directory inside a crate's jails?
+pub fn jailed(cfg_in_jail: bool, manifest: &Path) -> bool {
+    let in_jails = |p: &Path| {
+        let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let c: Vec<_> = p.components().map(|c| c.as_os_str().to_owned()).collect();
+        c.iter().position(|x| x == ".djinnscratch").is_some_and(|i| c[i + 1..].iter().any(|x| x == "jails"))
+    };
+    cfg_in_jail || std::env::var_os(JAIL_ENV).is_some_and(|v| !v.is_empty()) || in_jails(manifest) || std::env::current_dir().is_ok_and(|d| in_jails(&d))
+}
+
 pub fn jails_dir(cfg: &Config) -> PathBuf {
     cfg.state_dir().join("jails")
 }
@@ -34,6 +49,11 @@ fn copy_err(src: &Path, dst: &Path, e: std::io::Error) -> String {
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_dir_except(src, dst, &[])
+}
+
+/// `copy_dir`, leaving out the paths in `skip` (absolute, under `src`).
+fn copy_dir_except(src: &Path, dst: &Path, skip: &[PathBuf]) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("copying {} -> {}: creating the destination: {e}", src.display(), dst.display()))?;
     for e in fs::read_dir(src).map_err(|e| format!("copying {} -> {}: reading the source: {e}", src.display(), dst.display()))?.flatten() {
         let p = e.path();
@@ -41,11 +61,56 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
         if name == ".lake" || name == "target" || name == ".djinn" || name == ".verus-log" {
             continue;
         }
+        if skip.iter().any(|s| *s == p) {
+            continue;
+        }
         let d = dst.join(&name);
         if p.is_dir() {
-            copy_dir(&p, &d)?;
+            copy_dir_except(&p, &d, skip)?;
         } else {
             fs::copy(&p, &d).map_err(|e| copy_err(&p, &d, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Hand backups under `src/`: `NAME.before-...`, `*.bak`, `*.orig`, `*~` (never compiled).
+fn src_backups(src: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for e in fs::read_dir(src).into_iter().flatten().flatten() {
+        let p = e.path();
+        let n = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            v.extend(src_backups(&p));
+        } else if n.contains(".before-") || n.ends_with(".bak") || n.ends_with(".orig") || n.ends_with('~') {
+            v.push(p);
+        }
+    }
+    v
+}
+
+/// The crate's `heldout_paths`, absolute.
+pub fn heldout_abs(cfg: &Config) -> Vec<PathBuf> {
+    cfg.heldout_paths.iter().map(|p| cfg.crate_dir.join(p)).collect()
+}
+
+/// `dst` as a directory of links to `real`'s entries, without `hidden` (absolute paths under `real`): a directory
+/// holding a hidden path is mirrored the same way, one level down; everything else is one link.
+fn mirror_without(real: &Path, dst: &Path, hidden: &[PathBuf]) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    for e in fs::read_dir(real).map_err(|e| format!("{}: {e}", real.display()))?.flatten() {
+        let p = real.join(e.file_name());
+        if hidden.iter().any(|h| *h == p) {
+            continue;
+        }
+        let d = dst.join(e.file_name());
+        if hidden.iter().any(|h| h.starts_with(&p)) {
+            let to = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
+            let under: Vec<PathBuf> = hidden.iter().filter_map(|h| h.strip_prefix(&p).ok()).map(|r| to.join(r)).collect();
+            mirror_without(&to, &d, &under)?;
+        } else {
+            let to = p.canonicalize().unwrap_or(p.clone());
+            std::os::unix::fs::symlink(&to, &d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
     }
     Ok(())
@@ -145,12 +210,23 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Rust side: the crate's layout, with the solution directory in place
     fs::write(dir.join("Cargo.toml"), jail_cargo_toml(cfg)?).map_err(|e| e.to_string())?;
-    copy_dir(&cfg.crate_dir.join("src"), &dir.join("src"))?;
+    // the held-out workload's code and data never reach a jail (`heldout_paths`)
+    // and neither do hand backups beside the sources (`bench.rs.before-...`: never compiled, often an older copy of
+    // the held-out tables)
+    let mut held = heldout_abs(cfg);
+    held.extend(src_backups(&cfg.crate_dir.join("src")));
+    copy_dir_except(&cfg.crate_dir.join("src"), &dir.join("src"), &held)?;
     // the benchmark data (`<crate>/bench-data`, mostly links into the shortlist's
     // corpora) is shared, not copied, so that `env!("CARGO_MANIFEST_DIR")/bench-data`
-    // resolves in the jail too
+    // resolves in the jail too; with held-out paths under it, a tree of links to everything else
     if let Ok(real) = cfg.crate_dir.join("bench-data").canonicalize() {
-        let _ = std::os::unix::fs::symlink(&real, dir.join("bench-data"));
+        let bd = cfg.crate_dir.join("bench-data");
+        let hidden: Vec<PathBuf> = held.iter().filter_map(|h| h.strip_prefix(&bd).ok()).map(|r| real.join(r)).collect();
+        if hidden.is_empty() {
+            let _ = std::os::unix::fs::symlink(&real, dir.join("bench-data"));
+        } else {
+            mirror_without(&real, &dir.join("bench-data"), &hidden)?;
+        }
     }
     let jsol = sol_in(cfg, &dir);
     if cfg.solution_dir().is_dir() {
@@ -225,7 +301,9 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     if let Some(d) = crate::expand::driver(cfg) {
         env_defaults.push(("DJINN_EXPAND".into(), d.to_string_lossy().into_owned()));
     }
-    let knobs: String = env_defaults.iter().map(|(k, v)| format!("{k}=\"${{{k}:-{v}}}\" ")).collect();
+    let mut knobs: String = env_defaults.iter().map(|(k, v)| format!("{k}=\"${{{k}:-{v}}}\" ")).collect();
+    // the jail's scripts run jailed, whatever `--manifest-path` they are given (`jailed`)
+    knobs.push_str(&format!("{JAIL_ENV}='{}' ", dir.display().to_string().replace('\'', "'\\''")));
     let script = |cmd: &str| {
         if cmd == "expand" {
             return format!(
@@ -260,7 +338,7 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     // `./bench` times the jail's own copy (its Cargo.toml has absolute paths)
     // the optimizer's DJINN_BENCH_TIMEOUT holds for the agent's runs too
     let limit = crate::bench::timeout().map(|l| format!("DJINN_BENCH_TIMEOUT={l} ")).unwrap_or_default();
-    let bench = format!("#!/bin/sh\n# time the performance workload of this jail's copy of the crate\n{limit}exec '{}' bench --backend {}{} --manifest-path '{}/Cargo.toml' \"$@\"\n", bin.display(), cfg.backend.name(), feat_sh, dir.display());
+    let bench = format!("#!/bin/sh\n# time the performance workload of this jail's copy of the crate\n{limit}{JAIL_ENV}='{}' exec '{}' bench --backend {}{} --manifest-path '{}/Cargo.toml' \"$@\"\n", dir.display().to_string().replace('\'', "'\\''"), bin.display(), cfg.backend.name(), feat_sh, dir.display());
     fs::write(dir.join("bench"), bench).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -793,5 +871,48 @@ mod prune_tests {
         // a second pass finds nothing left to prune
         assert_eq!(prune_build_outputs(&cfg, &held, 1), (0, 0));
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod heldout_tests {
+    use super::*;
+
+    #[test]
+    fn a_jail_bench_data_mirror_leaves_the_heldout_paths_out() {
+        let d = std::env::temp_dir().join(format!("djinn-mirror-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let real = d.join("bench-data");
+        for p in ["bench/a", "heldout/h", "data/real/x", "data/heldout/y"] {
+            fs::create_dir_all(real.join(p).parent().unwrap()).unwrap();
+            fs::write(real.join(p), "1").unwrap();
+        }
+        fs::write(real.join("MANIFEST.tsv"), "m").unwrap();
+        fs::write(real.join("gen-heldout.py"), "g").unwrap();
+        let hidden: Vec<PathBuf> = ["heldout", "gen-heldout.py", "data/heldout"].iter().map(|r| real.join(r)).collect();
+        let dst = d.join("jail").join("bench-data");
+        mirror_without(&real, &dst, &hidden).unwrap();
+        assert_eq!(fs::read_to_string(dst.join("bench/a")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(dst.join("MANIFEST.tsv")).unwrap(), "m");
+        assert_eq!(fs::read_to_string(dst.join("data/real/x")).unwrap(), "1");
+        assert!(!dst.join("heldout").exists() && !dst.join("gen-heldout.py").exists() && !dst.join("data/heldout").exists());
+        // the directory holding a hidden path is a real directory, the rest are links
+        assert!(!fs::symlink_metadata(dst.join("data")).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(dst.join("bench")).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hand_backups_beside_the_sources_are_found() {
+        let d = std::env::temp_dir().join(format!("djinn-backups-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        for f in ["bench.rs", "bench.rs.before-contract-20261129", "lib.rs.bak", "sub/x.rs~", "sub/y.rs"] {
+            fs::write(d.join(f), "").unwrap();
+        }
+        let mut b = src_backups(&d);
+        b.sort();
+        assert_eq!(b, vec![d.join("bench.rs.before-contract-20261129"), d.join("lib.rs.bak"), d.join("sub/x.rs~")]);
+        let _ = fs::remove_dir_all(&d);
     }
 }

@@ -150,6 +150,21 @@ cp -R tools/aeneas/backends/lean/.lake/packages ~/.cache/djinn/lake-packages
 A different location can be given as `lake_packages` in the crate metadata
 or as `DJINN_LAKE_PACKAGES`.
 
+`verify` builds the proofs in a sandbox: elaborating Lean runs code (the
+proofs' tactics), so `lake` may read only the system's directories, the Lean
+toolchain, git's configuration, the proof project, its package cache and the
+Aeneas backend; may write only the project's `.lake/build` and `.lake/config`
+(the audit only `.lake/config`) and a private temporary directory; may open
+no socket but a Unix-domain one (no TCP, UDP or DNS, ICMP, raw or netlink
+socket); and leaves no process behind. On Linux this is Landlock and a seccomp
+filter (kernel 5.13 or later, with `landlock` in the kernel's `lsm=` list, as
+on current Ubuntu, Debian and Fedora kernels; TCP is refused from Landlock ABI
+4, kernel 6.7, and by the filter on any kernel; no privileges needed, and it
+works inside a container or bubblewrap); without Landlock `verify` fails.
+Elsewhere (macOS) the proofs build unconfined, with a warning. The package
+cache is only read during `verify`, so it must be complete beforehand (the
+`cp` above, or a `lake exe cache get` in the backend).
+
 ### Z3
 
 `cargo djinn smoke-test` and the editor's as-you-type lint run bounded checks
@@ -218,6 +233,13 @@ Lake has no job flag: it runs its jobs on the Lean runtime's task pool, sized by
 processes at once), `DJINN_LEAN_THREADS=N` for `lake env lean` (the audit, `status`)
 and, when `DJINN_LAKE_JOBS` is unset, for `lake build` too. Both reach the agent's own
 `lake` calls and the jail's `./verify` and MCP server. Unset, nothing is set.
+
+`DJINN_REPLAY_SHARDS=N` (N >= 2) runs the axiom audit's kernel replay on N threads of its
+one process instead of one: each thread walks every constant the replay walks, in the same
+order, and has the kernel check its share (and every inductive type), adding the rest
+unchecked, so together they check exactly what the one-thread replay checks
+([KERNEL_AUDIT.md](KERNEL_AUDIT.md) §4 says why). Memory grows little (the imports
+are shared). Unset or 1: the replay as always.
 
 ### Checking the installation
 
@@ -383,6 +405,7 @@ else in Djinn needs one: `translate`, `verify`, `status`, `smoke-test` and
 |---|---|---|
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 2.1.259 or later | Claude | `npm install -g @anthropic-ai/claude-code`, or `brew install --cask claude-code` |
 | [Codex CLI](https://github.com/openai/codex) | GPT | `npm install -g @openai/codex`, or `brew install codex` |
+| [Antigravity CLI](https://antigravity.google/docs/cli/reference) (`agy`) | Gemini, Claude (through a Google plan) | the installer on [antigravity.google/docs/install](https://antigravity.google/docs/install), then `agy login` |
 
 An older Claude Code still works, with a warning: it lacks `--permission-prompts
 none`, so a tool call the jail denies may be retried, and a permission host
@@ -407,6 +430,7 @@ Check that the agent answers before handing it a crate:
 ```sh
 claude -p 'say ok'
 codex exec 'say ok'
+agy -p 'say ok'
 ```
 
 Codex is the default; pick per run with `--agent codex` or `--agent claude`.
@@ -414,7 +438,9 @@ Codex is the default; pick per run with `--agent codex` or `--agent claude`.
 (`cargo build`, `cargo check`) and verifying: it may not run the crate's code,
 its tests or benchmarks, or programs of its own on this machine (for setups that
 measure elsewhere; it also overrides `--yolo`). The jail's `CLAUDE.md` says so.
-Codex runs are not restricted by it.
+Codex runs are not restricted by it. `--agent agy` gets the same permission
+list as Claude Code, the ban included, as Antigravity's own `permissions`
+rules (written to the jail's `.agents/djinn-settings.json`).
 The editor plugins use the `djinn.agent` setting or the `AGENT` variable at the
 top of the Neovim config, both `codex` by default.
 

@@ -751,7 +751,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         return Err(Error::new(d.name_span, lemma_call(&l)));
     }
     if d.inductive {
-        return Err(Error::new(d.name_span, format!("`{}` is `#[inductive]`: inductive rels are supported by the Rocq and Lean backends only; give a `#[decreases(..)]` measure instead", d.name)));
+        return Err(Error::new(d.name_span, format!("`{}` is `#[inductive]`: inductive rels are supported by the Lean and Rocq backends only; give a `#[decreases(..)]` measure instead", d.name)));
     }
     let own = !d.choices().is_empty();
     let is_weak = |f: &str| decls.get(f).map(|i| i.weakly_specified).unwrap_or(false);
@@ -900,6 +900,7 @@ pub fn lower_with(d: &Decl, decls: &HashMap<String, DeclInfo>, types: &TypeDefs,
         abstract_rel: false,
         rocq_bridge: false,
         assumption: None,
+        assume_group: Vec::new(),
     })
 }
 
@@ -2414,7 +2415,7 @@ impl<'a> L<'a> {
                 }
             }
             ExprKind::Method(m) => match &**m {
-                Method::ListLit(_) | Method::Concat(_) | Method::MapSet(..) | Method::MapConst(_) => return err("`vec![..]`, `[..].concat()` and `TotalMap` are supported by the Rocq and Lean backends only".into()),
+                Method::ListLit(_) | Method::Concat(_) | Method::MapSet(..) | Method::MapConst(_) => return err("`vec![..]`, `[..].concat()` and `TotalMap` are supported by the Lean and Rocq backends only".into()),
                 Method::Len(s) => (format!("({}.len() as int)", self.listlike(s)?), SType::Int),
                 Method::MapGet(m, k) => {
                     let (mt, kty, vty) = self.map(m)?;
@@ -2485,7 +2486,8 @@ impl<'a> L<'a> {
                 Method::RangeSum { lo, hi, filter, var, body } => {
                     let lo_t = self.num(lo)?;
                     let hi_t = self.num(hi)?;
-                    let range_seq = format!("Seq::new((({hi_t}) - ({lo_t})) as nat, |_k: int| ({lo_t}) + _k)");
+                    let k = crate::lower::unused_name("_k", &[&lo_t, &hi_t]);
+                    let range_seq = format!("Seq::new((({hi_t}) - ({lo_t})) as nat, |{k}: int| ({lo_t}) + {k})");
                     let filt_verus = if let Some((fvar, pred)) = filter {
                         let fv = verus_ident(fvar);
                         self.flush_guards();
@@ -2717,7 +2719,7 @@ pub fn lower_program(prog: &Program, names: &TypeNames) -> Result<Vec<Lowered>> 
         return Err(Error::new(d.name_span, format!("`{}` is a `#[rocq(..)]` rel, whose meaning is a Rocq term: only the Rocq backend can use it (`--backend rocq`), not Verus", d.name)).in_file(d.file));
     }
     if let Some(d) = prog.decls.iter().find(|d| d.abstract_rel || d.assumption) {
-        return Err(Error::new(d.name_span, format!("`{}` is `#[open]` or `#[assume]`: only the Rocq backend supports these (`--backend rocq`), not Verus", d.name)).in_file(d.file));
+        return Err(Error::new(d.name_span, format!("`{}` is `#[open]` or `#[assume]`: only the Lean and Rocq backends support these, not Verus", d.name)).in_file(d.file));
     }
     let mut infos = HashMap::new();
     for d in &prog.decls {

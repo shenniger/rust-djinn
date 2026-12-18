@@ -14,6 +14,7 @@ pub mod lower_verus;
 pub mod parse;
 pub mod pre;
 pub mod project;
+pub mod sha256;
 pub mod types;
 
 pub use ast::*;
@@ -370,7 +371,7 @@ pub fn lower_program_named(prog: &Program, names: &types::TypeNames) -> Result<V
     // relation before its users
     // `#[inductive]` rels: each group of mutual recursion becomes one
     // `mutual` block of `inductive_fixpoint` definitions (`emit::spec_lean`)
-    let groups = lower_rocq::recursion_groups(&prog.decls);
+    let groups = lower::recursion_groups(&prog.decls);
     let mut out = Vec::with_capacity(prog.decls.len());
     for d in dependency_order(&prog.decls) {
         let mut l = lower::lower_with(d, &infos, &prog.types, names).map_err(|e| e.in_file(d.file))?;

@@ -331,46 +331,29 @@ are not affected.
 
 ## Specification-only extensions
 
-The Rocq and Lean backends accept more in specifications than the Verus
-backend, enough to write an operational semantics. None of it
-can appear in a `fn`'s signature: a `fn` must be implementable. The Verus
-backend refuses all of it. In Lean, an inductive rel is a least fixpoint
-(`inductive_fixpoint`), a ghost type an `inductive` or `structure` of
-`Spec.lean`, an open rel an `axiom`, and an assumption an `axiom` with the
-same `consistent` obligation. Only `#[rocq(..)]` rels and the mirror (below
-them, a Rocq library) are the Rocq backend's alone.
+The Rocq backend accepts the specification-only extensions of the Lean
+backend, enough to write an operational semantics: `#[inductive]` rels,
+predicates, `#[djinn::ghost]` types, `Stream<T>` and `TotalMap<K, V>`,
+`#[open]` and `#[assume]` rels, and the new value forms.
+[SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md) says what they mean; the Verus
+backend refuses all of them. Only `#[rocq(..)]` rels and the mirror (above,
+a Rocq library) are the Rocq backend's alone. In Rocq:
 
-- **Inductive relations.** `#[inductive] pub rel step(..) { … }`: a recursive
-  (or mutually recursive) rel, meaning the least relation closed under its
-  body, a Rocq `Inductive`. No measure is needed. Several rules are written
-  `cases { { a; b; } { c; } }`. Rocq rejects a recursive call under a Rocq
+- **Inductive relations** are a Rocq `Inductive` (one mutual `Inductive` per
+  group of mutual recursion). Rocq rejects a recursive call under a Rocq
   `match` (not strictly positive), so a `match` whose arms call the group is
   written as a disjunction instead, one equation per arm:
   `(exists x, t = C x /\ body) \/ (~(exists x, t = C x) /\ rest)`.
-- **Predicates.** A rel without an output (`pub rel even(n: int) { … }`) is a
-  condition: `even(n);`, `!even(n)`, `b == even(n)`.
-- **Ghost types.** `#[djinn::ghost]` on a `struct` or `enum` beside the
-  blocks: a type only the specification uses, erased from the Rust program.
-  Its fields may be `int`, `Stream<T>` and `TotalMap<K, V>`; ghost types may be
-  recursive and mutually recursive. `Spec.v` defines them (`Record`, or one
-  `Inductive` per group), with sequences as lists and names without a module
-  prefix (`Val_t`, `Val_Vint`, `mem_contents`).
-- **Infinite sequences.** `Stream<T>`: `s[i]` for an `int` `i >= 0`
-  (Rocq `nat -> T`).
-- **Total maps.** `TotalMap<K, V>`: `m[k]`, `m.set(k, v)` (`djinn_upd` in
-  `Vocab.v`), `TotalMap::constant(v)` (Rocq `K -> V`).
-- **Open relations and assumptions.** `#[open] pub rel ext(..);` (no body)
-  leaves a relation open: `Spec.v` declares it as a `Parameter`, as CompCert
-  leaves the semantics of external calls open. `#[assume] pub rel name() { … }`
-  (no parameters, no output) states what is known of open rels: `Spec.v`
-  makes it an `Axiom`, over the open rels its body names (it must name them
-  itself, not through another rel). Both are trusted, like the rest of the
-  specification, and the axiom audit accepts them; in return each assumption
-  has an obligation `name.consistent`: some instance of its open rels
-  satisfies it.
-- **Values.** `vec![a, b]`, `[xs, ys].concat()`, struct values
-  `S { f: e, .. }` with functional update `S { f: e, ..base }`;
-  `Box::new(e)` and `e.clone()` are `e`.
+- **Ghost types** are defined in `Spec.v` (`Record`, or one `Inductive` per
+  group), with sequences as lists and names without a module prefix
+  (`Val_t`, `Val_Vint`, `mem_contents`).
+- **Infinite sequences** `Stream<T>` are `nat -> T`; **total maps**
+  `TotalMap<K, V>` are `K -> V`, with `m.set(k, v)` as `djinn_upd` in
+  `Vocab.v`.
+- **Open relations** are a `Parameter` of `Spec.v`, **assumptions** an
+  `Axiom` over the open rels their body names. The axiom audit accepts
+  exactly these; in return each assumption has a `consistent` obligation
+  that some instance of its open rels satisfies it.
 
 ## What is not supported
 

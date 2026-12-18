@@ -51,7 +51,7 @@ only serves the prompt's timing.
 | `--judge default\|weighted` | the acceptance rule (below) |
 | `--weights FILE` | point classes and weights for the statistics (default: `bench-weights.tsv` in the crate, if present) |
 | `--class-slack PCT` | `--judge weighted`: how much slower a class may be with confidence (default 1%) |
-| `--agent codex\|claude\|omp`, `--model M`, `--effort E`, `--args "..."` | the agent |
+| `--agent codex\|claude\|omp\|agy`, `--model M`, `--effort E`, `--args "..."` | the agent |
 | `--agent-cmd "CMD ARGS"` | a custom agent (see [Agents](#agents-and-credentials)) |
 | `--agent-env KEY=VALUE`, `--agent-env-file FILE` | the agent's credentials and configuration |
 | `--prompt TEXT`, `--prompt-file F` | extra instructions in every round's prompt |
@@ -259,9 +259,40 @@ are cached beside its runner. A paired bench wrapper may report the figures
 itself (`quality`, `yard_quality` per point); only the missing ones are
 measured here.
 
+## The held-out set
+
+`bench_heldout = "bench::workload_heldout"` names the same workload over inputs that no bench point uses;
+`cargo djinn bench --heldout` measures it from the real crate (never from a jail), and `optimize` never does. Keep
+everything the held-out workload alone reads out of the agent's reach with `heldout_paths` (relative to the crate):
+
+```toml
+[package.metadata.djinn]
+bench_heldout = "bench::workload_heldout"
+heldout_paths = ["heldout", "bench-data/heldout", "bench-data/heldout.tsv"]
+```
+
+A jail gets none of these paths: they are left out of its copy of `src/`, and its `bench-data` becomes a tree of
+links to the rest of the crate's `bench-data` instead of one link to the whole. Put the held-out workload's code (its
+input tables, file lists, paths) in a file outside `src/`, compiled only under `--cfg djinn_heldout`, which
+`bench --heldout` adds to `RUSTFLAGS`:
+
+```rust
+// src/bench.rs
+#[cfg(djinn_heldout)]
+#[path = "../heldout/workload.rs"]
+mod heldout;
+#[cfg(djinn_heldout)]
+pub use heldout::workload_heldout;
+```
+
+(`heldout/workload.rs` is a child module of `bench`: it reaches `bench`'s private items through `super::`.) A file
+that mixes bench and held-out rows (a manifest) has to be split, so that the held-out rows live under a held-out path.
+The jail only hides; an agent that can read the real crate by its absolute path can still read the held-out data,
+which an operating-system sandbox around the agent (another user, bubblewrap) closes.
+
 ## Agents and credentials
 
-`--agent claude|codex|omp` runs that CLI in the jail with the verifier as an
+`--agent claude|codex|omp|agy` runs that CLI in the jail with the verifier as an
 MCP tool. `--agent-cmd "CMD ARGS"` (which implies `--agent custom`) runs any
 command instead. The command:
 
@@ -429,10 +460,44 @@ Two conditions refuse or discard a resume:
   refuses with exit 13 (stale `checkpoint`).
 - A new round without `--resume` discards the resumable round.
 
-Resuming a session works for `claude` and custom agents. Codex and omp
+Resuming a session works for `claude`, `agy` (its conversation, with
+`--conversation`) and custom agents. Codex and omp
 rounds are continued in a fresh session in the same jail: the recorded
 `session_id` (for Codex, its thread id) is dropped, and so is any session
 when the resume runs another agent than the round did. The start says so.
+
+### Antigravity (`--agent agy`)
+
+`agy` runs headless with its NDJSON event stream: the prompt goes in on its
+standard input as one `stream-json` message (`PROMPT.md.jsonl` beside
+`PROMPT.md`), the events go to `agent.log`. `--no-server` keeps its language
+server, which runs the tools, inside the run's process group. Two files in the
+jail's `.agents/` configure it, rewritten before every start: `mcp_config.json`
+(the djinn server of `.mcp.json`, with a 2-hour tool timeout instead of agy's
+180 s) and `djinn-settings.json` (`--settings`: accept-edits mode, the jail's
+permission list as `command(...)`, `write_file(...)` and `mcp(djinn/*)`
+rules, agy's own terminal sandbox off, the jail trusted). A headless agy
+refuses whatever no rule allows. agy matches a `regex:` rule word by word, so
+a Claude Code pattern with an option anywhere among the arguments
+(`find *-exec*`, `sort *--compress-program*`) becomes one rule per position,
+up to 24 words before the option. `--yolo` passes
+`--dangerously-skip-permissions` (not under `DJINN_NO_LOCAL_RUNS`).
+`--model` takes agy's names (`agy models`), `--effort` its levels; most names
+carry their effort (`gemini-4-neon-high`) and agy refuses a different
+`--effort` with them, so with such a name `--effort` is dropped (a warning
+says so).
+
+agy reports tokens, not money: a round records its tokens and no cost (a price
+in `[package.metadata.djinn.prices]` matching the model gives an estimate,
+which `--limit` then counts). The post-mortem and the ideator run agy
+read-only (no command, edit, MCP tool or web access), bounded by
+`--print-timeout`. agy keeps its sign-in and its conversations under
+`~/.gemini/antigravity-cli` and `~/.config/antigravity`: a sandbox that runs
+it needs both, writable (agy's file tools never read the sign-in, but a shell
+command the permission list allows, `cat`, can: give a sandboxed agent a copy
+of its own), and a resumed round needs the same directory as the
+interrupted run (another account through a copy of that directory works,
+another `$HOME` does not find the conversation).
 
 ## Driving optimize from a scheduler
 

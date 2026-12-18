@@ -523,8 +523,10 @@ pub fn emit_cx<'a>(cfg: &'a Config, lowered: &[Lowered], impl_names: &'a HashMap
         // `Statements.lean` would fail on every shared-guard `wf`
         wf_linear: wf_linear() && audit_kernel(),
         audit_kernel: audit_kernel(),
-        ghost_types: parse_spec(cfg).map(|p| emit::ghost_types_lean(&p.types, type_names)).unwrap_or_default(),
-        ghosts: parse_spec(cfg).map(|p| p.types.ghost.iter().cloned().collect()).unwrap_or_default(),
+        // the ghost types: `translate` fills them in from the program it
+        // parsed (only `Spec.lean` uses them)
+        ghost_types: String::new(),
+        ghosts: Vec::new(),
         ns: &cfg.ns,
         impl_names,
         type_names,
@@ -1373,19 +1375,22 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result
     let tn = type_names(cfg, &prog);
     let lowered = djinn_syntax::lower_program_named(&prog, &tn).map_err(|e| fail_at(cfg, e))?;
     let names = impl_names(cfg);
-    let cx = emit_cx(cfg, &lowered, &names, &tn);
+    let mut cx = emit_cx(cfg, &lowered, &names, &tn);
+    cx.ghost_types = emit::ghost_types_lean(&prog.types, &tn);
+    cx.ghosts = prog.types.ghost.iter().cloned().collect();
     archive_stale(cfg, &lowered, &cx, log, archive_rust)?;
     let w = |name: &str, text: String| -> Result<(), String> {
         fs::write(dir.join(name), text).map_err(|e| format!("{name}: {e}"))
     };
-    w("Vocab.lean", emit::vocab_lean())?;
+    let spec = emit::spec_lean(&cx, &lowered);
+    w("Vocab.lean", emit::vocab_lean_with(spec.contains("djinn_upd")))?;
     let tables = spec_tables(&prog);
     if tables.is_empty() {
         let _ = fs::remove_file(dir.join("Tables.lean"));
     } else {
         w("Tables.lean", emit::tables_lean(&cfg.ns, &tables))?;
     }
-    w("Spec.lean", emit::spec_lean(&cx, &lowered))?;
+    w("Spec.lean", spec)?;
     w("Obligations.lean", emit::obligations_lean(&cx, &lowered))?;
     w("Statements.lean", emit::statements_lean(&cx, &lowered))?;
     w("Audit.lean", emit::audit_lean(&cx, &lowered))?;
@@ -1590,13 +1595,26 @@ pub(crate) fn declares_std_feature(crate_dir: &Path) -> bool {
         .is_some_and(|v| djinn_syntax::cfg::no_std_opt_in(&djinn_syntax::cfg::feature_table(&v)))
 }
 
-/// The files of the specification and the solution that test `feature = "std"` (by text, any
-/// spacing): `std` names no profile (`djinn_syntax::cfg::verified_features`), so nothing the
+/// The files of the specification and the solution that test `feature = "std"` (as Rust
+/// tokens: any spacing, a raw string `r"std"` or `r#"std"#` too; a file that does not lex
+/// counts): `std` names no profile (`djinn_syntax::cfg::verified_features`), so nothing the
 /// `no_std` build compiles from the verified files may differ from the verified build.
 fn mentions_std_feature(files: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    fn tests_std(ts: proc_macro2::TokenStream) -> bool {
+        use proc_macro2::TokenTree;
+        let trees: Vec<TokenTree> = ts.into_iter().collect();
+        trees.iter().enumerate().any(|(i, t)| match t {
+            TokenTree::Ident(id) if id.to_string().trim_start_matches("r#") == "feature" => {
+                matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=')
+                    && matches!(trees.get(i + 2), Some(TokenTree::Literal(l)) if syn::parse_str::<syn::LitStr>(&l.to_string()).is_ok_and(|s| s.value() == "std"))
+            }
+            TokenTree::Group(g) => tests_std(g.stream()),
+            _ => false,
+        })
+    }
     files
         .iter()
-        .filter(|f| fs::read_to_string(f).is_ok_and(|t| t.split_whitespace().collect::<String>().contains("feature=\"std\"")))
+        .filter(|f| fs::read_to_string(f).map(|t| t.parse::<proc_macro2::TokenStream>().map(tests_std).unwrap_or(true)).unwrap_or(false))
         .cloned()
         .collect()
 }
@@ -1710,6 +1728,16 @@ fn knob(v: Option<&str>) -> Option<u32> {
     v.and_then(|s| s.trim().parse::<u32>().ok()).filter(|n| *n > 0)
 }
 
+/// `DJINN_REPLAY_SHARDS=N` with N >= 2: the audit's kernel replay runs on N threads
+/// (`emit::audit_lean_sharded`, which argues it checks the same); unset, invalid or 1: on one.
+pub(crate) fn replay_shards() -> Option<u32> {
+    replay_shards_from(std::env::var("DJINN_REPLAY_SHARDS").ok().as_deref())
+}
+
+fn replay_shards_from(v: Option<&str>) -> Option<u32> {
+    knob(v).filter(|n| *n >= 2)
+}
+
 fn lean_threads_from(build: bool, jobs: Option<&str>, threads: Option<&str>) -> Option<(u32, &'static str)> {
     let j = knob(jobs).map(|n| (n, "DJINN_LAKE_JOBS"));
     let t = knob(threads).map(|n| (n, "DJINN_LEAN_THREADS"));
@@ -1726,10 +1754,16 @@ pub(crate) fn lake_knobs() -> Vec<(&'static str, String)> {
 
 /// Apply [`lean_threads`] to a `lake` command; the note for the log, when a limit was set.
 pub(crate) fn limit_lake(cmd: &mut Command) -> Option<String> {
-    if cmd.get_program() != "lake" {
+    // `lake ARGS`, or the sandbox's `REAPER REAPER_ARG lake ARGS` (`crate::sandbox`)
+    let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+    let lake_args: &[&std::ffi::OsStr] = if cmd.get_program() == "lake" {
+        &args
+    } else if args.len() >= 2 && args[0] == crate::sandbox::REAPER_ARG && args[1] == "lake" {
+        &args[2..]
+    } else {
         return None;
-    }
-    let build = matches!(cmd.get_args().next().and_then(|a| a.to_str()), Some("build" | "exe"));
+    };
+    let build = matches!(lake_args.first().and_then(|a| a.to_str()), Some("build" | "exe"));
     let (n, from) = lean_threads(build)?;
     cmd.env("LEAN_NUM_THREADS", n.to_string());
     Some(format!("LEAN_NUM_THREADS={n} from {from}"))
@@ -1743,6 +1777,18 @@ mod lake_knob_tests {
         assert_eq!(f(true, None, None), None);
         assert_eq!(f(true, Some(""), Some("0")), None);
         assert_eq!(f(false, Some("x"), Some("-2")), None);
+    }
+    #[test]
+    fn replay_shards_need_two_or_more() {
+        use super::replay_shards_from as r;
+        assert_eq!(r(None), None);
+        assert_eq!(r(Some("")), None);
+        assert_eq!(r(Some("0")), None);
+        assert_eq!(r(Some("1")), None);
+        assert_eq!(r(Some("x")), None);
+        assert_eq!(r(Some("-3")), None);
+        assert_eq!(r(Some(" 8 ")), Some(8));
+        assert_eq!(r(Some("2")), Some(2));
     }
     #[test]
     fn jobs_for_builds_threads_for_lean() {
@@ -1866,23 +1912,54 @@ pub(crate) fn run_capture(cmd: &mut Command, what: &str, log: &mut Log) -> Resul
     Ok((status.success(), text))
 }
 
-/// Step 6 of the gate: the library (the proofs) and `<NS>.Statements` (the obligations' statements
-/// without the proofs; it imports only Spec, Code and Vocab) in ONE `lake build <NS>
-/// <NS>.Statements`, not two runs one after the other: Lake schedules both module graphs in one job
-/// pool, so Statements elaborates while the proofs build. Same targets as before: `<NS>` is the
-/// lakefile's only (default) `lean_lib`. A failure names what failed, from Lake's closing list of failed
-/// targets: `FAIL: lake build (statements)` when only Statements failed, `FAIL: lake build`
-/// otherwise (a module both import, or the proofs), with every `error:` block of the run.
+/// Step 6 of the gate, in the sandbox (`crate::sandbox`): first `<NS>.Statements` alone (the
+/// obligations' statements without the proofs; it imports only the generated Spec, Code and Vocab,
+/// so no implementer file is elaborated), whose build outputs are then fingerprinted; then the
+/// library (the proofs) in `lake build <NS> <NS>.Statements`, after which those outputs must be
+/// unchanged. `<NS>` is the lakefile's only (default) `lean_lib`. A failure names what failed:
+/// `FAIL: lake build (statements)` when the first build failed, otherwise from Lake's closing list
+/// of failed targets (`FAIL: lake build`), with every `error:` block of the run.
 pub(crate) fn lake_build_with_statements(cfg: &Config, log: &mut Log) -> Result<String, String> {
     let st = format!("{}.Statements", cfg.ns);
     // the kernel audit (`audit_kernel`): the proofs module instead of the library, whose root
     // imports `Obligations.lean` (Spec, Code and Vocab are imported by both targets)
     let main = if audit_kernel() { format!("{}.Proofs", cfg.ns) } else { cfg.ns.clone() };
-    let (ok, text) = run_capture(Command::new("lake").args(["build", &main, &st]).current_dir(&cfg.proofs), &format!("lake build {main} {st} (the proofs and, alongside, the statements)"), log)?;
+    // both in the sandbox (`crate::sandbox`), writing only the build output: first the generated
+    // modules alone (Statements and what it imports: no implementer file is elaborated), whose
+    // outputs are then fingerprinted; then the proofs, after which those outputs must be unchanged
+    let build = cfg.proofs.join(".lake").join("build");
+    let modules = crate::sandbox::import_closure(&cfg.proofs, &cfg.ns, &st)?;
+    let mut a = crate::sandbox::lake(&cfg.proofs, std::slice::from_ref(&build), &cfg.state_dir())?;
+    let (ok, text_a) = run_capture(a.args(["build", &st]), &format!("lake build {st} (the statements and the generated modules, before any proof)"), log)?;
+    if !ok {
+        let msg = lake_failure(&text_a, &cfg.ns);
+        let body = msg.split_once('\n').map(|(_, b)| b).unwrap_or("");
+        return Err(format!("FAIL: lake build (statements): `{st}` (the obligations' statements, with the specification and the translated code they import) did not build\n{body}"));
+    }
+    let trusted = crate::sandbox::TrustedOutputs::take(&build, modules)?;
+    let mut b = crate::sandbox::lake(&cfg.proofs, std::slice::from_ref(&build), &cfg.state_dir())?;
+    let (ok, text) = run_capture(b.args(["build", &main, &st]), &format!("lake build {main} {st} (the proofs and, alongside, the statements)"), log)?;
+    trusted.check(&build, &cfg.ns)?;
     if ok {
         return Ok(text);
     }
     Err(lake_failure(&text, &cfg.ns))
+}
+
+/// Before any `lake build`: the lakefile is the one `translate` writes (requiring the configured
+/// Aeneas backend), and no implementer Lean file uses what `crate::leancheck` refuses.
+fn check_lean_inputs(cfg: &Config) -> Result<(), String> {
+    crate::leancheck::check_lakefile(&cfg.proofs, &cfg.ns, cfg.aeneas_lean.as_deref().map(Path::new))?;
+    let ev = djinn_syntax::project::evidence(&cfg.crate_dir, &cfg.solution_dir(), &cfg.proof_root(), &cfg.ns, cfg.backend).map_err(|e| format!("FAIL: the proof files cannot be fingerprinted: {e}"))?;
+    let files: Vec<std::path::PathBuf> = ev.files.into_iter().filter(|f| f.starts_with(&cfg.proofs)).collect();
+    crate::leancheck::check_files(&files, &|f| cfg.rel(f))
+}
+
+/// The axiom audit's `phase` in the sandbox (nothing writable: it reads the built modules).
+fn audit_command(cfg: &Config, audit_rel: &str, phase: &str) -> Result<Command, String> {
+    let mut c = crate::sandbox::lake(&cfg.proofs, &[], &cfg.state_dir())?;
+    c.args(["env", "lean", AUDIT_TSTACK, "--run"]).arg(audit_rel).arg(phase);
+    Ok(c)
 }
 
 /// The message of a failed `lake build <NS> <NS>.Statements`: which part failed, the `error:`
@@ -2165,6 +2242,7 @@ fn quick_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Result<bool,
             let _ = fs::write(&key_path, quick_key(cfg, &sources));
         }
     }
+    check_lean_inputs(cfg).map_err(|e| stage("lean check", e))?;
     let text = lake_build_with_statements(cfg, log).map_err(|e| stage("lake build", e))?;
     let sorries: Vec<&str> = text.lines().filter(|l| l.contains("declaration uses 'sorry'") || l.contains("declaration uses `sorry`")).collect();
     if !sorries.is_empty() {
@@ -2176,7 +2254,8 @@ fn quick_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Result<bool,
     if audit_kernel() {
         let lowered = translate_names(cfg).map_err(|e| stage("specification", e))?;
         let audit_rel = format!("{}/Audit.lean", cfg.ns);
-        let out = run(Command::new("lake").args(["env", "lean", AUDIT_TSTACK, "--run"]).arg(&audit_rel).arg("statements").current_dir(&cfg.proofs), "axiom audit (statements)", log).map_err(|e| stage("axiom audit", e))?;
+        let mut cmd = audit_command(cfg, &audit_rel, "statements").map_err(|e| stage("axiom audit", e))?;
+        let out = run(&mut cmd, "axiom audit (statements)", log).map_err(|e| stage("axiom audit", e))?;
         let bad: Vec<String> = out
             .lines()
             .filter_map(|l| l.strip_prefix("djinn-audit "))
@@ -2314,6 +2393,8 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
         }
     }
     check_code_literals(&code_files, &llbc_json).map_err(|e| stage("literals", format!("FAIL: {e}")))?;
+    // 3c. hashing only where the trusted models follow Rust (`models::check_hashing`)
+    crate::models::check_hashing(&code_files).map_err(|e| stage("externals", e))?;
     // 4. audit translation.json: no local opaque items, no unknown externals
     // (Aeneas writes it next to its output; it belongs to the scratch space)
     let _ = fs::rename(cfg.proofs.join("translation.json"), cfg.translation_path());
@@ -2801,7 +2882,15 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let tn = type_names(cfg, &prog);
     let cx = emit_cx(cfg, &lowered, &names, &tn);
     let audit_text = emit::audit_lean(&cx, &lowered);
+    // `DJINN_REPLAY_SHARDS=N`: the replay phase over N threads, the same check (`emit::audit_lean_sharded`)
+    let shards = if replay { replay_shards() } else { None };
+    let audit_text = match shards {
+        Some(_) => emit::audit_lean_sharded(&audit_text).map_err(|e| stage("axiom audit", e))?,
+        None => audit_text,
+    };
     let short: Vec<String> = lowered.iter().flat_map(|d| emit::obligations(&cx, d)).map(|o| o.name).collect();
+    // 5b. the lakefile is the generated one, and the implementer's Lean runs nothing beyond elaboration
+    check_lean_inputs(cfg).map_err(|e| stage("lean check", e))?;
     // 6. lake build, and the statements elaborated without the proofs
     let built = lake_build_with_statements(cfg, log);
     match built {
@@ -2827,7 +2916,13 @@ fn verify_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log, report: &mut R
     let mut audit = String::new();
     let phases: &[&str] = if replay { &["statements", "replay"] } else { &["statements"] };
     for phase in phases {
-        let out = run(Command::new("lake").args(["env", "lean", AUDIT_TSTACK, "--run"]).arg(&audit_rel).arg(phase).current_dir(&cfg.proofs), &format!("axiom audit ({phase})"), log).map_err(|e| stage("axiom audit", e))?;
+        let mut cmd = audit_command(cfg, &audit_rel, phase).map_err(|e| stage("axiom audit", e))?;
+        let mut what = format!("axiom audit ({phase})");
+        if let (Some(n), true) = (shards, *phase == "replay") {
+            cmd.arg(n.to_string());
+            what = format!("axiom audit (replay, {n} threads: DJINN_REPLAY_SHARDS)");
+        }
+        let out = run(&mut cmd, &what, log).map_err(|e| stage("axiom audit", e))?;
         audit.push_str(&out);
         if !audit.ends_with('\n') {
             audit.push('\n');
@@ -3223,6 +3318,30 @@ mod tests {
         let p = super::external_patterns(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(p, vec!["core::num::{u64}::count_ones".to_string(), "bits::spec::K".to_string()]);
+    }
+
+    #[test]
+    fn std_feature_tests_are_found_as_tokens() {
+        use std::fs;
+        let d = std::env::temp_dir().join(format!("djinn-stdfeat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let cases = [
+            ("a.rs", "#[cfg(feature = \"std\")] fn f() {}", true),
+            ("b.rs", "#[cfg(feature = r\"std\")] fn f() {}", true),
+            ("c.rs", "#[cfg(all(feature=r#\"std\"#, unix))] fn f() {}", true),
+            ("d.rs", "#[cfg(feature = \"simd\")] fn f() {} // feature = \"std\" in a comment", false),
+            ("e.rs", "fn f( {", true),
+        ];
+        let files: Vec<std::path::PathBuf> = cases.iter().map(|(n, t, _)| {
+            fs::write(d.join(n), t).unwrap();
+            d.join(n)
+        }).collect();
+        let hit = super::mentions_std_feature(&files);
+        for ((n, _, want), f) in cases.iter().zip(&files) {
+            assert_eq!(hit.contains(f), *want, "{n}");
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

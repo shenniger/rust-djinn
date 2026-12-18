@@ -603,11 +603,12 @@ pub fn accept(cfg: &Config, json: bool) -> u8 {
     }
     eprintln!("== accept: round {}: verifying {} against the checkpoint", r.cycle, r.jail.display());
     let v = verify::verify(cfg, Some(&r.jail), &mut Log::new(!json));
-    if !v.pass {
+    let missing = v.unimplemented();
+    if !v.pass || !missing.is_empty() {
         let back = optimize::revert(cfg, "accept: the held round does not verify");
         let msg = format!(
-            "the held round does not verify (stage: {}); {}; it is still held: `optimize reject` it, or fix what failed and retry",
-            v.stage,
+            "the held round does not verify ({}); {}; it is still held: `optimize reject` it, or fix what failed and retry",
+            if v.pass { format!("not implemented: {}", missing.join(", ")) } else { format!("stage: {}", v.stage) },
             match back {
                 Ok(()) => "the crate is back at the checkpoint".to_string(),
                 Err(e) => format!("restoring the checkpoint failed too: {e}"),

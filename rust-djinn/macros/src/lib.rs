@@ -53,7 +53,7 @@ pub fn djinn(input: TokenStream) -> TokenStream {
 
 /// `#[djinn::ghost]` on a `struct` or `enum`: a specification-only type (its
 /// fields may be `int`, `Stream<T>`, `TotalMap<K, V>`). It is erased from
-/// the Rust program; the Rocq and Lean backends define it.
+/// the Rust program; the Lean and Rocq backends define it (Verus refuses it).
 #[proc_macro_attribute]
 pub fn ghost(_attr: TokenStream, _item: TokenStream) -> TokenStream {
     TokenStream::new()

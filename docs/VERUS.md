@@ -290,7 +290,14 @@ Z3 replace Lean's kernel and the Aeneas model. Beyond that:
   allowed because a parallel implementation is a legitimate way to meet a
   performance target (`cargo djinn optimize`).
 - **Items outside `verus! { }`** are ignored by Verus; a verified function
-  cannot call them, so a solution written outside the macro fails.
+  cannot call them, so a solution written outside the macro fails. Verus's
+  attribute syntax for plain Rust items is refused (`#[verus_verify]`,
+  `#[verus_spec]`, `proof_with!`, `proof_decl!`, and any identifier holding
+  `_VERUS_`): with it, `proof_with!` makes Verus check a call to a verified
+  twin `_VERUS_VERIFIED_f` while the compiled crate calls the unverified `f`.
+  An `impl` outside the macro is refused too: verified generic code can call
+  a trait method (`Clone::clone`, `Default::default`) of such an impl, which
+  Verus never checked.
 - **Verus's result is read strictly:** the `verification results:: N
   verified, 0 errors` line, exit status 0, no error block, and `N` at least
   the number of obligations; anything else fails. The real crate must also
@@ -381,6 +388,10 @@ backend handles them.
   `proofs`, `solution` or `lib`.
 - A user type recursive through a field that holds a sequence (its equality
   by contents would need a termination measure).
+- The specification-only extensions of [SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md):
+  `#[inductive]`, `#[open]` and `#[assume]` rels, `vec![..]`,
+  `[..].concat()` and `TotalMap` values. `#[djinn::ghost]` types,
+  `Stream<T>` and `TotalMap<K, V>` have no Verus model either.
 
 A constructor or struct literal whose integer field is computed (`K::V(x +
 1)`) gets the well-formedness obligation that the value fits the field's

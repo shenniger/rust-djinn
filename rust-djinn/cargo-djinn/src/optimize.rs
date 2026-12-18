@@ -189,13 +189,13 @@ const FULL_POSTMORTEMS: usize = 8;
 const API_ERROR_VERDICT: &str = "agent stopped on an API error";
 
 /// The session a resumed round continues, and why it continues none when it has one: the recorded session only
-/// when the agent now is the one that ran the round and can resume sessions (`agent::can_resume_session`: claude
-/// and custom; a Codex thread id or an omp session is not continued, and another agent's session means nothing).
+/// when the agent now is the one that ran the round and can resume sessions (`agent::can_resume_session`: claude,
+/// agy and custom; a Codex thread id or an omp session is not continued, and another agent's session means nothing).
 pub fn resume_session(r: &crate::held::Resumable, agent: Agent) -> (Option<String>, Option<String>) {
     match &r.session_id {
         None => (None, None),
         Some(_) if r.agent != agent.name() => (None, Some(format!("round {} ran under {}, not {}: its session is not continued", r.cycle, r.agent, agent.name()))),
-        Some(_) if !agent::can_resume_session(agent) => (None, Some(format!("{} sessions cannot be continued (claude and custom agents can)", agent.name()))),
+        Some(_) if !agent::can_resume_session(agent) => (None, Some(format!("{} sessions cannot be continued (claude, agy and custom agents can)", agent.name()))),
         Some(s) => (Some(s.clone()), None),
     }
 }
@@ -1543,7 +1543,8 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         let prev = resuming_now.as_ref().map(|r| (r.cost_usd, r.tokens_in, r.tokens_out, r.elapsed_secs)).unwrap_or_default();
         let cost = match (this_cost, resuming_now.is_some()) {
             (Some(c), _) => Some(c + prev.0),
-            (None, true) => Some(prev.0),
+            // an agent that reports no cost (agy) stays unknown, not $0, over its resumed runs
+            (None, true) => (prev.0 > 0.0).then_some(prev.0),
             (None, false) => None,
         };
         let resumes = resuming_now.as_ref().map(|r| r.resumes + 1).unwrap_or(0);
@@ -1676,8 +1677,11 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 code = held::EXIT_INTERRUPTED;
                 break 'judge false;
             }
-            if !r.pass {
-                attempt.verdict = format!("did not verify (stage: {})", r.stage);
+            // a PASS with a `fn` left unimplemented is the specification's PASS, not the crate's
+            // (the deleted `fn` would be compiled from nothing the verify checked)
+            let missing = r.unimplemented();
+            if !r.pass || !missing.is_empty() {
+                attempt.verdict = if r.pass { format!("did not verify: not implemented: {}", missing.join(", ")) } else { format!("did not verify (stage: {})", r.stage) };
                 eprintln!("cycle {cycle}: {}", attempt.verdict);
                 restore = revert(cfg, "verification failed");
                 break 'judge false;
@@ -2018,6 +2022,7 @@ mod resume_tests {
         let r = |agent: &str, s: Option<&str>| crate::held::Resumable { cycle: 4, agent: agent.into(), session_id: s.map(String::from), ..Default::default() };
         assert_eq!(resume_session(&r("claude", Some("S1")), Agent::Claude), (Some("S1".into()), None));
         assert_eq!(resume_session(&r("custom", Some("S1")), Agent::Custom).0.as_deref(), Some("S1"));
+        assert_eq!(resume_session(&r("agy", Some("conv-1")), Agent::Agy), (Some("conv-1".into()), None));
         // a Codex round cut short: its thread id is not a session to continue; a fresh one in the same jail
         let (s, why) = resume_session(&r("codex", Some("thread-9")), Agent::Codex);
         assert!(s.is_none() && why.unwrap().contains("codex"));
@@ -2081,9 +2086,9 @@ mod resume_tests {
         assert!(verified_unchanged(&cfg).unwrap_err().contains("stale"));
         fs::write(cfg.solution_dir().join("mod.rs"), "// v1\n").unwrap();
         assert!(verified_unchanged(&cfg).is_ok());
-        // a changed specification or crate source
+        // a changed specification or crate source (fingerprinted by the report, like the solution)
         fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() { } }\n").unwrap();
-        assert_eq!(verified_unchanged(&cfg).unwrap_err(), "the specification or crate sources changed");
+        assert!(verified_unchanged(&cfg).unwrap_err().contains("changed: src/lib.rs"), "{:?}", verified_unchanged(&cfg));
         fs::write(d.join("src").join("lib.rs"), "pub mod bench { pub fn workload() {} }\n").unwrap();
         assert!(verified_unchanged(&cfg).is_ok());
         // a FAILed report

@@ -790,7 +790,7 @@ mod tests {
         // the machine drifts 2x over the rounds; the candidate is 10% faster in every round
         let yard = vec![100.0, 150.0, 200.0, 120.0, 180.0];
         let cand: Vec<f64> = yard.iter().map(|y| y * 0.9).collect();
-        let r = PairedResult { points: vec![PairedPoint { id: 1, yard_ns: yard.clone(), cand_ns: cand, size: Some(5), yard_size: Some(5), hash: Some(7), yard_hash: Some(7), ..Default::default() }] };
+        let r = PairedResult { points: vec![PairedPoint { id: 1, yard_ns: yard.clone(), cand_ns: cand, size: Some(5), yard_size: Some(5), hash: Some(7), yard_hash: Some(7), ..Default::default() }], ..Default::default() };
         let m = crate::bench::paired_measurement(&r, 0.0).unwrap();
         let s = compare_paired(&m, None);
         assert!(s.paired);
@@ -807,7 +807,7 @@ mod tests {
         let mut types = BTreeMap::new();
         types.insert("fast".to_string(), TypeRounds { yard_ns: vec![10.0, 10.1, 9.9], cand_ns: vec![8.0, 8.1, 7.9] });
         types.insert("slow".to_string(), TypeRounds { yard_ns: vec![20.0, 20.2, 19.8], cand_ns: vec![20.0, 20.2, 19.8] });
-        let r = PairedResult { points: vec![PairedPoint { id: 2, types, ..Default::default() }] };
+        let r = PairedResult { points: vec![PairedPoint { id: 2, types, ..Default::default() }], ..Default::default() };
         let s = compare_paired(&crate::bench::paired_measurement(&r, 0.0).unwrap(), None);
         let p = &s.points[0];
         assert_eq!(p.types.len(), 2);
@@ -828,7 +828,7 @@ mod tests {
         };
         let yard: Vec<f64> = (0..rounds).map(|_| 1000.0 * (1.0 + 0.3 * normal(rng)).abs().max(0.1)).collect();
         let cand: Vec<f64> = yard.iter().map(|y| y * ((1.0 - gain).ln() + sd * normal(rng)).exp()).collect();
-        crate::bench::paired_measurement(&PairedResult { points: vec![PairedPoint { id: 1, yard_ns: yard, cand_ns: cand, ..Default::default() }] }, 0.0).unwrap()
+        crate::bench::paired_measurement(&PairedResult { points: vec![PairedPoint { id: 1, yard_ns: yard, cand_ns: cand, ..Default::default() }], ..Default::default() }, 0.0).unwrap()
     }
 
     #[test]

@@ -843,6 +843,12 @@ const BANNED_IDENTS: &[&str] = &[
     // `vstd::pervasive::print_u64` is an `external_body` function that prints,
     // callable from verified code; `pervasive` also holds `unreached`, …
     "pervasive", "print_u64",
+    // Verus's attribute syntax for plain Rust items (`#[verus_verify]`, `#[verus_spec]`,
+    // `proof_with!`, `proof_decl!`): `proof_with!` makes Verus check a call to a twin
+    // `_VERUS_VERIFIED_f` while the compiled crate calls the unverified `f`; every item of the
+    // implementer's is written inside `verus! { }` instead (identifiers holding `_VERUS_` are
+    // refused too, `banned`)
+    "verus_verify", "verus_spec", "proof_with", "proof_decl", "dual_spec",
 ];
 
 /// Macros whose expansion depends on where and how the file is compiled.
@@ -871,11 +877,34 @@ pub fn audit_sources(cfg: &Config) -> Result<(), String> {
         // the proof files resolve `mod helper;` and `#[path]` inside `src/`
         let root = if f.starts_with(&sol) { &sol } else { &src };
         djinn_syntax::project::solution_escapes(root, &f, &bytes).map_err(|e| format!("FAIL: {}", e.replace(&format!("{}/", cfg.crate_dir.display()), "")))?;
+        if impl_outside_verus(ts.clone()) {
+            return Err(format!("FAIL: {} has an `impl` outside `verus! {{ }}`: Verus never sees it, yet verified generic code can call it (a `Clone` or `Default` of a type the solution declares, say); write every `impl` inside `verus! {{ }}`", cfg.rel(&f)));
+        }
         if let Some(why) = banned(ts) {
             return Err(format!("FAIL: {} uses {why}, which the Verus backend does not allow in the implementer's files (it could change what is verified or what is compiled)", cfg.rel(&f)));
         }
     }
     Ok(())
+}
+
+/// Is there an `impl` outside every `verus! { … }` of the file (at any depth, in a `mod` say)?
+fn impl_outside_verus(ts: proc_macro2::TokenStream) -> bool {
+    use proc_macro2::TokenTree;
+    let trees: Vec<TokenTree> = ts.into_iter().collect();
+    let mut i = 0;
+    while i < trees.len() {
+        match &trees[i] {
+            TokenTree::Ident(id) if id == "verus" && matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!') && matches!(trees.get(i + 2), Some(TokenTree::Group(_))) => {
+                i += 3;
+                continue;
+            }
+            TokenTree::Ident(id) if id == "impl" => return true,
+            TokenTree::Group(g) if impl_outside_verus(g.stream()) => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 fn banned(ts: proc_macro2::TokenStream) -> Option<String> {
@@ -888,6 +917,9 @@ fn banned(ts: proc_macro2::TokenStream) -> Option<String> {
                 let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
                 // the lifetime `'static` is a `'` punct then the ident `static`
                 let lifetime = i > 0 && matches!(&trees[i - 1], TokenTree::Punct(p) if p.as_char() == '\'');
+                if name.contains("_VERUS_") {
+                    return Some(format!("`{name}` (a name of Verus's own: `_VERUS_` identifiers are how the attribute syntax pairs an unverified function with a verified twin)"));
+                }
                 if BANNED_IDENTS.contains(&name.as_str()) && !lifetime {
                     return Some(match name.as_str() {
                         "static" => "a `static` item (global state is a side effect no relation constrains)".to_string(),
@@ -1413,6 +1445,11 @@ mod tests {
             "verus! { pub axiom fn f() ensures false; }",
             "verus! { exec static COUNTER: std::sync::atomic::AtomicU32 ensures true { std::sync::atomic::AtomicU32::new(0) } }",
             "static X: u32 = 1;",
+            // the attribute syntax: `proof_with!` pairs `helper` (compiled) with a verified twin
+            "#[verus_verify] #[verus_spec(r => ensures r == 1)] pub fn clamp() -> i32 { proof_with!(Ghost(())); helper() }",
+            "#[verus_verify(dual_spec(inc_spec))] pub fn inc(x: u8) -> u8 { x + 1 }",
+            "pub fn _VERUS_VERIFIED_helper(g: Ghost<()>) -> i32 { 1 }",
+            "fn f() { proof_decl! { let ghost x = 1; } }",
         ];
         for b in bad {
             assert!(banned(b.parse().unwrap()).is_some(), "{b}");
@@ -1427,6 +1464,10 @@ mod tests {
         for g in good {
             assert!(banned(g.parse().unwrap()).is_none(), "{g}");
         }
+        // an `impl` Verus never sees (a side-effecting `Clone` a verified generic function calls)
+        assert!(impl_outside_verus("verus! { pub struct S { pub v: u32 } } impl Clone for S { fn clone(&self) -> S { S { v: 9 } } }".parse().unwrap()));
+        assert!(impl_outside_verus("mod m { impl Default for super::S { fn default() -> Self { todo!() } } }".parse().unwrap()));
+        assert!(!impl_outside_verus("use vstd::prelude::*; verus! { pub struct S; impl S { pub fn f(&self) {} } }".parse().unwrap()));
     }
 
     #[test]

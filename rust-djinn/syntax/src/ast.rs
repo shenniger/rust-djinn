@@ -203,12 +203,14 @@ pub struct Decl {
     /// trusted, like the specification itself (docs/ROCQ.md).
     pub rocq: Option<String>,
     /// `#[open]` on a body-less rel: a relation the specification leaves
-    /// open (a Rocq `Parameter`), like CompCert's semantics of external
-    /// calls. Rocq and Lean backends; part of what a reader must trust.
+    /// open (a Lean `axiom`, a Rocq `Parameter`), like CompCert's semantics
+    /// of external calls. Lean and Rocq backends; part of what a reader must
+    /// trust.
     pub abstract_rel: bool,
     /// `#[assume]` on a rel without parameters or outputs: a property the
-    /// specification assumes of its abstract rels (a Rocq `Axiom`), with an
-    /// obligation that some instance of them satisfies it. Rocq and Lean backends.
+    /// specification assumes of its open rels (a Lean `axiom`, a Rocq
+    /// `Axiom`), with an obligation that some instance of them satisfies it.
+    /// Lean and Rocq backends.
     pub assumption: bool,
 }
 
@@ -1110,8 +1112,8 @@ pub struct TypeDefs {
     pub structural: std::collections::HashSet<String>,
     /// The `struct`s and `enum`s marked `#[djinn::ghost]`: specification-only
     /// types (erased from the Rust program), whose fields may be `int`,
-    /// `Stream<T>` and `TotalMap<K, V>`. The Rocq and Lean backends define them
-    /// in `Spec.v` / `Spec.lean` (in Rocq, with sequences as lists).
+    /// `Stream<T>` and `TotalMap<K, V>`. The Lean and Rocq backends define them
+    /// in `Spec.lean` / `Spec.v` (in Rocq, with sequences as lists).
     pub ghost: std::collections::HashSet<String>,
 }
 

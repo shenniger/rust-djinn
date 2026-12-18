@@ -390,11 +390,12 @@ The bodies constrain the output. The forms you will use first:
 | `a << n`  `a >> n` | `a * 2^n` and `a / 2^n` (rounding down): integers are mathematical, so `<<` drops no bits; a 32-bit word is `(a << n) % 2.pow(32)` |
 | `const K: &[u32] = &[…];` then `K[i]`, `K.len()` | an array constant of the file, a table of integers (any size: tables are packed for Lean) |
 | `x.count_ones()`  `x.leading_zeros()`  `x.trailing_zeros()` (and `count_zeros`, `leading_ones`, `trailing_ones`) | Rust's bit counts of a machine integer (or of `e as u32`) |
+| `e as u8`  `c as u32`  `b as char` | a cast in a constraint is not Rust's: an integer cast to an integer type keeps its value (`(-1i32) as u8` is −1 there, never 255: the specification has no overflow); only as the receiver of a bit method (`(e as u8).count_ones()`, rotations) does it mean the low bits, two's complement (255's bits, so 8). `char as u32` is the code point; `u8 as char` and an integer cast to `char` are `Char.ofNat`, which gives `'\0'` for a value that is no `char` (a surrogate, above `0x10FFFF`): guard such a cast with the range you mean |
 | `x.rotate_left(n)`  `x.rotate_right(n)` | Rust's rotations at `x`'s width |
 | `x.wrapping_add(y)`  `x.wrapping_sub(y)`  `x.wrapping_mul(y)` | the result reduced to `x`'s width, as Rust computes it (two's complement for signed `x`) |
 | `x == if c { a } else { b }` | a value chosen by a condition; each branch need only make sense where it is taken |
 | `f(x > 0)`  `b == s.iter().all(\|e\| ok(e))` | a comparison passed as a `bool`; closures may call `rel`s |
-| `u32::MAX`  `i8::MIN`  `u16::BITS`  `usize::MAX` | integer bounds (`usize`'s width is left open: 32 or 64 bits) |
+| `u32::MAX`  `i8::MIN`  `u16::BITS`  `usize::MAX` | integer bounds (`usize`'s width is left open: 32 or 64 bits; proofs may assume 64, `Djinn.Vocab.platform_64`, so a verified crate compiles only for 64-bit targets) |
 | `old(v)` | the entry value of a `&mut` parameter |
 | `#[requires(…)]` `#[ensures(…)]` | precondition; a consequence exported to callers and proved from the body |
 | `lemma name { … }`  `lemma name: stmt` | a fact about the specification, proved from the relations alone (`name.holds`); not callable |
@@ -405,12 +406,24 @@ The bodies constrain the output. The forms you will use first:
 | `any x: T where c;` | a value the implementer chooses, within `c` — in a `fn` marked `#[weakly_specified]` (see [ANY.md](ANY.md)) |
 | `#[weakly_specified]` | required on every `fn` that has an `any` or calls one that does: the implementer's choices are reviewed by a human |
 | `use dep::{a, b};`  `dep::name(…)` | a Djinn dependency's declarations, by name: a Cargo dependency whose manifest has `[package.metadata.djinn]` (see [MODULES.md](MODULES.md)) |
+| `#[inductive]` `#[open]` `#[assume]` `#[djinn::ghost]` `Stream<T>` `TotalMap<K, V>` | specification-only extensions for stating an operational semantics: inference rules, ghost state, relations left open (Lean and Rocq backends; see [SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md)) |
 
 Arguments of a `fn` are Rust types; a `rel` may additionally take `int`, the
 mathematical integers, for indices and counts. Structs with `Vec` fields and
 arrays `[T; N]` work as inputs and outputs (an array's length is part of its
 specification). There is no `Box` and no mutual recursion between `rel`s:
 represent a tree as a flat arena of nodes with indices (`example/shapes`).
+The exceptions are `#[djinn::ghost]` types and `#[inductive]` rels, which
+exist only in the specification ([SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md)).
+
+A partial operation in a constraint (`s[i]` past the end, `x / 0`) still has
+a value in Lean (the type's default, `0`), and the `wf` obligation of a `fn`
+or `rel` (every partial operation within its domain, every callee's
+precondition met) is stated with the whole relation as its hypothesis. Where
+that default makes another constraint of the relation false, the hypothesis
+is false and `wf` holds there vacuously: it does not catch the out-of-range
+operation. Guard the operation in the constraint itself (`i < s.len() =>
+s[i] == 0`), or require what makes it defined.
 
 # Examples
 Find more examples in [../example](../example).

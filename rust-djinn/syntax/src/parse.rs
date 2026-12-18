@@ -158,7 +158,7 @@ pub fn parse_block_full(tokens: TokenStream, features: &Features) -> Result<Bloc
             continue;
         }
         // the item ends with its body: the first brace group after the
-        // keyword (or a `;`, for a body-less `#[rocq(..)]` rel)
+        // keyword (or a `;`, for a body-less `#[open]` or `#[rocq(..)]` rel)
         let mut j = kw_pos + 1;
         while j < tts.len() && is_brace(&tts[j]).is_none() && !is_punct(&tts[j], ';') {
             j += 1;
@@ -344,7 +344,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
             let ty: syn::Type = input.parse()?;
             ret = Some((out_name, ty));
         }
-        // `;` in place of a body: a `#[rocq(..)]` declaration (checked below)
+        // `;` in place of a body: an `#[open]` or `#[rocq(..)]` rel (checked below)
         let body_tokens: TokenStream = if input.peek(syn::Token![;]) {
             input.parse::<syn::Token![;]>()?;
             TokenStream::new()
@@ -507,7 +507,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         if !matches!(&ret, Some((_, RType::Bool))) {
             return Err(Error::new(name_span, "a `#[rocq(..)]` rel returns `bool`: whether the Rocq proposition holds"));
         }
-        if !requires.is_empty() || !ensures.is_empty() || !decreases.is_empty() || total || weakly_specified || inductive {
+        if !requires.is_empty() || !ensures.is_empty() || !decreases.is_empty() || total || weakly_specified || inductive || abstract_rel || assumption {
             return Err(Error::new(name_span, "a `#[rocq(..)]` rel takes no other attributes: its meaning is the Rocq term alone"));
         }
         // one term: no `.` that ends a sentence (it could start vernacular of
@@ -571,7 +571,7 @@ pub fn parse_decl_with_features(kind: Kind, tokens: TokenStream, features: &Feat
         return Err(Error::new(name_span, format!("`{}` leaves a choice to the implementer (`any`): mark it `#[weakly_specified]`, so that a human reviews it", decl.name)));
     }
     if decl.is_recursive() && decl.decreases.is_empty() && !decl.inductive {
-        return Err(Error::new(name_span, format!("`{}` is recursive: give a measure that decreases at every recursive call with `#[decreases(..)]` (mathematical integers, lexicographic), or, for the Rocq backend, mark the rel `#[inductive]`", decl.name)));
+        return Err(Error::new(name_span, format!("`{}` is recursive: give a measure that decreases at every recursive call with `#[decreases(..)]` (mathematical integers, lexicographic), or mark the rel `#[inductive]` (the least relation its body is closed under)", decl.name)));
     }
     // a recursive call may hide in a macro call's expansion (`conde!`, say):
     // then the expanded text, which `cargo djinn` reads, settles it
@@ -1631,7 +1631,7 @@ fn convert_expr(e: &syn::Expr) -> Result<Expr> {
             }
             mk(ExprKind::Bin(op, Box::new(l), Box::new(r)))
         }
-        // `S { f: e, .. }` and `S { f: e, ..base }`: a struct value (Rocq backend)
+        // `S { f: e, .. }` and `S { f: e, ..base }`: a struct value
         S::Struct(st) if st.path.segments.len() == 1 && st.path.segments[0].arguments.is_empty() => {
             let mut fields = Vec::new();
             for f in &st.fields {
