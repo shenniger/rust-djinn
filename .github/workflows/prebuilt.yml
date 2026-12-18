@@ -38,11 +38,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Built on the oldest supported systems: binaries built against an
-          # older glibc or macOS also run on newer ones, not the other way round.
+          # Linux: built on the oldest supported runner, since binaries built against an
+          # older glibc also run on newer ones, not the other way round.
+          # macOS: the bundled gmp and zstd come from Homebrew and need the runner's
+          # macOS version or newer (macos-15: macOS 15).
           - os: ubuntu-22.04
             deps: sudo apt-get update && sudo apt-get install -y opam libgmp-dev libzstd-dev pkg-config m4 patchelf rsync
-          - os: macos-14
+          - os: macos-15
             deps: brew install opam gmp zstd rsync
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
