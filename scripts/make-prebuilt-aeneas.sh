@@ -46,6 +46,8 @@ if [ "$platform" = "${platform#macos}" ]; then
     for lib in $(ldd "$stage/bin/aeneas" | awk '/libgmp|libzstd/ { print $3 }'); do
         cp -L "$lib" "$stage/lib/"
     done
+    # Dune's build outputs are read-only, and the Makefiles copy them as they are.
+    chmod u+w "$stage/bin/aeneas" "$stage/charon/bin/charon" "$stage/charon/bin/charon-driver"
     patchelf --set-rpath '$ORIGIN/../lib' "$stage/bin/aeneas"
     # Release builds keep their debug information on Linux (about 900 MB for
     # Charon); nothing needs it.
