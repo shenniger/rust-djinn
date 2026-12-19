@@ -5,6 +5,7 @@ pub mod agent;
 pub mod bench;
 pub mod config;
 pub mod expand;
+pub mod funsplit;
 pub mod guide;
 pub mod guide_rocq;
 pub mod guide_verus;

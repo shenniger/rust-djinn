@@ -219,5 +219,13 @@ You won't need these for a while. They're here so you know they exist.
   strict, and faster on big crates.
 - `cargo djinn verify --quick` is a faster, *non-authoritative* check: good
   while you're iterating, but only a full `verify` counts.
+- `split_funs = true` in `[package.metadata.djinn]` (or `DJINN_SPLIT_FUNS=1`)
+  splits the Aeneas model `Code/Funs.lean` into one Lean module per Rust
+  module, under `Code/Funs/`. Proofs that import only the parts they reason
+  about are then not rebuilt when other Rust modules change. The text is
+  moved, never changed, and `Code/Funs.lean` still imports every part, so the
+  obligations are the same. Then `cargo djinn verify --quick --only
+  Proofs.X,Proofs.Y` builds only those modules and what they import (a
+  *non-authoritative* check of one part of the proofs).
 
 </details>
