@@ -28,7 +28,7 @@ env:
   AENEAS_REPO: https://github.com/shenniger/aeneas
   AENEAS_COMMIT: 16f463e6
   OPAM_PACKAGES: >-
-    dune calendar core_unix domainslib easy_logging logs menhir ocamlformat.0.27.0
+    dune calendar core_unix domainslib easy_logging logs menhir ocamlformat
     ocamlgraph odoc ppx_deriving ppx_deriving_yojson progress unionFind
     visitors yojson zarith
 
