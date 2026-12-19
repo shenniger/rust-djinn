@@ -11,6 +11,5 @@ You're set up. Here's where to go from here:
   Examples](../advanced/index.md)** go further, when you're ready.
 - **[Optimization](../optimization/index.md)** explains how to make your
   verified code fast.
-- **[The language reference](../reference.md)** lists everything you can
-  write, in one table.
-- **[The FAQ](../faq.md)** answers the questions people ask most.
+- You may also find **[the language reference](../reference.md)** or  **[The FAQ](../faq.md)**
+  useful.
