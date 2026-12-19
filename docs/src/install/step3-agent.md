@@ -5,15 +5,17 @@ a coding agent. Everything else (checking, verifying, benchmarking) runs
 locally and costs nothing. djinn works with three agents; install at least
 one:
 
-| Agent | Models | Install | Log in |
-|---|---|---|---|
-| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | Claude | `npm install -g @anthropic-ai/claude-code` or `brew install --cask claude-code` | run `claude` once |
-| [Codex CLI](https://github.com/openai/codex) | GPT | `npm install -g @openai/codex` or `brew install codex` | run `codex` once |
-| [Antigravity CLI](https://antigravity.google/docs/install) | Gemini, Claude | the installer on its website | `agy login` |
+| Agent | Install |
+|---|---|
+| [Claude Code](https://code.claude.com/docs) | `npm install -g @anthropic-ai/claude-code` or `brew install --cask claude-code` |
+| [Codex CLI](https://github.com/openai/codex) | `npm install -g @openai/codex` or `brew install codex` |
+| [Antigravity CLI](https://antigravity.google/docs/install) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` |
 
-Usage counts against your Claude, ChatGPT or Google subscription. (With
-Claude Code or Codex, you can instead set `ANTHROPIC_API_KEY` or
-`OPENAI_API_KEY` and pay per token.)
+Then log in: run `claude`, `codex` or `agy` once in a terminal and follow the
+prompts. Usage counts against your Claude, ChatGPT or Google subscription.
+(You can also pay per token instead: set `ANTHROPIC_API_KEY` for Claude Code,
+or log Codex in with an API key using
+`printenv OPENAI_API_KEY | codex login --with-api-key`.)
 
 Check that your agent answers:
 
