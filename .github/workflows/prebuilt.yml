@@ -1,0 +1,115 @@
+# Prebuilt Aeneas bundles (Charon, Aeneas and the compiled Aeneas Lean
+# library), attached to every GitHub release. See docs/src/install/lean.md.
+#
+# - Publishing a release builds the bundles and attaches them to it.
+# - "Run workflow" in the Actions tab builds them by hand; give a release tag
+#   to attach them to an existing release, or none to just keep them as
+#   workflow artifacts.
+#
+# The bundles only change when AENEAS_COMMIT or the bundle script does, so
+# they are cached by those: a release that changes neither reuses the last
+# build and finishes in minutes. A fresh build takes about an hour per job.
+name: prebuilt
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Attach to this release tag (empty: artifacts only)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write   # uploading release assets
+
+env:
+  AENEAS_REPO: https://github.com/shenniger/aeneas
+  AENEAS_COMMIT: 16f463e6
+  OPAM_PACKAGES: >-
+    dune calendar core_unix domainslib easy_logging logs menhir ocamlformat
+    ocamlgraph odoc ppx_deriving ppx_deriving_yojson progress unionFind
+    visitors yojson zarith
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux: built on the oldest supported runner, since binaries built against an
+          # older glibc also run on newer ones, not the other way round.
+          # macOS: the bundled gmp and zstd come from Homebrew and need the runner's
+          # macOS version or newer (macos-15: macOS 15).
+          - os: ubuntu-22.04
+            deps: sudo apt-get update && sudo apt-get install -y opam libgmp-dev libzstd-dev pkg-config m4 patchelf rsync
+          - os: macos-15
+            # Aeneas's Makefile refuses macOS's own make (3.81): use Homebrew's.
+            deps: brew install opam gmp zstd rsync make && echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reuse an earlier build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: bundle-${{ matrix.os }}-${{ env.AENEAS_COMMIT }}-${{ hashFiles('scripts/make-prebuilt-aeneas.sh', '.github/workflows/prebuilt.yml') }}
+
+      # A hosted Linux runner has ~14 GB free; the build needs more.
+      - name: Free disk space
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
+      - name: Dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ${{ matrix.deps }}
+      - name: OCaml
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          opam init -y --bare --disable-sandboxing
+          opam switch create 5.4.0
+          opam install -y --switch=5.4.0 $OPAM_PACKAGES
+      - name: Aeneas and Charon
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git clone "$AENEAS_REPO" aeneas && cd aeneas && git checkout "$AENEAS_COMMIT"
+          git clone --recurse-submodules https://github.com/AeneasVerif/charon
+          cd charon && git checkout "$(tail -1 ../charon-pin)" && rustup component add rustfmt
+          eval "$(opam env --switch=5.4.0)" && make build
+          cd .. && make
+      - name: The Aeneas Lean library
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # Aeneas's lakefile skips precompiling AeneasMeta when CI is set (and Lake caches the
+          # evaluated lakefile). Users' machines don't set it, so a bundle built with it would be
+          # rebuilt on first use: unset it for the whole step.
+          unset CI
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          export PATH=$HOME/.elan/bin:$PATH
+          cd aeneas/backends/lean
+          # Fetching Mathlib's dependencies from GitHub sometimes times out: retry.
+          for i in 1 2 3; do lake exe cache get && break; [ $i = 3 ] && exit 1; echo "retrying in 60 s"; sleep 60; done
+          lake build
+      - name: Package
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/make-prebuilt-aeneas.sh aeneas out
+
+      - uses: actions/upload-artifact@v4
+        with: { name: 'bundle-${{ matrix.os }}', path: out/* }
+
+  attach:
+    needs: build
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Attach the bundles to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber

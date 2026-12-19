@@ -126,7 +126,7 @@ fn project_with(with_deps: bool) -> Option<Project> {
     // a dependency whose own files call macros: what it was verified with is
     // its report (its own gate holds its expansion to it); its names are read
     // from the synthetic files `cargo djinn` last wrote for it
-    // (`.djinnscratch/expand/deps/<dep>/`, docs/MACROS.md), where there are some
+    // (`.djinnscratch/expand/deps/<dep>/`, docs/implementation-notes/MACROS.md), where there are some
     let mut dep_reports = Vec::new();
     fn walk(ds: &mut [djinn_syntax::project::Dep], expanded: &std::path::Path, out: &mut Vec<(String, PathBuf)>) {
         for d in ds {

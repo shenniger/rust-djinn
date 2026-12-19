@@ -11,7 +11,7 @@ verified with `cargo djinn --backend verus` instead of Lean. What differs:
 | `djinn/verus/src/` | — | `lib.rs`, `vocab.rs`, `relations.rs`, `obligations.rs`, `spec.rs` (generated, trusted, rewritten on every verify), `proofs.rs` (the implementer's; helper modules under `proofs/`) |
 
 The report (`djinn/report.toml`) records `backend = "verus"`, so `cargo build`
-judges the crate by the Verus project. See [docs/VERUS.md](../../docs/VERUS.md)
+judges the crate by the Verus project. See [docs/implementation-notes/VERUS.md](../../docs/implementation-notes/VERUS.md)
 for what is generated and what makes the PASS trustworthy.
 
 ```sh

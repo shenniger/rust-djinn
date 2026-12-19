@@ -3,7 +3,7 @@
 //!
 //! The full loop (`optimize --round --defer` with a stub agent, then `accept`) needs a crate that verifies, so it
 //! runs only when `DJINN_E2E_CRATE` names a scratch copy of one (with a workload; it is modified): see
-//! `round_defer_accept_reject` and docs/OPTIMIZE.md.
+//! `round_defer_accept_reject` and docs/implementation-notes/OPTIMIZE.md.
 
 use std::fs;
 use std::path::{Path, PathBuf};

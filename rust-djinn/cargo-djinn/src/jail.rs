@@ -295,7 +295,7 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
     };
     // the Lean parallelism knobs of the process that made the jail (verify::lean_threads), as
     // defaults the caller's own environment overrides: the agent's shell may not pass them on
-    // and the macro expansion driver this process uses (docs/MACROS.md): the
+    // and the macro expansion driver this process uses (docs/implementation-notes/MACROS.md): the
     // agent's `./verify` must read the same specification as the harness
     let mut env_defaults: Vec<(String, String)> = crate::verify::lake_knobs().iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     if let Some(d) = crate::expand::driver(cfg) {
@@ -423,7 +423,7 @@ a script worth keeping goes into `newtools/` with a module docstring. Before you
     }
     if copy_expansion(cfg, &dir)? {
         pointer.push_str(
-            "\nPart of this specification is produced by macros (docs/MACROS.md): what the verifier reads is its \
+            "\nPart of this specification is produced by macros (docs/implementation-notes/MACROS.md): what the verifier reads is its \
 expansion, in `expanded/` (read-only, refreshed by every verify), not only the files under `src/`. `./expand` \
 says what the macros add, `./expand --show NAME` prints one declaration as verified. `src/` is the \
 specification's: changes there are ignored and restored.\n",

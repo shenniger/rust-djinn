@@ -2,7 +2,7 @@
 
 Two verified funcs with preconditions, and unverified Rust glue that calls
 them through the companions `djinn!` emits beside each `fn`
-([docs/CHECKED_CALLS.md](../../docs/CHECKED_CALLS.md)): `clamp_pre` /
+([docs/implementation-notes/CHECKED_CALLS.md](../../docs/implementation-notes/CHECKED_CALLS.md)): `clamp_pre` /
 `clamp_checked` and `scale_down_pre` / `scale_down_checked`.
 
 ```rust

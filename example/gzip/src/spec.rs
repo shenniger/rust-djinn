@@ -12,7 +12,7 @@
 //!
 //! `compress` has no leeway in lean-zip beyond the round trip, and the same here: it is specified
 //! only as the gzip header bytes and *some* member that `decompress` turns back into the data
-//! (`any`, see docs/ANY.md). Everything about the encoder — the parse, the blocks, the codes — is
+//! (`any`, see docs/src/intermediate/any.md). Everything about the encoder — the parse, the blocks, the codes — is
 //! the implementer's, and so is what the levels mean. The round trip is its `ensures`.
 //!
 //! Integers in constraints are mathematical, so the specification has no bit operators: `bit`

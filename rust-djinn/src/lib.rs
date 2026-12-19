@@ -28,7 +28,7 @@
 //! executable Rust, and `f_checked(..) -> Result<R, PreconditionFailed>`,
 //! which checks them and only then calls `f`. Unverified glue calls
 //! `f_checked` where it cannot prove the precondition itself; see
-//! `PreconditionFailed` and docs/CHECKED_CALLS.md.
+//! `PreconditionFailed` and docs/implementation-notes/CHECKED_CALLS.md.
 #![no_std]
 
 /// A `djinn!` fn's `#[requires]` did not hold at a checked call

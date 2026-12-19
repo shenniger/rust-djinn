@@ -35,7 +35,7 @@
 //! verify — is the starting point, re-measured; `implement -B` and `clean`
 //! archive the history with the implementation it belongs to.
 //!
-//! An outside scheduler drives it one round at a time (docs/OPTIMIZE.md):
+//! An outside scheduler drives it one round at a time (docs/implementation-notes/OPTIMIZE.md):
 //! `--round` runs one round and exits with its outcome; `--defer` holds a
 //! measured round instead of judging it (the judge's verdict is advice), for
 //! `optimize accept` / `reject` (`held`); `--json` reports the round, with the

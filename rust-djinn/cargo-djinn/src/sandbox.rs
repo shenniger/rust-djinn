@@ -278,6 +278,7 @@ fn lean_reads(proofs: &Path) -> Vec<PathBuf> {
 }
 
 /// The system's directories and the toolchain, readable by every sandboxed program.
+#[cfg(target_os = "linux")]
 fn system_reads(reaper: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/proc", "/sys", "/dev", "/opt"].iter().map(PathBuf::from).collect();
     out.extend(reaper.canonicalize().ok());
@@ -338,7 +339,7 @@ pub fn sandboxed(reaper: &Path, program: &str, cwd: &Path, readable: &[PathBuf],
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = tmp_parent;
+        let _ = (tmp_parent, readable);
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| eprintln!("warning: no Lean sandbox on this platform: `lake` runs the proofs' Lean unconfined (only Linux has one, through Landlock)"));
     }

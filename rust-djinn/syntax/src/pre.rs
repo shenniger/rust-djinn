@@ -1,7 +1,7 @@
 //! Executable preconditions: the `#[requires]` of a `fn` lowered to Rust, for
 //! the boundary companions the `djinn!` macro emits beside every `fn`
 //! (`<f>_pre`, `<f>_checked`; see `macros/src/lib.rs::companions` and
-//! docs/CHECKED_CALLS.md), so that unverified glue can check a precondition
+//! docs/implementation-notes/CHECKED_CALLS.md), so that unverified glue can check a precondition
 //! before it calls the verified function instead of running it outside its
 //! contract.
 //!

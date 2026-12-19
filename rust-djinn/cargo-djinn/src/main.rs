@@ -31,7 +31,7 @@ fn usage() -> ExitCode {
   --no-default-features / --features LIST      verify/implement a specific Cargo feature profile (non-default
                                                feature sets use djinn/profiles/<profile>/{{solution,proofs,report.toml}})
   expand [--show NAME]                         the specification as rustc expands it, declarations macros produce
-                                               included (needs djinn-expand; see docs/MACROS.md); --show: one
+                                               included (needs djinn-expand; see docs/implementation-notes/MACROS.md); --show: one
                                                declaration as verified, and where it comes from
   translate
   mirror                                       (Rocq) generate the Rust types `[package.metadata.djinn.mirror]` asks
@@ -66,7 +66,7 @@ fn usage() -> ExitCode {
   bench --json                                 the measurement as JSON (every batch, sizes, output hashes, quality)
                                                quality: a workload with points whose module defines
                                                `pub fn quality(id: usize) -> f64`, or prints `djinn-metric POINT NAME
-                                               VALUE [size BYTES]` lines under DJINN_BENCH_METRICS (docs/OPTIMIZE.md)
+                                               VALUE [size BYTES]` lines under DJINN_BENCH_METRICS (docs/implementation-notes/OPTIMIZE.md)
   bench --points LIST                          only these of the crate's bench_points (a,b,...), paired or not
   bench --paired [--against checkpoint|DIR] [--rounds N] [--json]
                                                the solution against a yardstick runner (the optimize checkpoint's
@@ -81,7 +81,7 @@ fn usage() -> ExitCode {
   paired-job JOB.json                          run a paired job here, print its result (what a bench wrapper runs remotely)
   bench --bench-wrapper \"CMD ARGS\"             the bench backend: run the runner as CMD ARGS <runner> <min_time> <batches>
                                                <jobs> (also DJINN_BENCH_WRAPPER; optimize too); its last stdout line is the report;
-                                               paired: CMD ARGS --djinn-paired-job JOB.json (docs/OPTIMIZE.md)
+                                               paired: CMD ARGS --djinn-paired-job JOB.json (docs/implementation-notes/OPTIMIZE.md)
   bench --heldout                              the same over the held-out set (bench_heldout = \"bench::workload_heldout\"),
                                                which optimize never measures; refused from a jail
   optimize (--cycles N | --limit USD) [--min-time S] [--batches K] [--jobs J] [--threshold PCT]
@@ -94,7 +94,7 @@ fn usage() -> ExitCode {
            (hill-climb on the workload under the verifier; Ctrl-C reverts to the last known-good state;
             a restart resumes the history: --cycles and --limit count every run; exit 5 on an agent API error;
             a post-mortem after every round, by the round's agent unless --postmortem-agent says otherwise;
-            the ideator is off unless --ideator-agent names one; see docs/OPTIMIZE.md)
+            the ideator is off unless --ideator-agent names one; see docs/implementation-notes/OPTIMIZE.md)
   optimize --round [--defer] [--json] [opts]   exactly one round; --defer: the measured round is HELD (the judge's verdict
                                                is advice) for accept/reject. Exit: 0 accepted, 10 rejected, 11 held,
                                                12 refused (a round is held), 14 interrupted, 5 agent API error, 1 error

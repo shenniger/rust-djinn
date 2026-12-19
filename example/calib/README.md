@@ -22,7 +22,7 @@ were proved by hand.
 
 ## Reproduce
 
-Toolchain (built once under `../../tools/`, see `docs/INSTALL.md`): Aeneas
+Toolchain (built once under `../../tools/`, see `docs/src/install/lean.md`): Aeneas
 `557eff83` with its pinned Charon `c8f15d7d`, Rust `nightly-2026-09-17`,
 OCaml 5.4 via opam, Lean `v4.31.0`, Mathlib `v4.31.0` through the Aeneas
 lakefile. The Lean project's `.lake/packages` is a symlink to the shared

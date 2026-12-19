@@ -18,7 +18,7 @@ specification can refer to definitions in an existing Rocq library, such as
 CompCert's semantics of C
 ([Referring to a Rocq library](#referring-to-a-rocq-library)).
 
-Choosing the backend works as for Verus ([VERUS.md](VERUS.md)): `--backend
+Choosing the backend works as for Verus ([VERUS.md](implementation-notes/VERUS.md)): `--backend
 rocq` (or `coq`) on the command line, then `DJINN_BACKEND`, then `backend =
 "rocq"` in `[package.metadata.djinn]`, then the backend whose report exists.
 The build gate always judges by the report of the backend it builds for.
@@ -38,7 +38,7 @@ aeneas = "../../tools/aeneas/bin/aeneas"
 
 `src/lib.rs` includes the solution with `djinn::solution!();`, which reads
 `djinn/rocq/solution/` when the build is for the Rocq backend. Installing
-Rocq: [INSTALL.md](INSTALL.md#2c-rocq-for---backend-rocq).
+Rocq: [INSTALL.md](src/install/rocq.md).
 
 ## Layout
 
@@ -335,7 +335,7 @@ The Rocq backend accepts the specification-only extensions of the Lean
 backend, enough to write an operational semantics: `#[inductive]` rels,
 predicates, `#[djinn::ghost]` types, `Stream<T>` and `TotalMap<K, V>`,
 `#[open]` and `#[assume]` rels, and the new value forms.
-[SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md) says what they mean; the Verus
+[SPEC_EXTENSIONS.md](implementation-notes/SPEC_EXTENSIONS.md) says what they mean; the Verus
 backend refuses all of them. Only `#[rocq(..)]` rels and the mirror (above,
 a Rocq library) are the Rocq backend's alone. In Rocq:
 
@@ -357,7 +357,7 @@ a Rocq library) are the Rocq backend's alone. In Rocq:
   group's open rels satisfies all of them at once
   (`exists (ext_spec : ..) (other_spec : ..), a_spec_of ext_spec /\ b_spec_of
   ext_spec other_spec`), as in Lean
-  ([SPEC_EXTENSIONS.md](SPEC_EXTENSIONS.md#consistency-one-obligation-per-group-of-assumptions)).
+  ([SPEC_EXTENSIONS.md](implementation-notes/SPEC_EXTENSIONS.md#consistency-one-obligation-per-group-of-assumptions)).
   The axiom audit refuses a `consistent` obligation that depends on a
   `_holds` axiom: with them, `exist _ ext_spec a_holds` would prove any
   assumption consistent.
@@ -378,7 +378,7 @@ arithmetic, comparisons, casts and bit operations; slices and arrays
 `deref`). A call outside this set fails at `Code_Funs.v` with Rocq's "The
 reference … was not found".
 
-Macros that produce specification ([MACROS.md](MACROS.md)) go through the
+Macros that produce specification ([MACROS.md](implementation-notes/MACROS.md)) go through the
 same front end and should work, but they are untested with this backend.
 
 Within that subset, `example/sort` and `example/sudoku` translate and compile
@@ -406,7 +406,7 @@ functions with 12 obligations, one of them a loop. It verifies in about
 ## Agent runs
 
 `cargo djinn implement --backend rocq` runs the agent in a jail as for Lean
-([FIRST_STEPS.md](FIRST_STEPS.md#having-it-implemented)). What differs:
+([FIRST_STEPS.md](src/first-steps.md#having-it-implemented)). What differs:
 
 - The jail holds a copy of the Rocq project with its compiled `.vo` files and
   a `_RocqProject` with absolute library paths. The trusted files (the

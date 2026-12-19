@@ -4,7 +4,7 @@
 works on a copy of the crate (a jail), and the harness verifies its files and
 measures them against the current state. A round that verifies and is better
 by the acceptance rule becomes the new checkpoint. Anything else is reverted.
-[FIRST_STEPS.md](FIRST_STEPS.md#measuring-and-optimising) walks through a
+[The optimization chapter](../src/optimization/index.md) walks through a
 first run. This page is the reference. It covers the acceptance rules, the
 statistics, and the interface an outside scheduler drives: one round at a
 time, held for its decision, with JSON reports.

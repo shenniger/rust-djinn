@@ -502,13 +502,13 @@ pub fn lower_spec(cfg: &Config) -> Result<Vec<Lowered>, String> {
 /// `DJINN_AUDIT_KERNEL=1` (opt-in): the kernel audit. `lake build` builds `<ns>.Proofs` and
 /// `<ns>.Statements` but not `Obligations.lean`, and the audit checks each `<ns>.Proofs.X` against
 /// the type `Statements.lean` gives `X`, in the kernel (`emit::AUDIT_KERNEL_TEMPLATE`;
-/// docs/KERNEL_AUDIT.md argues that a PASS means what it meant before).
+/// docs/implementation-notes/KERNEL_AUDIT.md argues that a PASS means what it meant before).
 pub(crate) fn audit_kernel() -> bool {
     std::env::var("DJINN_AUDIT_KERNEL").is_ok_and(|v| v == "1")
 }
 
 /// `DJINN_WF_LINEAR=1` (opt-in): `wf` obligations in the shared-guard form (a guard several items
-/// hold under written once, as a `let`; definitionally the same statement: docs/KERNEL_AUDIT.md).
+/// hold under written once, as a `let`; definitionally the same statement: docs/implementation-notes/KERNEL_AUDIT.md).
 /// It changes the generated statement text. Effective only together with `DJINN_AUDIT_KERNEL=1`
 /// (see `emit_cx`).
 pub(crate) fn wf_linear() -> bool {

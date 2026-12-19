@@ -52,7 +52,7 @@ depend on it: built by plain `cargo`, the macro erases the ghost code —
 `requires`, `ensures`, `proof { }`, `assert`, `spec`/`proof` functions,
 `ghost`/`tracked` values — and what remains is ordinary Rust. The build gate
 and the drivers are untouched; `cargo build` compiles the crate exactly as
-with the Lean backend. Installing Verus: [INSTALL.md](INSTALL.md).
+with the Lean backend. Installing Verus: [the install guide](../src/install/verus.md).
 
 ## What is generated
 
