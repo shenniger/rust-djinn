@@ -1,21 +1,43 @@
 #!/usr/bin/env bash
 # Install a prebuilt Aeneas bundle (made by make-prebuilt-aeneas.sh) for djinn.
 #
-#   scripts/install-prebuilt-aeneas.sh BUNDLE.tar.gz [DEST]
+#   scripts/install-prebuilt-aeneas.sh [BUNDLE.tar.gz [DEST]]
 #
-# DEST defaults to tools/aeneas in this checkout, where the examples look.
-# Needs rustup; installs elan if it is missing. Afterwards, nothing has to be
-# compiled: the script installs Charon's pinned nightly, fetches Mathlib from
-# its cache and sets up djinn's shared Lean package cache.
+# Without a bundle, downloads the one for this machine from the latest
+# GitHub release. DEST defaults to tools/aeneas in this checkout, where the
+# examples look. Needs rustup; installs elan if it is missing. Afterwards,
+# nothing has to be compiled: the script installs Charon's pinned nightly,
+# fetches Mathlib from its cache and sets up djinn's shared Lean package cache.
 set -euo pipefail
 
-bundle=$(cd "$(dirname "${1:?usage: $0 BUNDLE.tar.gz [DEST]}")" && pwd)/$(basename "$1")
+REPO=shenniger/rust-djinn
 checkout=$(cd "$(dirname "$0")/.." && pwd)
 dest=${2:-$checkout/tools/aeneas}
+
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) here=macos-arm64 ;; Darwin-x86_64) here=macos-x86_64 ;;
+    Linux-x86_64) here=linux-x86_64 ;; Linux-aarch64) here=linux-arm64 ;; *) here=unknown ;;
+esac
 
 say() { printf '\n== %s\n' "$*"; }
 
 command -v rustup >/dev/null || { echo "rustup is missing: install it from https://rustup.rs first" >&2; exit 1; }
+
+if [ -n "${1:-}" ]; then
+    bundle=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+else
+    say "downloading the bundle for $here from the latest release"
+    url=$(curl -sSfL "https://api.github.com/repos/$REPO/releases/latest" \
+        | sed -n 's/.*"browser_download_url": *"\([^"]*-'"$here"'\.tar\.gz\)".*/\1/p' | head -1) || true
+    if [ -z "$url" ]; then
+        echo "the latest release of $REPO has no bundle for $here; build from source instead" >&2
+        exit 1
+    fi
+    downloads=$(mktemp -d)
+    bundle=$downloads/$(basename "$url")
+    curl -sSfL -o "$bundle" "$url"
+    curl -sSfL -o "$bundle.sha256" "$url.sha256"
+fi
 
 if [ -e "$bundle.sha256" ]; then
     say "checking the bundle"
@@ -35,10 +57,6 @@ rmdir "$tmp"
 # shellcheck disable=SC1091
 . "$dest/PREBUILT"
 
-case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) here=macos-arm64 ;; Darwin-x86_64) here=macos-x86_64 ;;
-    Linux-x86_64) here=linux-x86_64 ;; Linux-aarch64) here=linux-arm64 ;; *) here=unknown ;;
-esac
 [ "$platform" = "$here" ] || echo "warning: this bundle is for $platform, this machine is $here" >&2
 
 say "installing Rust $rust (for Charon)"
