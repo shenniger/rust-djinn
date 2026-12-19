@@ -431,6 +431,10 @@ pub struct Evidence {
     /// The crate's `heldout_paths`, left out of `record`: a record written before they were
     /// left out still matches once its lines under them are dropped (`check_evidence`).
     pub heldout: Vec<String>,
+    /// The crate is a package as `cargo package` writes it (`packaged_manifest`): `Cargo.toml` is
+    /// fingerprinted as its verified manifest, and `Cargo.lock` is left out (a record that names it
+    /// still matches once its line is dropped, as for `heldout`).
+    pub packaged: bool,
 }
 
 /// The Lean files `cargo djinn translate` regenerates in `<proofs>/<ns>/`.
@@ -615,7 +619,9 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
     // (the specification, the drivers, the module that includes the solution): any of them can change what
     // the gate-checked build compiles, so a change to any is a change to what was verified
     let mut included_names = std::collections::HashMap::new();
-    crate_inputs(crate_dir, &mut files, &mut included_names)?;
+    // a packaged crate (a crates.io download): its verified manifest in place of the one `cargo package` rewrote
+    let verified_manifest = packaged_manifest(crate_dir)?;
+    crate_inputs(crate_dir, verified_manifest.as_deref(), &mut files, &mut included_names)?;
     // the held-out workload's own files (`heldout_paths`) never ship and are hidden from jails
     // and sandboxed optimize runs: not part of what a verify attests
     let held = heldout_paths(crate_dir);
@@ -658,7 +664,225 @@ fn evidence_abs(crate_dir: &Path, solution: &Path, proofs: &Path, ns: &str, back
     }
     // the whole: the per-file lines (each file's SHA-256 and path), hashed together
     let record = record_of(&record_lines.iter().map(|l| l.as_str()).collect::<Vec<_>>());
-    Ok(Evidence { files: rel.into_iter().map(|(_, f)| f).collect(), record, heldout: held })
+    Ok(Evidence { files: rel.into_iter().map(|(_, f)| f).collect(), record, heldout: held, packaged: verified_manifest.is_some() })
+}
+
+/// Where a published crate keeps the manifest it was verified with, in its work directory
+/// (`<work_dir>/Cargo.toml.verified`, `djinn/` by default): the publication form's `Cargo.toml` has
+/// another name, metadata and versioned dependencies, and `cargo package` rewrites it again.
+pub const VERIFIED_MANIFEST: &str = "Cargo.toml.verified";
+
+/// Package-identity keys of `[package]` that publishing sets or changes and that no build reads
+/// (`canonical_manifest`).
+const PACKAGE_IDENTITY: &[&str] = &["name", "version", "license", "license-file", "description", "repository", "homepage", "documentation", "readme", "keywords", "categories", "authors", "publish", "include", "exclude"];
+
+/// The keys of a dependency that say where it comes from, not what is built of it
+/// (`canonical_manifest`): a path dependency becomes a registry one when published.
+const DEPENDENCY_SOURCE: &[&str] = &["path", "version", "package", "git", "branch", "tag", "rev", "registry", "registry-index"];
+
+/// Is the crate directory a package as `cargo package` writes it (a crates.io download, an unpacked
+/// `.crate`): `Cargo.toml.orig` or `.cargo_vcs_info.json` next to `Cargo.toml`?
+pub fn is_packaged(crate_dir: &Path) -> bool {
+    ["Cargo.toml.orig", ".cargo_vcs_info.json"].iter().any(|f| fs::symlink_metadata(crate_dir.join(f)).is_ok())
+}
+
+/// `[package.metadata.djinn] work_dir`, `djinn` by default.
+fn work_dir_name(manifest: &toml::Value) -> String {
+    manifest.get("package").and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")).and_then(|d| d.get("work_dir")).and_then(|v| v.as_str()).unwrap_or("djinn").to_string()
+}
+
+/// A packaged crate's verified manifest: `<work_dir>/Cargo.toml.verified`, the work directory as
+/// `Cargo.toml.orig` (else `Cargo.toml`) names it.
+pub fn verified_manifest_path(crate_dir: &Path) -> Option<PathBuf> {
+    let m = ["Cargo.toml.orig", "Cargo.toml"].iter().find_map(|f| fs::read_to_string(crate_dir.join(f)).ok().and_then(|t| t.parse::<toml::Value>().ok()))?;
+    Some(crate_dir.join(work_dir_name(&m)).join(VERIFIED_MANIFEST))
+}
+
+/// The manifest the gate reads the crate's settings from (features, `[package.metadata.djinn]`, the
+/// package name): `Cargo.toml`, or a packaged crate's verified manifest when it has one (the
+/// evidence holds it to `Cargo.toml.orig` and `Cargo.toml`: `packaged_manifest`).
+pub fn manifest_text(crate_dir: &Path) -> Option<String> {
+    if is_packaged(crate_dir) {
+        if let Some(t) = verified_manifest_path(crate_dir).and_then(|p| fs::read_to_string(p).ok()) {
+            return Some(t);
+        }
+    }
+    fs::read_to_string(crate_dir.join("Cargo.toml")).ok()
+}
+
+/// A dependency table with each entry's source keys (`DEPENDENCY_SOURCE`) dropped: a bare version
+/// string is an empty table. `_` spellings of keys as `-` (`default_features`).
+fn without_sources(deps: &toml::Value) -> toml::Value {
+    let mut out = toml::map::Map::new();
+    for (k, d) in deps.as_table().into_iter().flatten() {
+        let mut t = toml::map::Map::new();
+        if let Some(dt) = d.as_table() {
+            for (dk, dv) in dt {
+                let dk = dk.replace('_', "-");
+                if !DEPENDENCY_SOURCE.contains(&dk.as_str()) {
+                    t.insert(dk, dv.clone());
+                }
+            }
+        }
+        out.insert(k.clone(), toml::Value::Table(t));
+    }
+    toml::Value::Table(out)
+}
+
+/// `[lib]` with its name spelled out (as cargo derives it from the package name when the table has
+/// none) and `_` spellings of keys as `-`; `with_path`: its path too (`src/lib.rs` by default).
+fn lib_table(m: &toml::Value, with_path: bool) -> toml::Value {
+    let mut t = toml::map::Map::new();
+    for (k, v) in m.get("lib").and_then(|l| l.as_table()).into_iter().flatten() {
+        t.insert(k.replace('_', "-"), v.clone());
+    }
+    if !t.contains_key("name") {
+        if let Some(n) = m.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) {
+            t.insert("name".into(), toml::Value::String(n.replace('-', "_")));
+        }
+    }
+    if with_path && !t.contains_key("path") {
+        t.insert("path".into(), toml::Value::String("src/lib.rs".into()));
+    }
+    toml::Value::Table(t)
+}
+
+/// Applies `f` to every dependency table of a manifest: `[dependencies]`, `[dev-dependencies]`,
+/// `[build-dependencies]` (and their `_` spellings), at the top and under each `[target.<cfg>]`.
+fn dependency_tables(m: &toml::Value, dev: bool, f: &mut dyn FnMut(String, &toml::Value)) {
+    let kinds: &[(&str, &str)] = &[("dependencies", "dependencies"), ("build-dependencies", "build-dependencies"), ("build_dependencies", "build-dependencies"), ("dev-dependencies", "dev-dependencies"), ("dev_dependencies", "dev-dependencies")];
+    let mut each = |prefix: &str, t: &toml::Value| {
+        for (k, name) in kinds {
+            if !dev && name.starts_with("dev") {
+                continue;
+            }
+            if let Some(d) = t.get(*k) {
+                f(format!("{prefix}{name}"), d);
+            }
+        }
+    };
+    each("", m);
+    for (cfg, t) in m.get("target").and_then(|t| t.as_table()).into_iter().flatten() {
+        each(&format!("target.{cfg}."), t);
+    }
+}
+
+/// What of a manifest publishing may not change: all of it except the package identity
+/// (`PACKAGE_IDENTITY`, the `[lib]` name spelled out first, so a renamed package keeps the library
+/// name it was verified with) and the dependencies' sources (`DEPENDENCY_SOURCE`). Features,
+/// `optional`, `default-features`, the dependencies' features, `[lib]`, `build`, `links`, `edition`,
+/// the targets, `[lints]`, profiles and `[package.metadata]` stay. Comparing `Cargo.toml.orig` with
+/// the verified manifest so.
+pub fn canonical_manifest(m: &toml::Value) -> toml::Value {
+    let mut out = m.as_table().cloned().unwrap_or_default();
+    out.insert("lib".into(), lib_table(m, false));
+    if let Some(toml::Value::Table(p)) = out.get_mut("package") {
+        for k in PACKAGE_IDENTITY {
+            p.remove(*k);
+        }
+    }
+    for k in ["dependencies", "build-dependencies", "build_dependencies", "dev-dependencies", "dev_dependencies", "target"] {
+        out.remove(k);
+    }
+    let mut deps = toml::map::Map::new();
+    dependency_tables(m, true, &mut |name, d| {
+        deps.insert(name, without_sources(d));
+    });
+    out.insert(" dependencies".into(), toml::Value::Table(deps));
+    toml::Value::Table(out)
+}
+
+/// What a build of the crate as a dependency reads from its manifest, with cargo's defaults spelled
+/// out: the edition, `build` (`build.rs` when that file exists), `links`, `[package.metadata.djinn]`,
+/// `[lib]` (name and path), `[features]`, and the dependencies other than dev-dependencies without
+/// their sources. Comparing the `Cargo.toml` that `cargo package` wrote (the one cargo builds a
+/// downloaded crate with) with the verified manifest so.
+pub fn dependency_view(m: &toml::Value, has_build_rs: bool) -> toml::Value {
+    let mut out = toml::map::Map::new();
+    let pkg = m.get("package");
+    let mut p = toml::map::Map::new();
+    p.insert("edition".into(), pkg.and_then(|p| p.get("edition")).cloned().unwrap_or(toml::Value::String("2015".into())));
+    let build = match pkg.and_then(|p| p.get("build")) {
+        None | Some(toml::Value::Boolean(true)) if has_build_rs => toml::Value::String("build.rs".into()),
+        None | Some(toml::Value::Boolean(true)) => toml::Value::Boolean(false),
+        Some(b) => b.clone(),
+    };
+    p.insert("build".into(), build);
+    if let Some(l) = pkg.and_then(|p| p.get("links")) {
+        p.insert("links".into(), l.clone());
+    }
+    if let Some(d) = pkg.and_then(|p| p.get("metadata")).and_then(|m| m.get("djinn")) {
+        p.insert("metadata.djinn".into(), d.clone());
+    }
+    out.insert("package".into(), toml::Value::Table(p));
+    out.insert("lib".into(), lib_table(m, true));
+    out.insert("features".into(), m.get("features").cloned().unwrap_or(toml::Value::Table(Default::default())));
+    dependency_tables(m, false, &mut |name, d| {
+        out.insert(name, without_sources(d));
+    });
+    toml::Value::Table(out)
+}
+
+/// The dotted keys at which two TOML values differ.
+fn toml_diff(a: &toml::Value, b: &toml::Value, at: &str, out: &mut Vec<String>) {
+    match (a.as_table(), b.as_table()) {
+        (Some(x), Some(y)) => {
+            let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            for k in keys {
+                let p = if at.is_empty() { k.trim().to_string() } else { format!("{at}.{k}") };
+                match (x.get(k), y.get(k)) {
+                    (Some(u), Some(v)) => toml_diff(u, v, &p, out),
+                    _ => out.push(p),
+                }
+            }
+        }
+        _ if a != b => out.push(if at.is_empty() { "(the whole manifest)".into() } else { at.to_string() }),
+        _ => {}
+    }
+}
+
+/// For a packaged crate (`is_packaged`), the manifest its evidence fingerprints as `Cargo.toml`: the
+/// verified one it ships (`verified_manifest_path`), once (a) `Cargo.toml.orig`, the manifest
+/// packaged, is the verified one but for what publishing changes (`canonical_manifest`), and (b) the
+/// `Cargo.toml` cargo builds it with agrees with the verified one on what a dependency build reads
+/// (`dependency_view`). `None` for a crate that is not packaged; an error (and so a refused build)
+/// when a packaged crate lacks either file or they differ.
+pub fn packaged_manifest(crate_dir: &Path) -> Result<Option<PathBuf>, String> {
+    if !is_packaged(crate_dir) {
+        return Ok(None);
+    }
+    let read = |p: &Path| -> Result<toml::Value, String> {
+        match fs::symlink_metadata(p) {
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("{} is a symbolic link; the verified files must be ordinary files", p.display())),
+            Ok(m) if !m.is_file() => return Err(format!("{} is not an ordinary file", p.display())),
+            Ok(_) => {}
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+        fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?.parse::<toml::Value>().map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let orig_path = crate_dir.join("Cargo.toml.orig");
+    if !orig_path.exists() {
+        return Err(format!("{}: a packaged crate (`.cargo_vcs_info.json`) without `Cargo.toml.orig`", crate_dir.display()));
+    }
+    let orig = read(&orig_path)?;
+    let used = read(&crate_dir.join("Cargo.toml"))?;
+    let vpath = crate_dir.join(work_dir_name(&orig)).join(VERIFIED_MANIFEST);
+    if !vpath.exists() {
+        return Err(format!("{}: a packaged crate without its verified manifest (`{}/{VERIFIED_MANIFEST}`), so its manifest cannot be held to the verified one", crate_dir.display(), work_dir_name(&orig)));
+    }
+    let verified = read(&vpath)?;
+    let shown = |d: Vec<String>| d.iter().take(8).cloned().collect::<Vec<_>>().join(", ") + if d.len() > 8 { ", …" } else { "" };
+    let mut d = Vec::new();
+    toml_diff(&canonical_manifest(&orig), &canonical_manifest(&verified), "", &mut d);
+    if !d.is_empty() {
+        return Err(format!("Cargo.toml.orig is not the verified manifest ({}/{VERIFIED_MANIFEST}) but for the package's name, metadata and dependency sources: {}", work_dir_name(&orig), shown(d)));
+    }
+    let has_build_rs = crate_dir.join("build.rs").is_file();
+    toml_diff(&dependency_view(&used, has_build_rs), &dependency_view(&verified, has_build_rs), "", &mut d);
+    if !d.is_empty() {
+        return Err(format!("Cargo.toml (as `cargo package` wrote it) does not build what the verified manifest ({}/{VERIFIED_MANIFEST}) does: {}", work_dir_name(&orig), shown(d)));
+    }
+    Ok(Some(vpath))
 }
 
 /// The prefix of the current fingerprint definition: `sha256v1` covers the solution and proof files
@@ -671,9 +895,20 @@ pub const EVIDENCE_VERSION: &str = "sha256v1";
 /// in from outside `src/` by a literal path (`#[path = "…"]`, `include!`, `include_str!`, `include_bytes!`;
 /// `included_files`). A link under `src/` (shared glue, say) counts with the bytes it leads to, as rustc
 /// reads them; a directory reached twice through links is walked once.
-fn crate_inputs(crate_dir: &Path, out: &mut Vec<std::path::PathBuf>, names: &mut std::collections::HashMap<std::path::PathBuf, String>) -> Result<(), String> {
+///
+/// `verified_manifest`: a packaged crate's verified manifest (`packaged_manifest`), which then stands for
+/// `Cargo.toml` (recorded under that name), and `Cargo.lock` is not an input (a dependency's build never
+/// reads its lock file).
+fn crate_inputs(crate_dir: &Path, verified_manifest: Option<&Path>, out: &mut Vec<std::path::PathBuf>, names: &mut std::collections::HashMap<std::path::PathBuf, String>) -> Result<(), String> {
     for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
-        let p = crate_dir.join(f);
+        let p = match (f, verified_manifest) {
+            ("Cargo.toml", Some(v)) => {
+                names.insert(v.to_path_buf(), "Cargo.toml".into());
+                v.to_path_buf()
+            }
+            ("Cargo.lock", Some(_)) => continue,
+            _ => crate_dir.join(f),
+        };
         match fs::metadata(&p) {
             Ok(m) if m.is_file() => out.push(p),
             Ok(_) => return Err(format!("{} is not an ordinary file", p.display())),
@@ -841,7 +1076,7 @@ fn record_of(lines: &[&str]) -> String {
 /// The crate's `heldout_paths` (`[package.metadata.djinn]`, relative to the crate, `/`-separated,
 /// without a trailing `/`): the held-out workload's code and data.
 pub fn heldout_paths(crate_dir: &Path) -> Vec<String> {
-    let Some(v) = fs::read_to_string(crate_dir.join("Cargo.toml")).ok().and_then(|t| t.parse::<toml::Value>().ok()) else { return Vec::new() };
+    let Some(v) = manifest_text(crate_dir).and_then(|t| t.parse::<toml::Value>().ok()) else { return Vec::new() };
     v.get("package")
         .and_then(|p| p.get("metadata"))
         .and_then(|m| m.get("djinn"))
@@ -984,11 +1219,13 @@ pub fn check_evidence(recorded: &str, current: &Result<Evidence, String>) -> Evi
     }
     // a record from before the held-out files were left out: the same files once its lines
     // under `heldout_paths` are dropped (every other line still names its file's hash)
-    let kept: Vec<&str> = recorded.lines().skip(1).filter(|l| !l.split_once(' ').is_some_and(|(_, p)| under_any(p, &cur.heldout))).collect();
+    // and a packaged crate's: the same files once the line of `Cargo.lock` is dropped
+    let left_out = |p: &str| under_any(p, &cur.heldout) || (cur.packaged && p == "Cargo.lock");
+    let kept: Vec<&str> = recorded.lines().skip(1).filter(|l| !l.split_once(' ').is_some_and(|(_, p)| left_out(p))).collect();
     if kept.len() + 1 < recorded.lines().count() && record_of(&kept) == cur.record {
         return EvidenceCheck::Same;
     }
-    let files = |r: &str| -> std::collections::BTreeMap<String, String> { r.lines().skip(1).filter_map(|l| l.split_once(' ')).filter(|(_, p)| !under_any(p, &cur.heldout)).map(|(h, p)| (p.to_string(), h.to_string())).collect() };
+    let files = |r: &str| -> std::collections::BTreeMap<String, String> { r.lines().skip(1).filter_map(|l| l.split_once(' ')).filter(|(_, p)| !left_out(p)).map(|(h, p)| (p.to_string(), h.to_string())).collect() };
     let (old, new) = (files(recorded), files(&cur.record));
     let mut diff = Vec::new();
     if recorded.lines().count() > 1 {
@@ -1141,6 +1378,133 @@ mod evidence_tests {
         fs::write(d.join("src/bench.rs"), "// changed\n").unwrap();
         assert_eq!(check_evidence(&old, &ev(&d)), EvidenceCheck::Changed(vec!["changed: src/bench.rs".into()]));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A verified crate (`a-crate`, path dependencies, a lock file), then its packaged form: the
+    /// manifest as published (`Cargo.toml.orig`: another name, metadata, versioned dependencies, the
+    /// `[lib]` name spelled out), as `cargo package` rewrote it (`Cargo.toml`, in cargo 1.99's form)
+    /// and the verified one as `djinn/Cargo.toml.verified`.
+    const VERIFIED: &str = "[package]\nname = \"a-crate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\ndefault = [\"std\"]\nstd = []\ncapi = [\"std\", \"dep:abi\"]\n\n[dependencies]\ndjinn = { path = \"../rust-djinn\" }\nabi = { path = \"/abi\", optional = true, features = [\"djinn\"] }\nvstd = { version = \"=0.0.1\", default-features = false }\n\n[package.metadata.djinn]\nnamespace = \"NS\"\n\n[profile.release]\nlto = \"thin\"\n";
+    const ORIG: &str = "[package]\nname = \"a-crate-djinn\"\nversion = \"0.2.0\"\nlicense = \"MIT\"\ndescription = \"published\"\nrepository = \"https://example.org\"\nkeywords = [\"k\"]\nreadme = \"README.md\"\n\nedition = \"2021\"\n\n[features]\ndefault = [\"std\"]\nstd = []\ncapi = [\"std\", \"dep:abi\"]\n\n[dependencies]\ndjinn = { version = \"=0.1.0\", package = \"rust-djinn\" }\nabi = { version = \"=0.1.0\", optional = true, features = [\"djinn\"], package = \"djinn-abi\" }\nvstd = { version = \"=0.0.1\", default-features = false }\n\n[package.metadata.djinn]\nnamespace = \"NS\"\n\n[profile.release]\nlto = \"thin\"\n\n[lib]\nname = \"a_crate\"\n";
+    const REWRITTEN: &str = "# THIS FILE IS AUTOMATICALLY GENERATED BY CARGO\n\n[package]\nedition = \"2021\"\nname = \"a-crate-djinn\"\nversion = \"0.2.0\"\nbuild = \"build.rs\"\nautolib = false\nautobins = false\nautoexamples = false\nautotests = false\nautobenches = false\ndescription = \"published\"\nreadme = \"README.md\"\nkeywords = [\"k\"]\nlicense = \"MIT\"\nrepository = \"https://example.org\"\nresolver = \"2\"\n\n[package.metadata.djinn]\nnamespace = \"NS\"\n\n[features]\ncapi = [\n    \"std\",\n    \"dep:abi\",\n]\ndefault = [\"std\"]\nstd = []\n\n[lib]\nname = \"a_crate\"\npath = \"src/lib.rs\"\n\n[dependencies.abi]\nversion = \"=0.1.0\"\nfeatures = [\"djinn\"]\noptional = true\npackage = \"djinn-abi\"\n\n[dependencies.djinn]\nversion = \"=0.1.0\"\npackage = \"rust-djinn\"\n\n[dependencies.vstd]\nversion = \"=0.0.1\"\ndefault-features = false\n\n[profile.release]\nlto = \"thin\"\n";
+
+    fn verified_crate(name: &str) -> (PathBuf, String) {
+        let d = tmp(name);
+        fs::create_dir_all(d.join("src")).unwrap();
+        fs::write(d.join("src/lib.rs"), "pub fn g() {}\n").unwrap();
+        fs::write(d.join("build.rs"), "fn main() {}\n").unwrap();
+        fs::write(d.join("Cargo.toml"), VERIFIED).unwrap();
+        fs::write(d.join("Cargo.lock"), "version = 4\n").unwrap();
+        let before = ev(&d).unwrap();
+        assert!(!before.packaged);
+        assert!(rels(&before).contains(&"Cargo.lock".to_string()));
+        (d, before.record)
+    }
+    fn package(d: &Path) {
+        fs::write(d.join(format!("djinn/{VERIFIED_MANIFEST}")), VERIFIED).unwrap();
+        fs::write(d.join("Cargo.toml.orig"), ORIG).unwrap();
+        fs::write(d.join("Cargo.toml"), REWRITTEN).unwrap();
+        // a dependency's lock file is never read; `cargo package` writes its own
+        fs::write(d.join("Cargo.lock"), "version = 4\n# another resolution\n").unwrap();
+    }
+
+    #[test]
+    fn packaged_crate_matches_its_verified_record() {
+        let (d, record) = verified_crate("pkg-ok");
+        package(&d);
+        let e = ev(&d).unwrap();
+        assert!(e.packaged);
+        assert_eq!(check_evidence(&record, &Ok(e.clone())), EvidenceCheck::Same);
+        // the verified manifest is recorded as `Cargo.toml`, with its own bytes; no lock file
+        assert!(e.record.lines().any(|l| l == format!("{} Cargo.toml", crate::sha256::hex(&crate::sha256::sha256(VERIFIED.as_bytes())))));
+        assert!(!rels(&e).contains(&"Cargo.lock".to_string()));
+        // without a lock file at all, and with `.cargo_vcs_info.json`
+        fs::remove_file(d.join("Cargo.lock")).unwrap();
+        fs::write(d.join(".cargo_vcs_info.json"), "{}\n").unwrap();
+        assert_eq!(check_evidence(&record, &ev(&d)), EvidenceCheck::Same);
+        // the gate reads the verified manifest's settings
+        assert_eq!(manifest_text(&d).as_deref(), Some(VERIFIED));
+    }
+
+    #[test]
+    fn packaged_lib_name_is_filled_from_the_package_name() {
+        // `[lib] name` spelled out on one side (the staged manifest), none on the other (the verified one)
+        let v: toml::Value = VERIFIED.parse().unwrap();
+        let o: toml::Value = ORIG.parse().unwrap();
+        assert_eq!(canonical_manifest(&v), canonical_manifest(&o));
+        assert_eq!(canonical_manifest(&v).get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()), Some("a_crate"));
+        // a `[lib]` table without a name too
+        let v2: toml::Value = format!("{VERIFIED}\n[lib]\npath = \"src/lib.rs\"\n").parse().unwrap();
+        assert_eq!(canonical_manifest(&v2).get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()), Some("a_crate"));
+        // a different library name is a different build
+        let o2: toml::Value = ORIG.replace("name = \"a_crate\"", "name = \"other\"").parse().unwrap();
+        assert_ne!(canonical_manifest(&v), canonical_manifest(&o2));
+    }
+
+    #[test]
+    fn packaged_crate_with_another_build_is_refused() {
+        for (file, from, to) in [
+            // a feature changed in the manifest as packaged
+            ("Cargo.toml.orig", "std = []", "std = [\"dep:abi\"]"),
+            // a dependency's build options
+            ("Cargo.toml.orig", "default-features = false", "default-features = true"),
+            ("Cargo.toml.orig", "lto = \"thin\"", "lto = false"),
+            ("Cargo.toml.orig", "namespace = \"NS\"", "namespace = \"NS\"\nheldout_paths = [\"src\"]"),
+            // the manifest cargo builds with, when `Cargo.toml.orig` was left as verified
+            ("Cargo.toml", "std = []", "std = [\"dep:abi\"]"),
+            ("Cargo.toml", "build = \"build.rs\"", "build = \"other.rs\""),
+            ("Cargo.toml", "path = \"src/lib.rs\"", "path = \"src/other.rs\""),
+            ("Cargo.toml", "optional = true\n", ""),
+        ] {
+            let (d, record) = verified_crate("pkg-build");
+            package(&d);
+            let t = fs::read_to_string(d.join(file)).unwrap();
+            assert!(t.contains(from), "{file}: {from}");
+            fs::write(d.join(file), t.replacen(from, to, 1)).unwrap();
+            assert!(matches!(check_evidence(&record, &ev(&d)), EvidenceCheck::Invalid(_)), "{file}: {from} -> {to}: {:?}", ev(&d).map(|e| e.record));
+        }
+        // the verified manifest missing, or itself changed
+        let (d, record) = verified_crate("pkg-noverified");
+        package(&d);
+        fs::remove_file(d.join(format!("djinn/{VERIFIED_MANIFEST}"))).unwrap();
+        assert!(matches!(check_evidence(&record, &ev(&d)), EvidenceCheck::Invalid(_)));
+        let (d, record) = verified_crate("pkg-verified-edited");
+        package(&d);
+        fs::write(d.join(format!("djinn/{VERIFIED_MANIFEST}")), format!("{VERIFIED}# edited\n")).unwrap();
+        assert_eq!(check_evidence(&record, &ev(&d)), EvidenceCheck::Changed(vec!["changed: Cargo.toml".into()]));
+        // `.cargo_vcs_info.json` without `Cargo.toml.orig`
+        let (d, record) = verified_crate("pkg-noorig");
+        package(&d);
+        fs::remove_file(d.join("Cargo.toml.orig")).unwrap();
+        fs::write(d.join(".cargo_vcs_info.json"), "{}\n").unwrap();
+        assert!(matches!(check_evidence(&record, &ev(&d)), EvidenceCheck::Invalid(_)));
+    }
+
+    #[test]
+    fn packaged_crate_with_changed_files_is_refused() {
+        for (f, what) in [("djinn/proofs/NS/Proofs.lean", "-- other proof\n"), ("djinn/solution/mod.rs", "pub fn f() { 1; }\n"), ("src/lib.rs", "pub fn g() { 2; }\n"), ("build.rs", "fn main() { 3; }\n")] {
+            let (d, record) = verified_crate("pkg-files");
+            package(&d);
+            fs::write(d.join(f), what).unwrap();
+            assert_eq!(check_evidence(&record, &ev(&d)), EvidenceCheck::Changed(vec![format!("changed: {f}")]), "{f}");
+        }
+    }
+
+    #[test]
+    fn unpackaged_crate_unchanged() {
+        // no `Cargo.toml.orig`: `Cargo.toml` and `Cargo.lock` by their own bytes, a stray verified
+        // manifest changes nothing
+        let (d, record) = verified_crate("unpkg");
+        fs::write(d.join(format!("djinn/{VERIFIED_MANIFEST}")), "anything").unwrap();
+        let e = ev(&d).unwrap();
+        assert!(!e.packaged);
+        assert_eq!(e.record, record);
+        fs::write(d.join("Cargo.lock"), "version = 4\n# another resolution\n").unwrap();
+        assert_eq!(check_evidence(&record, &ev(&d)), EvidenceCheck::Changed(vec!["changed: Cargo.lock".into()]));
+        fs::write(d.join("Cargo.lock"), "version = 4\n").unwrap();
+        fs::write(d.join("Cargo.toml"), ORIG).unwrap();
+        assert_eq!(check_evidence(&record, &ev(&d)), EvidenceCheck::Changed(vec!["changed: Cargo.toml".into()]));
+        assert_eq!(manifest_text(&d).as_deref(), Some(ORIG));
     }
 
     #[test]

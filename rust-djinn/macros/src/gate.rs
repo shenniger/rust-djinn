@@ -72,7 +72,8 @@ pub(crate) fn project_lite() -> Option<Project> {
 
 fn project_with(with_deps: bool) -> Option<Project> {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
-    let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    // a packaged crate's settings are its verified manifest's (`project::manifest_text`)
+    let text = djinn_syntax::project::manifest_text(&dir)?;
     let toml: toml::Value = toml::from_str(&text).ok()?;
     // the same table `cargo djinn` resolves its profile from
     let ftable = cfg::feature_table(&toml);
