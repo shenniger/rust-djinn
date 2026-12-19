@@ -6,7 +6,8 @@
 //! the commands that evaluate compiled code or run at import (`#eval`, `run_cmd`, `run_elab`,
 //! `run_meta`, `initialize` beyond registering a trace class or making an `IO.Ref`, simprocs,
 //! `#exit`), the attributes that bind or replace compiled code or run it at import (`init`,
-//! `implemented_by`, `extern`, `export`, `builtin_*`, ...), `unsafe` in any form (the option
+//! `implemented_by`, `extern`, `export`, `builtin_*`, ...), Lean's own `builtin_*` keywords and
+//! attribute names (an identifier that merely starts with `builtin_` is fine), `unsafe` in any form (the option
 //! `allowUnsafeReducibility` aside: it runs nothing), evaluating terms or constants
 //! (`evalExpr`, `evalConst`, ...), writing modules, and the `IO` library beyond printing, timing and
 //! references (`IO.println`, `IO.monoMsNow`, `IO.mkRef`, ...): no file system, no processes, and
@@ -26,6 +27,95 @@ const BANNED_COMMANDS: &[&str] = &[
     "#eval", "#eval!", "#exit", "#test", "#sample", "#find", "run_cmd", "run_elab", "run_meta", "simproc", "dsimproc",
     "simproc_decl", "dsimproc_decl", "simproc_pattern%",
 ];
+
+/// Lean's `builtin_*` keywords (commands, and attributes spelled as keywords): the union of the
+/// `"builtin_…"` tokens of Lean v4.31, v4.35 and v4.36 (`src/lean`, Lake included). Refused
+/// wherever Lean would lex them as the keyword (`keyword_at`), not where they are only the start
+/// of a longer identifier (`builtin_initialize_x`, a specification's `builtin_name_*`).
+const BUILTIN_KEYWORDS: &[&str] = &[
+    "builtin_initialize", "builtin_simproc", "builtin_simproc_decl", "builtin_simproc_pattern%", "builtin_dsimproc",
+    "builtin_dsimproc_decl", "builtin_sevalproc", "builtin_cbv_simproc", "builtin_cbv_simproc_decl",
+    "builtin_cbv_simproc_pattern%", "builtin_grind_propagator", "builtin_command_code_action", "builtin_env_linter",
+    "builtin_facet", "builtin_nolint", "builtin_bv_normalize_proc",
+];
+
+/// The names of Lean's builtin attributes (and kin) besides the keywords: every `` `builtin_… ``
+/// name literal of Lean v4.31, v4.35 and v4.36 (`registerBuiltinAttribute`, the builtin parser,
+/// elaborator, delaborator and doc attributes). As an attribute any `builtin_*` name is refused; as
+/// a word anywhere (a name literal handed to `mkIdent`, a string) these exact names are.
+const BUILTIN_NAMES: &[&str] = &[
+    "builtin_attr_parser", "builtin_category_parenthesizer", "builtin_code_action_provider", "builtin_command_elab",
+    "builtin_command_parser", "builtin_deferred_doc_check", "builtin_delab", "builtin_doElem_control_info",
+    "builtin_doElem_elab", "builtin_doElem_parser", "builtin_doc", "builtin_doc_block_md", "builtin_doc_code_block",
+    "builtin_doc_code_block_suggestions", "builtin_doc_code_suggestions", "builtin_doc_command", "builtin_doc_directive",
+    "builtin_doc_inline_md", "builtin_doc_role", "builtin_formatter", "builtin_grind_tactic", "builtin_incremental",
+    "builtin_inductive_elab", "builtin_init", "builtin_level_parser", "builtin_macro", "builtin_missing_docs_handler",
+    "builtin_parenthesizer", "builtin_prec_parser", "builtin_prio_parser", "builtin_quot_precheck",
+    "builtin_simproc_pattern", "builtin_structInstFieldDecl_parser", "builtin_sym_discharger", "builtin_sym_dsimproc",
+    "builtin_sym_simproc", "builtin_syntax_parser", "builtin_tactic", "builtin_tactic_parser", "builtin_term_elab",
+    "builtin_term_parser", "builtin_try_tactic", "builtin_unused_variables_ignore_fn", "builtin_widget_module",
+];
+
+/// Lean's `isLetterLike`, `isSubScriptAlnum`, `isIdFirst` and `isIdRest` (`Init/Meta/Defs.lean`,
+/// the same in v4.31, v4.35 and v4.36).
+fn lean_letter_like(c: char) -> bool {
+    let v = c as u32;
+    (0x3b1..=0x3c9).contains(&v) && v != 0x3bb
+        || (0x391..=0x3a9).contains(&v) && v != 0x3a0 && v != 0x3a3
+        || (0x3ca..=0x3fb).contains(&v)
+        || (0x1f00..=0x1ffe).contains(&v)
+        || (0x2100..=0x214f).contains(&v)
+        || (0x1d49c..=0x1d59f).contains(&v)
+        || (0xc0..=0xff).contains(&v) && v != 0xd7 && v != 0xf7
+        || (0x100..=0x17f).contains(&v)
+}
+fn lean_id_first(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_' || lean_letter_like(c)
+}
+fn lean_id_rest(c: char) -> bool {
+    let v = c as u32;
+    let sub = (0x2080..=0x2089).contains(&v) || (0x2090..=0x209c).contains(&v) || (0x1d62..=0x1d6a).contains(&v) || v == 0x2c7c;
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?') || lean_letter_like(c) || sub
+}
+
+/// The keywords of `kws` that the comment-free text holds where Lean could lex them as the
+/// keyword, each with its line. Lean's lexer reads the longest identifier and takes the keyword
+/// instead when the identifier is no longer (`isToken`): so an occurrence is no keyword only when
+/// an identifier character (`isIdRest`), or a `.` with an identifier after it, follows it, or it
+/// continues an identifier begun before it. Doubtful places count as keywords (a `.` or a digit
+/// before it, a string around it).
+fn keyword_at(text: &str, kws: &[&str]) -> Vec<(String, usize)> {
+    let b: Vec<char> = text.chars().collect();
+    let kws: Vec<(&str, Vec<char>)> = kws.iter().map(|k| (*k, k.chars().collect())).collect();
+    let mut out = Vec::new();
+    let mut line = 1;
+    for i in 0..b.len() {
+        if b[i] == '\n' {
+            line += 1;
+            continue;
+        }
+        for (k, kc) in &kws {
+            if b[i] != kc[0] || b.len() - i < kc.len() || b[i..i + kc.len()] != kc[..] {
+                continue;
+            }
+            // continues an identifier that starts before it (a run of `isIdRest` begun by an `isIdFirst`)
+            let mut q = i;
+            while q > 0 && lean_id_rest(b[q - 1]) {
+                q -= 1;
+            }
+            if q < i && lean_id_first(b[q]) {
+                continue;
+            }
+            let j = i + kc.len();
+            let longer = !k.ends_with('%')
+                && b.get(j).is_some_and(|&c| lean_id_rest(c) || (c == '.' && b.get(j + 1).is_some_and(|&d| lean_id_first(d) || d == '«')));
+            if !longer {
+                out.push((k.to_string(), line));
+            }
+        }
+    }
+    out
+}
 
 /// Attributes that bind compiled code, replace it, or run it at import or outside elaboration.
 const BANNED_ATTRIBUTES: &[&str] = &[
@@ -157,7 +247,7 @@ pub fn problems(text: &str) -> Vec<String> {
         let w = w.trim_end_matches('.');
         let comps: Vec<&str> = w.split('.').filter(|c| !c.is_empty()).collect();
         let last = comps.last().copied().unwrap_or("");
-        if BANNED_COMMANDS.contains(&w) || w.starts_with("builtin_") {
+        if BANNED_COMMANDS.contains(&w) {
             say(*line, format!("`{w}` runs code outside elaboration (or ends the file early)"));
         } else if w == "initialize" {
             // `initialize registerTraceClass `x` and `initialize r : IO.Ref T ← IO.mkRef v` only
@@ -168,6 +258,8 @@ pub fn problems(text: &str) -> Vec<String> {
             if !(trace || ref_) {
                 say(*line, "`initialize` runs code when the module is imported (only `initialize registerTraceClass …` and `initialize r : IO.Ref … ← IO.mkRef …` are allowed)".into());
             }
+        } else if BUILTIN_NAMES.contains(&w) || BUILTIN_NAMES.contains(&last) {
+            say(*line, format!("`{w}` names a builtin attribute (which binds or runs compiled code)"));
         } else if w.to_ascii_lowercase().contains("unsafe") && w != "allowUnsafeReducibility" {
             say(*line, format!("`{w}`: nothing unsafe"));
         } else if BANNED_NAMES.contains(&w) || BANNED_NAMES.contains(&last) {
@@ -194,6 +286,9 @@ pub fn problems(text: &str) -> Vec<String> {
             }
         }
     }
+    for (k, line) in keyword_at(&clean, BUILTIN_KEYWORDS) {
+        say(line, format!("`{k}` runs code outside elaboration"));
+    }
     // attributes: `@[a, b c, local d]` and `attribute [a] x`
     let chars: Vec<char> = clean.chars().collect();
     let mut line = 1;
@@ -206,7 +301,7 @@ pub fn problems(text: &str) -> Vec<String> {
             line += 1;
         }
         let at_attr = chars[i] == '@' && chars.get(i + 1) == Some(&'[');
-        let kw_attr = chars[i] == '[' && last_word == "attribute" && word.is_empty();
+        let kw_attr = chars[i] == '[' && ((last_word == "attribute" && word.is_empty()) || word == "attribute");
         if chars[i].is_alphanumeric() || chars[i] == '_' {
             word.push(chars[i]);
         } else if !word.is_empty() {
@@ -228,9 +323,10 @@ pub fn problems(text: &str) -> Vec<String> {
             }
             let body: String = chars[start..j.saturating_sub(1)].iter().collect();
             for entry in body.split(',') {
-                let names: Vec<&str> = entry.split_whitespace().map(|x| x.trim_start_matches('-')).filter(|x| !matches!(*x, "local" | "scoped" | "")).collect();
+                let names: Vec<String> = entry.split_whitespace().map(|x| x.trim_start_matches('-').replace(['«', '»'], "")).filter(|x| !matches!(x.as_str(), "local" | "scoped" | "")).collect();
                 if let Some(a) = names.first() {
-                    if BANNED_ATTRIBUTES.contains(a) || a.starts_with("builtin_") {
+                    let last = a.rsplit('.').next().unwrap_or("");
+                    if BANNED_ATTRIBUTES.contains(&a.as_str()) || BANNED_ATTRIBUTES.contains(&last) || a.starts_with("builtin_") || last.starts_with("builtin_") {
                         say(line, format!("attribute `{a}` binds, replaces or runs compiled code"));
                     }
                 }
@@ -338,6 +434,42 @@ mod tests {
     }
 
     #[test]
+    fn builtin_refused() {
+        // Lean's builtin keywords wherever Lean lexes them as such, builtin attributes in every
+        // attribute position, builtin attribute names as words
+        for src in [
+            "builtin_initialize foo : IO.Ref Nat ← IO.mkRef 0",
+            "theorem t : True := trivial builtin_initialize do pure ()",
+            "theorem t : True := trivial\nbuiltin_initialize«x» : Nat ← pure 0",
+            "builtin_initialize\u{208a} do pure ()",
+            "builtin_initialize\u{434} do pure ()",
+            "example : Nat := 0builtin_initialize do pure ()",
+            "def s := \"builtin_initialize\"",
+            "builtin_initialize.(x)",
+            "builtin_simproc [simp] foo (x) := fun _ => pure .continue",
+            "builtin_dsimproc_decl foo (x) := fun _ => pure .continue",
+            "builtin_simproc_pattern% f _ => foo",
+            "builtin_cbv_simproc_pattern%f _ => foo",
+            "builtin_grind_propagator foo ↓ Bar := fun _ => pure ()",
+            "@[builtin_init foo] def x : IO Unit := pure ()",
+            "@[simp, builtin_command_elab foo] def x : Nat := 0",
+            "@[«builtin_init» foo] def x : IO Unit := pure ()",
+            "@[local builtin_tactic foo] def x : Nat := 0",
+            "@[Lean.builtin_init foo] def x : IO Unit := pure ()",
+            "attribute [builtin_command_parser] bar",
+            "attribute[builtin_init foo] bar",
+            "attribute[init foo] bar",
+            "@[builtin_name_foo] def x := 0",
+            "@[builtin_sevalproc] def x := 0",
+            "def a := Lean.mkIdent `builtin_init",
+            "def a := Lean.Name.mkSimple \"builtin_term_elab\"",
+        ] {
+            let p = problems(src);
+            assert!(p.iter().any(|x| x.contains("builtin_") || x.contains("`init`")), "not refused as builtin: {src}: {p:?}");
+        }
+    }
+
+    #[test]
     fn allowed() {
         for src in [
             "-- #eval in a comment\n/- run_cmd /- nested -/ initialize -/\ntheorem t : True := trivial",
@@ -350,6 +482,11 @@ mod tests {
             "def s := \"-- not a comment\" ++ \"plain\".length.repr\ntheorem fs_ok : st.fs.val = 1 := rfl",
             "open Lean Elab Tactic Meta in\nmacro \"go\" : tactic => `(tactic| simp)",
             "example : 'a' = 'a' := rfl\nexample : '\"' = '\"' := rfl\ndef q := \"x\"",
+            "theorem builtin_name_sel.wf : True := trivial\ntheorem builtin_s (h : P) : Q := builtin_ok h",
+            "def builtin_initialize_x := 1\ndef builtin_initialize' := 2\ndef builtin_initialize! := 3\ndef builtin_initialize\u{2081} := 4",
+            "def builtin_initialize\u{e9} := 1\ndef xbuiltin_initialize := 2\ndef builtin_initialize.foo := 3\ndef builtin_initialize.«x» := 4",
+            "def builtin_simproc_patterns := 1\ndef builtin_init_ok := 2\ndef builtin_arg := builtin_args\ndef builtin_tactics := 3",
+            "@[simp] theorem builtin_name_sel.wf' : builtin_name_sel 0 = 0 := rfl\nattribute [simp] builtin_name_sel",
         ] {
             assert_eq!(problems(src), Vec::<String>::new(), "refused: {src}");
         }
