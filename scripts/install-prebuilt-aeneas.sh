@@ -3,8 +3,8 @@
 #
 #   scripts/install-prebuilt-aeneas.sh [BUNDLE.tar.gz [DEST]]
 #
-# Without a bundle, downloads the one for this machine from the latest
-# GitHub release. DEST defaults to tools/aeneas in this checkout, where the
+# Without a bundle, downloads the one for this machine from the newest
+# GitHub release that has one. DEST defaults to tools/aeneas in this checkout, where the
 # examples look. Needs rustup; installs elan if it is missing. Afterwards,
 # nothing has to be compiled: the script installs Charon's pinned nightly,
 # fetches Mathlib from its cache and sets up djinn's shared Lean package cache.
@@ -26,13 +26,19 @@ command -v rustup >/dev/null || { echo "rustup is missing: install it from https
 if [ -n "${1:-}" ]; then
     bundle=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 else
-    say "downloading the bundle for $here from the latest release"
-    url=$(curl -sSfL "https://api.github.com/repos/$REPO/releases/latest" \
-        | sed -n 's/.*"browser_download_url": *"\([^"]*-'"$here"'\.tar\.gz\)".*/\1/p' | head -1) || true
+    say "downloading the bundle for $here from the newest release that has one"
+    # All releases, newest first (prereleases included, which /releases/latest skips).
+    releases=$(curl -sSfL "https://api.github.com/repos/$REPO/releases?per_page=50") || {
+        echo "could not list the releases of $REPO; check your network, or pass a downloaded bundle" >&2
+        exit 1
+    }
+    url=$(printf '%s\n' "$releases" \
+        | sed -n 's/.*"browser_download_url": *"\([^"]*-'"$here"'\.tar\.gz\)".*/\1/p' | head -1)
     if [ -z "$url" ]; then
-        echo "the latest release of $REPO has no bundle for $here; build from source instead" >&2
+        echo "no release of $REPO has a bundle for $here; build from source instead" >&2
         exit 1
     fi
+    echo "$url"
     downloads=$(mktemp -d)
     bundle=$downloads/$(basename "$url")
     curl -sSfL -o "$bundle" "$url"
