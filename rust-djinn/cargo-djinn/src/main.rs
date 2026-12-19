@@ -38,6 +38,9 @@ fn usage() -> ExitCode {
                                                skipped when sources are unchanged; no axiom audit, report.toml untouched
                                                (with DJINN_AUDIT_KERNEL=1: also the audit's statements phase, which
                                                replaces the Obligations.lean build as the statement check)
+  verify --quick --only LIST [--jail DIR]      NON-AUTHORITATIVE compartment check (Lean): as --quick, but `lake build` of
+                                               only these modules (comma-separated; `Proofs.X` = <NS>.Proofs.X)
+                                               and what they import; also DJINN_QUICK_ONLY=LIST
   verify --no-replay [--jail DIR]              NON-AUTHORITATIVE full check (Lean): everything verify runs, the audit's
                                                statements phase included (sorry, axioms, statement mismatches), but no
                                                kernel replay; report.toml untouched. For intermediate checks: the
@@ -238,6 +241,7 @@ fn main() -> ExitCode {
     let mut no_history = false;
     let mut unpinned_points: Option<Vec<u64>> = None;
     let mut bench_only: Option<Vec<u64>> = None;
+    let mut quick_only: Option<String> = None;
     let mut unpinned_rounds = 5usize;
     let mut unpinned_warmup = 1usize;
     let mut job_id: Option<String> = None;
@@ -454,7 +458,12 @@ fn main() -> ExitCode {
             "--int-bound" => sb.int_bound = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(8), Err(c) => return c },
             "--max-examples" => sb.max_examples = match next(&mut i, &args) { Ok(v) => v.parse().unwrap_or(20), Err(c) => return c },
             "--timeout" => sb.timeout_ms = match next(&mut i, &args) { Ok(v) => v.parse::<u64>().unwrap_or(10) * 1000, Err(c) => return c },
-            "--only" => sb.only = Some(match next(&mut i, &args) { Ok(v) => v, Err(c) => return c }),
+            "--only" => {
+                let v = match next(&mut i, &args) { Ok(v) => v, Err(c) => return c };
+                // smoke: the declarations to test; verify --quick: the modules of a compartment check
+                quick_only = Some(v.clone());
+                sb.only = Some(v);
+            }
             "--cycles" => cycles = match next(&mut i, &args).and_then(|v| num::<usize>("--cycles", &v, |_| true, "a number of cycles")) { Ok(v) => Some(v), Err(c) => return c },
             "--min-time" => min_time = match next(&mut i, &args).and_then(|v| num::<f64>("--min-time", &v, |x| x.is_finite() && *x >= 0.0, "a number of seconds")) { Ok(v) => v, Err(c) => return c },
             "--batches" => batches = match next(&mut i, &args).and_then(|v| num::<usize>("--batches", &v, |n| *n >= 1, "a number of batches, at least 1")) { Ok(v) => v, Err(c) => return c },
@@ -592,6 +601,10 @@ fn main() -> ExitCode {
             None => agent::clean(&cfg).map(|_| true),
         },
         Some("verify") => {
+            if quick_only.is_some() && !quick {
+                eprintln!("verify --only needs --quick (a compartment check is never a verdict)");
+                return ExitCode::from(2);
+            }
             if quick && no_replay {
                 eprintln!("--quick and --no-replay exclude each other (--quick stops after lake build)");
                 return ExitCode::from(2);
@@ -605,6 +618,10 @@ fn main() -> ExitCode {
                 return if report.pass { ExitCode::SUCCESS } else { ExitCode::from(1) };
             }
             if quick {
+                // a compartment check: `verify --quick --only Proofs.Parser,...`
+                if let Some(m) = &quick_only {
+                    std::env::set_var("DJINN_QUICK_ONLY", m);
+                }
                 return if verify::verify_quick(&cfg, jail.as_deref(), &mut verify::Log::new(true)) { ExitCode::SUCCESS } else { ExitCode::from(1) };
             }
             let report = verify::verify(&cfg, jail.as_deref(), &mut verify::Log::new(true));

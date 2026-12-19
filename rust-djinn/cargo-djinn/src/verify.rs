@@ -2167,7 +2167,18 @@ fn quick_key(cfg: &Config, sources: &BTreeMap<std::path::PathBuf, Vec<u8>>) -> S
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     sources.hash(&mut h);
-    let mut gen: Vec<(std::path::PathBuf, Vec<u8>)> = fs::read_dir(cfg.lean_dir().join("Code")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).map(|p| (p.clone(), fs::read(&p).unwrap_or_default())).collect();
+    // (recursively: a split model lives in `Code/Funs/`)
+    fn files(d: &Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+        for p in fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                files(&p, out);
+            } else if p.is_file() {
+                out.push((p.clone(), fs::read(&p).unwrap_or_default()));
+            }
+        }
+    }
+    let mut gen: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
+    files(&cfg.lean_dir().join("Code"), &mut gen);
     for f in ["Spec.lean", "Obligations.lean", "Statements.lean"] {
         let p = cfg.lean_dir().join(f);
         gen.push((p.clone(), fs::read(&p).unwrap_or_default()));
@@ -2211,10 +2222,31 @@ fn quick_inner(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Result<bool,
         }
     }
     check_lean_inputs(cfg).map_err(|e| stage("lean check", e))?;
-    let text = lake_build_with_statements(cfg, log).map_err(|e| stage("lake build", e))?;
+    // a compartment check (`--only`): those modules and what they import, nothing else
+    let only = crate::funsplit::quick_only(&cfg.ns);
+    let text = if only.is_empty() {
+        lake_build_with_statements(cfg, log).map_err(|e| stage("lake build", e))?
+    } else {
+        let missing = crate::funsplit::missing_modules(&cfg.proofs, &only);
+        if !missing.is_empty() {
+            return Err(stage("lake build", format!("FAIL: --only names module(s) with no file: {}", missing.join(", "))));
+        }
+        // in the sandbox, like every build of implementer files (`crate::sandbox`)
+        let build = cfg.proofs.join(".lake").join("build");
+        let mut cmd = crate::sandbox::lake(&cfg.proofs, std::slice::from_ref(&build), &cfg.state_dir()).map_err(|e| stage("lake build", e))?;
+        let (ok, text) = run_capture(cmd.arg("build").args(&only), &format!("lake build {} (--only: this compartment, not the library)", only.join(" ")), log).map_err(|e| stage("lake build", e))?;
+        if !ok {
+            return Err(stage("lake build", lake_failure(&text, &cfg.ns)));
+        }
+        text
+    };
     let sorries: Vec<&str> = text.lines().filter(|l| l.contains("declaration uses 'sorry'") || l.contains("declaration uses `sorry`")).collect();
     if !sorries.is_empty() {
         return Err(stage("sorry", format!("FAIL: the proofs still contain sorry ({} declaration(s); the axiom audit would reject them)\n{}", sorries.len(), sorries.iter().take(20).copied().collect::<Vec<_>>().join("\n"))));
+    }
+    if !only.is_empty() {
+        log.line(&format!("compartment check (--only {}): built, no `sorry`; the rest of the library was not built", only.join(",")));
+        return Ok(skipped);
     }
     // the kernel audit builds no `Obligations.lean`, whose elaboration was what told a quick
     // check that a theorem in Proofs does not state its obligation: the audit's statements
@@ -2391,6 +2423,14 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
             Err(uncovered) => return Err(stage("externals", explain_externals(cfg, &uncovered))),
         }
     }
+    // 5. the compartmentalized model (`split_funs`): `Code/Funs.lean` as one module per Rust
+    // module, so a proof imports only the parts it reasons about (`crate::funsplit`)
+    if crate::funsplit::wanted(&cfg.crate_dir) && code_dir.join("Funs.lean").exists() {
+        let sol = cfg.solution_dir();
+        let rel = sol.strip_prefix(&cfg.crate_dir).unwrap_or(&sol).to_string_lossy().into_owned();
+        let n = crate::funsplit::split_in_place(&code_dir, &cfg.ns, &rel).map_err(|e| stage("split", format!("FAIL: {e}")))?;
+        log.line(&format!("split Code/Funs.lean into {n} module(s) under Code/Funs/ (split_funs)"));
+    }
     // what `Code/` now translates (see `types_available`)
     fs::write(types_record_path(cfg), types_record(cfg, &prog)).map_err(|e| stage("aeneas", e.to_string()))?;
     Ok(())
@@ -2434,7 +2474,7 @@ fn unprintable_literals(v: &serde_json::Value) -> Vec<String> {
 
 /// A token of Aeneas's Lean output.
 #[derive(Debug, Clone, PartialEq)]
-enum LeanTok {
+pub(crate) enum LeanTok {
     Ident(String),
     /// a string literal, decoded
     Str(String),
@@ -2451,7 +2491,7 @@ enum LeanTok {
 /// \xHH \uHHHH`). Anything else after a `\`, a malformed char and an
 /// unterminated literal or comment are errors. Each token comes with its
 /// byte range.
-fn lean_tokens(text: &str) -> Result<Vec<(LeanTok, usize, usize)>, String> {
+pub(crate) fn lean_tokens(text: &str) -> Result<Vec<(LeanTok, usize, usize)>, String> {
     let cs: Vec<(usize, char)> = text.char_indices().collect();
     let n = cs.len();
     let at = |k: usize| cs.get(k).map(|x| x.1);
