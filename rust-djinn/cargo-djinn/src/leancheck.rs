@@ -3,7 +3,7 @@
 //!
 //! The proofs run code while they elaborate (tactics, elaborators, macros), and that stays allowed:
 //! shipped proofs define their own tactics. What is refused is code that reaches past elaboration:
-//! the commands that evaluate compiled code or run at import (`#eval`, `run_cmd`, `run_elab`,
+//! the commands that evaluate compiled code or run at import (`#eval`, `#guard`, `run_cmd`, `run_elab`,
 //! `run_meta`, `initialize` beyond registering a trace class or making an `IO.Ref`, the commands
 //! of Lean, Aesop and Aeneas known to expand to `initialize` except `register_simp_attr`,
 //! `register_label_attr` and `register_option`, simprocs, `#exit`), the attributes that bind or
@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 /// Commands that evaluate code or end the file early: refused wherever Lean would lex them as the
 /// keyword (`keyword_at`).
 const BANNED_COMMANDS: &[&str] = &[
-    "#eval", "#eval!", "#exit", "#test", "#sample", "#find", "run_cmd", "run_elab", "run_meta", "simproc", "dsimproc",
+    "#eval", "#eval!", "#guard", "#exit", "#test", "#sample", "#find", "run_cmd", "run_elab", "run_meta", "simproc", "dsimproc",
     "simproc_decl", "dsimproc_decl", "simproc_pattern%",
 ];
 
@@ -62,7 +62,14 @@ pub const INIT_MACROS_ALLOWED: &[&str] = &["register_simp_attr", "register_label
 
 /// The kinds of the refused commands' syntax (`Lean.Parser.Command.eval`, `Lean.runCmd`, ...):
 /// refused as the last component of a name literal (a `Syntax.node` built by hand) and as strings.
-const COMMAND_KINDS: &[&str] = &["runCmd", "runElab", "runMeta", "eval", "evalBang", "exit", "initialize", "initializeKeyword"];
+const COMMAND_KINDS: &[&str] = &["runCmd", "runElab", "runMeta", "eval", "evalBang", "guardCmd", "exit", "initialize", "initializeKeyword"];
+
+/// Lean's tokens that begin with a refused symbol-led command and are other commands: Lean's
+/// lexer takes the longest token, so there the refused one is not read. `#guard_expr` compares
+/// terms by unification, `#guard_msgs` and `#guard_panic` run the command they wrap (which this
+/// check reads like any other) and compare its messages: none evaluates compiled code, unlike
+/// `#guard`, which evaluates its `Bool` with `evalExpr`.
+const LONGER_TOKENS: &[&str] = &["#guard_expr", "#guard_msgs", "#guard_panic"];
 
 /// Lean's `builtin_*` keywords (commands, and attributes spelled as keywords): the union of the
 /// `"builtin_…"` tokens of Lean v4.31, v4.35 and v4.36 (`src/lean`, Lake included). Refused
@@ -183,7 +190,7 @@ fn continues_ident(b: &[char], i: usize) -> bool {
 /// keyword that starts like an identifier is no keyword only when an identifier character
 /// (`isIdRest`), or a `.` with an identifier after it, follows it, or it continues an identifier
 /// begun before it (directly, or after a `.`). A keyword that starts with a symbol (`#eval`) is
-/// one wherever it occurs. Doubtful places count as keywords (a digit before it, a string or a
+/// one wherever it occurs, except as the start of a longer Lean token (`LONGER_TOKENS`). Doubtful places count as keywords (a digit before it, a string or a
 /// name literal around it). At each place the longest keyword counts.
 fn keyword_at(b: &[char], kws: &[&str]) -> Vec<(String, usize, usize, usize)> {
     let mut kws: Vec<(&str, Vec<char>)> = kws.iter().map(|k| (*k, k.chars().collect())).collect();
@@ -200,6 +207,9 @@ fn keyword_at(b: &[char], kws: &[&str]) -> Vec<(String, usize, usize, usize)> {
                 continue;
             }
             let j = i + kc.len();
+            if !lean_id_first(kc[0]) && LONGER_TOKENS.iter().any(|t| t.len() > k.len() && b[i..].iter().take(t.chars().count()).copied().eq(t.chars())) {
+                continue;
+            }
             if lean_id_first(kc[0]) {
                 if continues_ident(b, i) {
                     continue;
@@ -831,6 +841,23 @@ mod tests {
             for src in srcs {
                 assert_eq!(problems(&src), Vec::<String>::new(), "refused: {src:?}");
             }
+        }
+    }
+
+    #[test]
+    fn guard() {
+        // `#guard` evaluates compiled code; the longer `#guard_*` commands do not
+        for src in ["#guard 1 + 1 == 2", "theorem t : True := trivial#guard true", "#guardtrue", "#guard_msgs in\n#guard true", "def k := `Lean.Parser.Command.guardCmd", "def s := \"#guard\""] {
+            assert!(!problems(src).is_empty(), "not refused: {src:?}");
+        }
+        for src in [
+            "/-- info: 2 -/\n#guard_msgs in\n#check 2",
+            "#guard_expr 1 + 1 =~ 2",
+            "#guard_panic in\nexample : True := trivial",
+            "example : True := by\n  guard_target = True\n  trivial",
+            "-- #guard true\ntheorem t : True := trivial",
+        ] {
+            assert_eq!(problems(src), Vec::<String>::new(), "refused: {src:?}");
         }
     }
 
