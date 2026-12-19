@@ -1,4 +1,4 @@
-//! Checked calls at the glue boundary (docs/CHECKED_CALLS.md): `spec.rs` is
+//! Checked calls at the glue boundary (docs/implementation-notes/CHECKED_CALLS.md): `spec.rs` is
 //! verified; `glue.rs` (a Rust API over it) is not, and calls the verified
 //! functions through their checked companions.
 

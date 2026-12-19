@@ -497,12 +497,12 @@ pub fn require(cfg: &Config) -> Result<(), String> {
     walk(&cfg.deps, &mut all);
     if let Some(d) = all.into_iter().find(|d| dep_uses_macros(d)) {
         return Err(format!(
-            "the Djinn dependency `{}` produces part of its specification with macros, whose expansion `cargo djinn` reads through `djinn-expand`, but there is no driver: build rust-djinn/expand (docs/MACROS.md) and name it with [package.metadata.djinn] expand, DJINN_EXPAND, or on PATH",
+            "the Djinn dependency `{}` produces part of its specification with macros, whose expansion `cargo djinn` reads through `djinn-expand`, but there is no driver: build rust-djinn/expand (docs/implementation-notes/MACROS.md) and name it with [package.metadata.djinn] expand, DJINN_EXPAND, or on PATH",
             d.name
         ));
     }
     let why = if cfg.expand == "off" || DISABLED.load(Ordering::Relaxed) { "the expansion is off (`DJINN_EXPAND=off`)".to_string() } else { format!("there is no `{}` driver", cfg.expand) };
-    const HOW: &str = "build rust-djinn/expand (docs/MACROS.md) and name it with [package.metadata.djinn] expand, DJINN_EXPAND, or on PATH";
+    const HOW: &str = "build rust-djinn/expand (docs/implementation-notes/MACROS.md) and name it with [package.metadata.djinn] expand, DJINN_EXPAND, or on PATH";
     for (f, text) in cfg.spec_texts()? {
         if let Ok(p) = djinn_syntax::parse_program_with_features(&text, &cfg.features) {
             if let Some(d) = p.decls.iter().find(|d| !d.calls.is_empty()) {
@@ -528,7 +528,7 @@ pub fn require(cfg: &Config) -> Result<(), String> {
 /// <channel>`.
 fn toolchain(driver: &Path) -> Result<String, String> {
     // beside the binary as named, and beside the binary a symlink (one into
-    // `~/.cargo/bin`, as INSTALL.md puts the other tools) points at
+    // `~/.cargo/bin`, as the install guide puts the other tools) points at
     let mut dirs = vec![driver.parent().unwrap_or(Path::new(".")).to_path_buf()];
     if let Some(real) = fs::canonicalize(driver).ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
         if !dirs.contains(&real) {
@@ -1030,7 +1030,7 @@ pub fn show(cfg: &Config, name: &str) -> Result<bool, String> {
 /// `cargo djinn expand`: take the snapshot afresh and say what it holds.
 pub fn command(cfg: &Config) -> Result<bool, String> {
     let Some(driver) = driver(cfg) else {
-        return Err(format!("no `djinn-expand` driver: build rust-djinn/expand (on its pinned nightly, see docs/MACROS.md) and name it with [package.metadata.djinn] expand, DJINN_EXPAND, or on PATH (`{}`)", cfg.expand));
+        return Err(format!("no `djinn-expand` driver: build rust-djinn/expand (on its pinned nightly, see docs/implementation-notes/MACROS.md) and name it with [package.metadata.djinn] expand, DJINN_EXPAND, or on PATH (`{}`)", cfg.expand));
     };
     let snap = run(cfg, &driver)?;
     let s = synthesize(cfg, snap)?;

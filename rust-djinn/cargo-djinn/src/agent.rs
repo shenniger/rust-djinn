@@ -367,7 +367,7 @@ fn agy_write_rules(p: &str) -> Vec<String> {
 
 /// What agy's file tools may not read: Antigravity's own sign-in (agy keeps its tools off its OAuth token by itself)
 /// and its credential scope. Not a boundary against shell commands (`cat` reads them; a pattern cannot cover every
-/// way to name a file): a sandbox that hands the agent its own copy of the sign-in is (docs/OPTIMIZE.md).
+/// way to name a file): a sandbox that hands the agent its own copy of the sign-in is (docs/implementation-notes/OPTIMIZE.md).
 pub fn agy_credential_rules() -> Vec<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     vec![format!("read_file({home}/.config/antigravity)"), format!("read_file({home}/.gemini/antigravity-cli/antigravity-oauth-token)")]

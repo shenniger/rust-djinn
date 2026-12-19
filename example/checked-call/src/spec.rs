@@ -1,7 +1,7 @@
 //! The verified part: two functions with preconditions. Beside each `fn`,
 //! `djinn!` also emits (not translated, not verified) `clamp_pre` /
 //! `clamp_checked` and `scale_down_pre` / `scale_down_checked`; see
-//! docs/CHECKED_CALLS.md.
+//! docs/implementation-notes/CHECKED_CALLS.md.
 
 use djinn::djinn;
 

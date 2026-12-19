@@ -52,8 +52,7 @@ features, as an rlib) after `cargo build`: a solution that reaches for a
 std-only item (`HashMap`, threads, I/O) fails at the `no_std` stage. The
 agent's guide says so.
 
-`std` names no feature profile (see the feature profiles in
-[FIRST_STEPS.md](FIRST_STEPS.md)): the build without it reads the default profile's
+`std` names no feature profile (see `--features` in `cargo djinn --help`): the build without it reads the default profile's
 solution and report, because it compiles the same verified files. For the
 same reason neither the specification nor the solution may test
 `feature = "std"`; `verify` refuses a crate whose files do.

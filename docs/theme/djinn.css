@@ -1,0 +1,330 @@
+/* djinn! colors, taken from https://djinn.rs.
+ *
+ *   jade       #0F3B3A   the background of the website, our sidebar
+ *   champagne  #E9D3A8   rules, highlights
+ *   vermilion  #B5482F   the flame of the lamp, links
+ *   ivory      #FAF7F0   light background
+ *   plum       #4A2545   code panels
+ *
+ * "light" becomes ivory-and-jade, "navy" becomes the jade night of the website.
+ * The other built-in themes (rust, coal, ayu) are left alone.
+ */
+
+@import url("https://fonts.googleapis.com/css2?family=EB+Garamond:wght@600&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap");
+
+:root {
+    --djinn-jade: #0F3B3A;
+    --djinn-jade-deep: #0A2B2A;
+    --djinn-jade-soft: #1B4D4B;
+    --djinn-champagne: #E9D3A8;
+    --djinn-vermilion: #B5482F;
+    --djinn-ivory: #FAF7F0;
+    --djinn-plum: #4A2545;
+    --djinn-serif: "Libre Baskerville", Baskerville, Georgia, serif;
+    --djinn-wordmark: "EB Garamond", Garamond, serif;
+    --content-max-width: 840px;
+}
+
+.light, html:not(.js) {
+    --bg: var(--djinn-ivory);
+    --fg: #1F2A29;
+
+    --sidebar-bg: #F3EDE0;
+    --sidebar-fg: #1F2A29;
+    --sidebar-non-existant: #8A8F86;
+    --sidebar-active: var(--djinn-vermilion);
+    --sidebar-spacer: #E6DCC6;
+    --sidebar-header-border-color: var(--djinn-vermilion);
+
+    --scrollbar: #A9A08C;
+
+    --icons: #6F7F7D;
+    --icons-hover: var(--djinn-jade);
+
+    --links: var(--djinn-vermilion);
+    --inline-code-color: var(--djinn-plum);
+
+    --theme-popup-bg: var(--djinn-ivory);
+    --theme-popup-border: var(--djinn-champagne);
+    --theme-hover: #F1E8D6;
+
+    --quote-bg: #F4ECDC;
+    --quote-border: var(--djinn-champagne);
+
+    --warning-border: var(--djinn-vermilion);
+
+    --table-border-color: #E6DCC6;
+    --table-header-bg: var(--djinn-champagne);
+    --table-alternate-bg: #F5F0E4;
+
+    --searchbar-border-color: #C9BC9F;
+    --searchbar-bg: #FFFFFF;
+    --searchbar-fg: #1F2A29;
+    --searchbar-shadow-color: #E9D3A8;
+    --searchresults-header-fg: #6F7F7D;
+    --searchresults-border-color: #C9BC9F;
+    --searchresults-li-bg: #F4ECDC;
+    --search-mark-bg: #F0CF8F;
+
+    --blockquote-note-color: var(--djinn-jade-soft);
+    --blockquote-tip-color: #2F7D4E;
+    --blockquote-important-color: var(--djinn-plum);
+    --blockquote-warning-color: #B07A12;
+    --blockquote-caution-color: var(--djinn-vermilion);
+
+    --djinn-code-bg: #F2EADA;
+    --djinn-heading: var(--djinn-jade);
+}
+
+.navy {
+    --bg: var(--djinn-jade);
+    --fg: #ECE6D8;
+
+    --sidebar-bg: var(--djinn-jade-deep);
+    --sidebar-fg: #D9D2C2;
+    --sidebar-non-existant: #6F8E8B;
+    --sidebar-active: var(--djinn-champagne);
+    --sidebar-spacer: var(--djinn-jade-soft);
+    --sidebar-header-border-color: var(--djinn-champagne);
+
+    --scrollbar: #6F8E8B;
+
+    --icons: #8FAAA7;
+    --icons-hover: var(--djinn-champagne);
+
+    --links: #F0B49F;
+    --inline-code-color: var(--djinn-champagne);
+
+    --theme-popup-bg: var(--djinn-jade-deep);
+    --theme-popup-border: var(--djinn-jade-soft);
+    --theme-hover: var(--djinn-jade-soft);
+
+    --quote-bg: #134645;
+    --quote-border: #2A5E5B;
+
+    --warning-border: var(--djinn-vermilion);
+
+    --table-border-color: #2A5E5B;
+    --table-header-bg: #2A5E5B;
+    --table-alternate-bg: #124341;
+
+    --searchbar-border-color: #6F8E8B;
+    --searchbar-bg: var(--djinn-ivory);
+    --searchbar-fg: #1F2A29;
+    --searchbar-shadow-color: var(--djinn-champagne);
+    --searchresults-header-fg: #A6BDBA;
+    --searchresults-border-color: #6F8E8B;
+    --searchresults-li-bg: #134645;
+    --search-mark-bg: #8A5A2E;
+
+    --blockquote-note-color: #9CC9C5;
+    --blockquote-tip-color: #8BD3A0;
+    --blockquote-important-color: #D9A6D0;
+    --blockquote-warning-color: var(--djinn-champagne);
+    --blockquote-caution-color: #F0B49F;
+
+    --copy-button-filter: invert(80%) sepia(20%) saturate(400%) hue-rotate(5deg);
+    --copy-button-filter-hover: invert(90%) sepia(30%) saturate(600%) hue-rotate(5deg);
+
+    --djinn-code-bg: var(--djinn-jade-deep);
+    --djinn-heading: var(--djinn-ivory);
+}
+
+/* Typography: serif headings, as on the website. */
+.content h1, .content h2, .content h3, .content h4 {
+    font-family: var(--djinn-serif);
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    color: var(--djinn-heading, inherit);
+}
+.content h1 { font-size: 2.3em; }
+.content h2 {
+    margin-top: 2.2em;
+    padding-bottom: 0.25em;
+    border-bottom: 1px solid var(--djinn-champagne);
+}
+.content h1 a.header, .content h2 a.header, .content h3 a.header {
+    color: inherit;
+}
+
+/* The title in the top bar is the wordmark, with the lamp. */
+.menu-title {
+    color: var(--djinn-heading);
+    font-family: var(--djinn-wordmark);
+    font-weight: 600;
+    font-size: 2.6rem;
+    letter-spacing: -1px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+.menu-title::before {
+    content: "";
+    display: inline-block;
+    width: 36px;
+    height: 36px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cpath d='M27 67 Q3 65 12 49 Q26 35 37 59 L110 59 Q85 71 80 83 Q52 105 27 67Z M39 101 Q60 82 80 101Z' fill='%230F3B3A'/%3E%3Cpath d='M57 40 C30 25 78 24 65 5 Q101 27 57 40Z' fill='%23B5482F'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.navy .menu-title::before, .coal .menu-title::before, .ayu .menu-title::before {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cpath d='M27 67 Q3 65 12 49 Q26 35 37 59 L110 59 Q85 71 80 83 Q52 105 27 67Z M39 101 Q60 82 80 101Z' fill='%23E9D3A8'/%3E%3Cpath d='M57 40 C30 25 78 24 65 5 Q101 27 57 40Z' fill='%23B5482F'/%3E%3C/svg%3E");
+}
+
+/* Links: underlined like on the website, a thin rule in the accent color. */
+.content a:link, .content a:visited {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--links) 45%, transparent);
+    text-underline-offset: 3px;
+}
+.content a:hover {
+    text-decoration-color: var(--links);
+}
+.content a.header:link, .content a.header:visited {
+    text-decoration: none;
+}
+
+/* Code panels: jade, as the website's panels, in both themes. */
+.light pre, .navy pre {
+    border: 1px solid #2A5E5B;
+    border-radius: 10px;
+}
+.light pre > code.hljs, .light pre > .hljs,
+.navy pre > code.hljs, .navy pre > .hljs {
+    background: var(--djinn-jade);
+    color: #ECE6D8;
+}
+.light pre .hljs-comment, .light pre .hljs-quote,
+.navy pre .hljs-comment, .navy pre .hljs-quote {
+    color: #8FB3AE;
+    font-style: italic;
+}
+.light pre .hljs-keyword, .light pre .hljs-selector-tag, .light pre .hljs-meta .hljs-keyword,
+.navy pre .hljs-keyword, .navy pre .hljs-selector-tag, .navy pre .hljs-meta .hljs-keyword {
+    color: var(--djinn-champagne);
+}
+.light pre .hljs-string, .light pre .hljs-number, .light pre .hljs-literal, .light pre .hljs-symbol,
+.navy pre .hljs-string, .navy pre .hljs-number, .navy pre .hljs-literal, .navy pre .hljs-symbol {
+    color: #F0B49F;
+}
+.light pre .hljs-title, .light pre .hljs-title.function_, .light pre .hljs-section,
+.navy pre .hljs-title, .navy pre .hljs-title.function_, .navy pre .hljs-section {
+    color: #FFFFFF;
+    font-weight: 600;
+}
+.light pre .hljs-type, .light pre .hljs-built_in, .light pre .hljs-class,
+.navy pre .hljs-type, .navy pre .hljs-built_in, .navy pre .hljs-class {
+    color: #B9DCD6;
+}
+.light pre .hljs-meta, .light pre .hljs-attr, .light pre .hljs-attribute, .light pre .hljs-variable,
+.navy pre .hljs-meta, .navy pre .hljs-attr, .navy pre .hljs-attribute, .navy pre .hljs-variable {
+    color: #E9C58A;
+}
+.light pre .hljs-params, .light pre .hljs-punctuation,
+.navy pre .hljs-params, .navy pre .hljs-punctuation {
+    color: #ECE6D8;
+}
+.navy pre > code.hljs, .navy pre > .hljs {
+    background: var(--djinn-jade-deep);
+}
+/* The copy button and others drawn over the code. */
+.light pre > .buttons {
+    --copy-button-filter: invert(85%) sepia(15%) saturate(300%) hue-rotate(5deg);
+    --copy-button-filter-hover: invert(100%);
+}
+
+/* Tables: a little air, headers in the serif. */
+.content table {
+    margin-left: 0;
+    margin-right: 0;
+}
+.content table thead th {
+    font-family: var(--djinn-serif);
+    font-weight: 400;
+}
+.light .content table thead {
+    color: var(--djinn-jade);
+}
+
+/* The sidebar: chapter numbers quieter than the titles. */
+.chapter li.chapter-item strong {
+    opacity: 0.6;
+    font-weight: 400;
+}
+
+/* A hero block for the introduction. */
+.djinn-hero {
+    text-align: center;
+    margin: 1.5em 0 2.5em;
+}
+.djinn-hero img {
+    width: 96px;
+    height: 96px;
+}
+.light .djinn-hero img {
+    background: var(--djinn-jade);
+    border-radius: 22px;
+    padding: 6px;
+}
+.djinn-hero .tagline {
+    font-family: var(--djinn-serif);
+    font-size: 1.6em;
+    letter-spacing: -0.02em;
+    margin: 0.4em 0 0;
+}
+
+/* Little "you are here" boxes on the install pages. */
+.djinn-choice {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+    margin: 1.5em 0;
+}
+.djinn-choice > div {
+    border: 1px solid var(--table-border-color);
+    border-top: 4px solid var(--djinn-champagne);
+    border-radius: 8px;
+    padding: 0.4em 1em 0.8em;
+    background: var(--table-alternate-bg);
+}
+.djinn-choice > div.recommended {
+    border-top-color: var(--djinn-vermilion);
+}
+.djinn-choice h3 {
+    margin-top: 0.6em;
+}
+
+/* Inline code: a soft tint instead of the highlighter's panel color. */
+.light :not(pre) > code.hljs, .light :not(pre) > .hljs {
+    background: #F2EADA;
+}
+.navy :not(pre) > code.hljs, .navy :not(pre) > .hljs {
+    background: rgba(233, 211, 168, 0.13);
+    color: var(--djinn-champagne);
+}
+
+/* In tables, keep short code spans on one line; break between spans instead. */
+.content td code {
+    white-space: nowrap;
+}
+.content td {
+    vertical-align: top;
+}
+/* Three-column tables (the reference): give the form column room, but let it wrap. */
+.content table:has(th:nth-child(3)) td:first-child {
+    width: 40%;
+}
+.content table:has(th:nth-child(3)) td:first-child code {
+    white-space: normal;
+}
+
+/* Rows that only have a bold first cell are section headings (the reference). */
+.content tr:has(> td:first-child > strong:only-child):has(> td:nth-child(2):empty) td {
+    font-family: var(--djinn-serif);
+    padding-top: 1em;
+    background: var(--quote-bg);
+    border-bottom: 2px solid var(--djinn-champagne);
+}
+.content tr:has(> td:first-child > strong:only-child):has(> td:nth-child(2):empty) td strong {
+    font-weight: 400;
+    font-size: 1.1em;
+}

@@ -27,7 +27,7 @@ descending and back (Claude, $1.93, 2 m 40 s; Codex, est. $0.11, 1 m 51 s).
 ## Run
 
 ```sh
-# from this directory, with the tools built and on PATH (docs/INSTALL.md)
+# from this directory, with the tools built and on PATH (docs/src/install/lean.md)
 cargo djinn translate   # emit Spec/Obligations/Audit (+ Proofs skeleton once)
 cargo djinn verify      # cargo build → charon → aeneas → lake build → axiom audit
 ```

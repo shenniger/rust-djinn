@@ -1,0 +1,21 @@
+[book]
+title = "djinn!"
+description = "Write what your program must compute. Let an LLM figure out how."
+authors = ["Simon Henniger"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "light"
+additional-css = ["theme/djinn.css"]
+git-repository-url = "https://github.com/shenniger/rust-djinn"
+edit-url-template = "https://github.com/shenniger/rust-djinn/edit/master/docs/{path}"
+site-url = "/"
+
+[output.html.fold]
+enable = true
+level = 1

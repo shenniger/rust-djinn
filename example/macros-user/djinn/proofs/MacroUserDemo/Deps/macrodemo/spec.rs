@@ -7,7 +7,7 @@
 //! may be called inside a declaration. `cargo djinn` reads the result from
 //! the crate's expansion (`djinn-expand`), so each generated declaration is
 //! implemented, verified and listed by `status` on its own, and a
-//! handwritten one may call it. See docs/MACROS.md.
+//! handwritten one may call it. See docs/implementation-notes/MACROS.md.
 
 use djinn::djinn;
 

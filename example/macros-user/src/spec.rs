@@ -1,4 +1,4 @@
-//! Macros across Djinn crates (docs/MACROS.md, docs/MODULES.md).
+//! Macros across Djinn crates (docs/implementation-notes/MACROS.md, docs/implementation-notes/MODULES.md).
 //!
 //! `macrodemo` produces most of its specification with macros, and exports
 //! two of them. Here:

@@ -665,7 +665,7 @@ fn wf_scope(cxs: &[Cx]) -> Option<Vec<(String, String)>> {
 /// `let wfₖ := fun (x₁ : T₁) … (xₘ : Tₘ) => (g : Prop)` once, before the
 /// conjunction, and `wfₖ x₁ … xₘ → …` in each item. Zeta-reducing the
 /// `let`s and beta-reducing the applications gives back the per-item text
-/// exactly: the same proposition, definitionally (docs/KERNEL_AUDIT.md).
+/// exactly: the same proposition, definitionally (docs/implementation-notes/KERNEL_AUDIT.md).
 fn wf_conclusion(cx: &EmitCx, d: &Lowered) -> Option<String> {
     if !cx.wf_linear || d.wf_items.len() != d.wf.len() || d.wf_items.iter().zip(&d.wf).any(|(i, w)| &i.render() != w) {
         return None;
@@ -1150,7 +1150,7 @@ def main (args : List String) : IO UInt32 := do
 /// `Proofs` and the modules `Statements.lean` imports, every constant of the
 /// statement from those modules); the replay phase replays those theorems
 /// and everything of the package they reach onto the trusted base.
-/// docs/KERNEL_AUDIT.md argues it checks what `AUDIT_TEMPLATE` over
+/// docs/implementation-notes/KERNEL_AUDIT.md argues it checks what `AUDIT_TEMPLATE` over
 /// `Obligations.lean` does.
 const AUDIT_KERNEL_TEMPLATE: &str = r#"/-  Audit.lean — generated (the kernel audit); `cargo djinn verify` runs it
     (`lake env lean --run`, once per phase: `statements`, then `replay`) after

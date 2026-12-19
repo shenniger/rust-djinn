@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="https://djinn.rs/introduction.html"><img src="docs/theme/favicon.svg" width="110" alt="djinn!"></a>
+</p>
+
 # rust-djinn
 
 **Write what your program must compute. Let an LLM figure out how.**
@@ -40,14 +44,19 @@ compiled by `rustc`; the proofs are Lean 4 over the [Aeneas](https://github.com/
 model of that Rust — or, with `cargo djinn --backend verus`, [Verus](https://github.com/verus-lang/verus)
 annotations and proofs on the Rust itself.
 
-- **Install:** [docs/INSTALL.md](docs/INSTALL.md)
-- **First steps:** [docs/FIRST_STEPS.md](docs/FIRST_STEPS.md)
-- **The Verus backend:** [docs/VERUS.md](docs/VERUS.md)
-- **`no_std` crates:** [docs/NO_STD.md](docs/NO_STD.md)
-- **Checked calls at the glue boundary:** [docs/CHECKED_CALLS.md](docs/CHECKED_CALLS.md)
-- **The kernel audit:** [docs/KERNEL_AUDIT.md](docs/KERNEL_AUDIT.md)
-- **Macros that produce specification (new):** [docs/MACROS.md](docs/MACROS.md)
-- **Stating an operational semantics (inductive rels, ghost types, open rels):** [docs/SPEC_EXTENSIONS.md](docs/SPEC_EXTENSIONS.md)
+**Documentation:** the djinn book, at **[djinn.rs](https://djinn.rs/introduction.html)**. Its
+sources are in [docs/](docs/src/SUMMARY.md); to read it locally, build it with
+[mdBook](https://rust-lang.github.io/mdBook/): `mdbook serve docs --open`.
+
+- **Install:** [docs/src/install/index.md](docs/src/install/index.md)
+- **First steps:** [docs/src/first-steps.md](docs/src/first-steps.md)
+- **Djinn by Example:** [docs/src/by-example.md](docs/src/by-example.md)
+- **Optimization:** [docs/src/optimization/index.md](docs/src/optimization/index.md)
+- **Language reference:** [docs/src/reference.md](docs/src/reference.md)
+- **Implementation notes** (the Verus backend, `no_std`, checked calls, the
+  kernel audit, macros, modules, the `optimize` reference, specification-only
+  extensions for stating an operational semantics):
+  [docs/implementation-notes/](docs/implementation-notes/)
 
 _Note: This is research code and far from production-ready. Use at your own peril._
 
@@ -165,7 +174,7 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
    generates the obligations. With `--backend verus` it lowers the
    specification to Verus `spec fn`s instead and generates a verification
    crate in which the obligations are pinned contracts and Verus verifies the
-   implementation directly ([docs/VERUS.md](docs/VERUS.md)).
+   implementation directly ([docs/implementation-notes/VERUS.md](docs/implementation-notes/VERUS.md)).
 3. `cargo djinn implement` runs an agent in a jail with `cargo djinn verify`
    as a tool: Claude models through Claude Code, or GPT models through Codex,
    billed to whichever subscription you already have. It writes
@@ -178,7 +187,7 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
 5. `cargo djinn bench` and `cargo djinn optimize` time a workload and
    hill-climb on it under the verifier. An outside scheduler can drive it one
    round at a time and decide each round itself
-   ([docs/OPTIMIZE.md](docs/OPTIMIZE.md)).
+   ([docs/implementation-notes/OPTIMIZE.md](docs/implementation-notes/OPTIMIZE.md)).
 6. `rust-djinn-lsp` shows the proof status after every function in VS Code and
    Neovim, lints with the smoke-test as you type, and runs the commands.
 
@@ -188,7 +197,8 @@ with Rust.
 ## This Repository
 
 ```
-docs/              INSTALL.md, FIRST_STEPS.md, OPTIMIZE.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md, SPEC_EXTENSIONS.md
+docs/              the djinn book (mdBook: src/, theme/, book.toml)
+  implementation-notes/  OPTIMIZE.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md, MODULES.md, SPEC_EXTENSIONS.md
 rust-djinn/        the tools (Cargo workspace)
   syntax/            parser, checks, lowering to Lean and to Verus, emitters
   macros/            the `djinn! { … }` macro
@@ -212,7 +222,7 @@ currently have models for parts of `std`, `core`, `alloc` and `memchr` but they
 are mostly vibe-coded and thus untrustworthy. The Verus backend relies on
 Verus's `vstd` instead (strings as UTF-8 bytes, `HashMap`s with integer or
 `bool` keys, bit-level methods through definitions in its vocabulary, ambient
-functions translated and checked by Verus; see [docs/VERUS.md](docs/VERUS.md)).
+functions translated and checked by Verus; see [docs/implementation-notes/VERUS.md](docs/implementation-notes/VERUS.md)).
 
 Because rust-djinn cannot specify performance, it is prone to side-channel
 attacks. It is thus (conceptually) not suitable for cryptography.
