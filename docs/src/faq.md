@@ -173,6 +173,38 @@ runs in its own sandbox that limits writes to the copy. `--yolo` lifts these
 restrictions. If that's not enough for you, run djinn in a virtual machine or
 a separate user account.
 
+## Which Lean may the proofs use?
+
+Almost all of it: proofs may define their own tactics, elaborators and
+macros, since those run only while Lean checks the file. Before it runs
+Lean, `cargo djinn verify` refuses the Lean that reaches further:
+
+- commands that run code (`#eval`, `run_cmd`, `run_elab`, `run_meta`,
+  simprocs, Lean's `builtin_*` commands) or end the file early (`#exit`);
+- `initialize`, which runs code whenever the module is imported. Two forms
+  are allowed: `` initialize registerTraceClass `x `` and
+  `initialize r : IO.Ref T ← IO.mkRef v`, each alone on its line;
+- commands that expand to `initialize`. Three are allowed:
+  `register_simp_attr`, `register_label_attr` and `register_option`.
+  Others that the check knows of, such as `register_grind_attr` and
+  Aeneas's `register_simp_attr'`, are refused;
+- attributes that bind or run compiled code (`init`, `extern`,
+  `implemented_by`, `export`, `builtin_*`, …), however they're written;
+- `unsafe`, evaluating terms (`evalExpr`, `evalConst`, …), and the `IO`
+  library beyond printing, timing and references.
+
+The check reads files the way Lean's lexer does. A keyword glued to other
+text, quoted with `«»`, written as a name literal such as `` `init `` or
+spelled out as a string still counts. A comment or string doesn't hide code
+from it.
+
+The check is a second line of defence. A text scan can't see what a macro
+expands to, so a command from a library or one the proofs define may still
+expand to `initialize`. The real boundary is the sandbox Lean runs in
+(Landlock on Linux; see
+[Installing Lean](install/lean.md#a-note-on-linux-landlock)), together with
+the final audit, which re-checks every proof in Lean's kernel.
+
 ## How do I give the agent hints?
 
 Pass them with `--prompt "…"` or `--prompt-file FILE` to `implement` or
