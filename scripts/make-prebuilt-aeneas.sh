@@ -27,6 +27,13 @@ for f in bin/aeneas charon/bin/charon charon/bin/charon-driver backends/lean/.la
     [ -e "$src/$f" ] || { echo "missing $src/$f: build Aeneas, Charon and the Lean library first" >&2; exit 1; }
 done
 
+# Without its precompiled AeneasMeta (built unless CI is set), the library would be rebuilt on
+# the user's machine, which is what the bundle is meant to avoid.
+ls "$src"/backends/lean/.lake/build/lib/libaeneas_AeneasMeta.* >/dev/null 2>&1 || {
+    echo "the Aeneas Lean library has no precompiled AeneasMeta: build it with CI unset (lake build)" >&2
+    exit 1
+}
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 stage=$tmp/aeneas

@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out
-          key: bundle-${{ matrix.os }}-${{ env.AENEAS_COMMIT }}-${{ hashFiles('scripts/make-prebuilt-aeneas.sh') }}
+          key: bundle-${{ matrix.os }}-${{ env.AENEAS_COMMIT }}-${{ hashFiles('scripts/make-prebuilt-aeneas.sh', '.github/workflows/prebuilt.yml') }}
 
       # A hosted Linux runner has ~14 GB free; the build needs more.
       - name: Free disk space
@@ -84,6 +84,10 @@ jobs:
       - name: The Aeneas Lean library
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
+          # Aeneas's lakefile skips precompiling AeneasMeta when CI is set (and Lake caches the
+          # evaluated lakefile). Users' machines don't set it, so a bundle built with it would be
+          # rebuilt on first use: unset it for the whole step.
+          unset CI
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           export PATH=$HOME/.elan/bin:$PATH
           cd aeneas/backends/lean
