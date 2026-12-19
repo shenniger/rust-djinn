@@ -37,8 +37,8 @@ You need [rustup](https://rustup.rs) and a checkout of rust-djinn (see
 scripts/install-prebuilt-aeneas.sh
 ```
 
-It downloads the bundle for your platform from the [latest
-release](https://github.com/shenniger/rust-djinn/releases/latest). (If you've
+It downloads the bundle for your platform from the [releases
+page](https://github.com/shenniger/rust-djinn/releases). (If you've
 downloaded a bundle yourself, pass its path as an argument instead.)
 
 The script:

@@ -1,10 +1,9 @@
 # Rels
 
-A `fn` is a promise: for every input, exactly one answer, and some code that
-computes it. A `rel` makes no such promise. It's a named set of facts that
-relates inputs to outputs, nothing more. It's never implemented, never turned
-into code, and it costs nothing at runtime. It exists so that your `fn`s can
-talk about things.
+A `fn` has a promise: for every input, exactly one output.
+A `rel` isn't required to be unambiguous. It's a named set of facts that
+relates inputs to outputs, nothing more. It's not directly implemented, but
+rather exists to be used in `fn`s.
 
 | | `fn` | `rel` |
 |---|---|---|
@@ -13,7 +12,7 @@ talk about things.
 | Can be called from ordinary Rust | yes | no |
 | May use `int` (unbounded integers) | no | yes |
 
-You met one rel in [Djinn by Example](../by-example.md#3-sorting-and-why-counting-matters):
+You saw one rel in [Djinn by Example](../by-example.md#3-sorting-and-why-counting-matters):
 `perm`, which relates a list to all of its rearrangements. Here are a few
 more things rels can do.
 

@@ -6,8 +6,8 @@
 # Introduction
 
 **djinn!** lets you write Rust functions by saying *what* they compute
-instead of *how*. You describe the answer; an LLM writes the code that finds
-it, and has to hand over a machine-checked proof that the code is right.
+instead of *how*. You write the spec; an LLM writes the code and proves
+to Lean that the code is correct.
 
 Here is a complete djinn function:
 
