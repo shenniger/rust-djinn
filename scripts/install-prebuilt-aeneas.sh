@@ -70,7 +70,12 @@ export PATH=$HOME/.elan/bin:$PATH
 
 say "fetching Mathlib from its cache"
 cd "$dest/backends/lean"
-lake exe cache get
+# Fetching Mathlib's dependencies from GitHub sometimes times out: retry.
+for i in 1 2 3; do
+    lake exe cache get && break
+    [ "$i" = 3 ] && { echo "could not fetch Mathlib; check your network and run this script again" >&2; exit 1; }
+    echo "retrying in 30 s"; sleep 30
+done
 
 say "checking the Aeneas Lean library (should take seconds, not minutes)"
 lake build
