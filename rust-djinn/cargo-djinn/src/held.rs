@@ -193,28 +193,56 @@ pub fn toolchain_parts(cfg: &Config) -> BTreeMap<String, String> {
 /// fingerprints) and the toolchain: the crate's manifest, `Cargo.lock`, `src/` (the workload module among them),
 /// `build.rs` and other files the build slot copies (`bench::crate_inputs_hash`, the Djinn work directories left
 /// out), the Djinn dependencies (as `optimize::spec_fingerprint` has them), and `bench-data` by name, size and
-/// modification time (it may be large).
+/// modification time (it may be large), its held-out data left out (`bench_data_fingerprint`).
 pub fn workload_fingerprint(cfg: &Config) -> String {
-    fn walk(p: &Path, root: &Path, h: &mut Fnv) {
-        let mut names: Vec<PathBuf> = fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        names.sort();
-        for n in names {
-            if n.is_dir() {
-                walk(&n, root, h);
-            } else if let Ok(m) = fs::metadata(&n) {
-                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-                h.eat(format!("{} {} {t}", n.strip_prefix(root).unwrap_or(&n).display(), m.len()).as_bytes());
-                h.eat(&[0xff]);
-            }
-        }
-    }
     let mut h = Fnv::new();
     h.eat(crate::bench::crate_inputs_hash(cfg, true).as_bytes());
     h.eat(optimize::deps_fingerprint(cfg).as_bytes());
     if let Ok(bd) = cfg.crate_dir.join("bench-data").canonicalize() {
-        walk(&bd, &bd, &mut h);
+        // the crate's `heldout_paths` under `bench-data`: relative to it, and absolute (resolved, when they resolve)
+        let mut held: Vec<PathBuf> = Vec::new();
+        for p in &cfg.heldout_paths {
+            if let Ok(r) = Path::new(p).strip_prefix("bench-data") {
+                held.push(r.to_path_buf());
+            }
+            let a = cfg.crate_dir.join(p);
+            held.push(a.canonicalize().unwrap_or(a));
+        }
+        bench_data_fingerprint(&bd, &held, &mut h);
     }
     h.hex()
+}
+
+/// Names that mark held-out data (as a lane sandbox's hide list has them, case ignored).
+const HELD_OUT_NAMES: &[&str] = &["heldout", "held-out", "held_out"];
+
+/// `bench-data` (`root`, links followed) into `h`: every file by path, size and modification time, but held-out data:
+/// an entry with a path component named held-out (`HELD_OUT_NAMES`) or under one of `held` (relative to `root`, or
+/// absolute). A lane's sandbox hides held-out data (a directory as an empty tmpfs, a file bound to /dev/null), so a
+/// round recorded inside it and accepted outside it would otherwise never match.
+fn bench_data_fingerprint(root: &Path, held: &[PathBuf], h: &mut Fnv) {
+    fn walk(p: &Path, root: &Path, held: &[PathBuf], h: &mut Fnv) {
+        let mut names: Vec<PathBuf> = fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        names.sort();
+        for n in names {
+            let rel = n.strip_prefix(root).unwrap_or(&n);
+            let named_held = rel.components().any(|c| {
+                let c = c.as_os_str().to_string_lossy().to_lowercase();
+                HELD_OUT_NAMES.iter().any(|x| c.contains(x))
+            });
+            if named_held || held.iter().any(|x| if x.is_absolute() { n.starts_with(x) } else { rel.starts_with(x) }) {
+                continue;
+            }
+            if n.is_dir() {
+                walk(&n, root, held, h);
+            } else if let Ok(m) = fs::metadata(&n) {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+                h.eat(format!("{} {} {t}", rel.display(), m.len()).as_bytes());
+                h.eat(&[0xff]);
+            }
+        }
+    }
+    walk(root, root, held, h);
 }
 
 /// One fingerprint over all the parts.
@@ -741,6 +769,73 @@ mod tests {
         let _ = fs::remove_dir_all(d.join("b").join("Proofs"));
         fs::rename(d.join("b").join("sol").join("mod.rs"), d.join("b").join("sol").join("lib.rs")).unwrap();
         assert_ne!(fp("a"), fp("b"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn held_out_data_is_not_part_of_the_workload_fingerprint() {
+        // a lane's sandbox hides held-out data: a directory as an empty tmpfs, a file bound to /dev/null
+        let d = tmp("hofp");
+        let fp = |root: &Path, held: &[PathBuf]| {
+            let mut h = Fnv::new();
+            bench_data_fingerprint(root, held, &mut h);
+            h.hex()
+        };
+        let (host, sandbox) = (d.join("host"), d.join("sandbox"));
+        for side in [&host, &sandbox] {
+            fs::create_dir_all(side.join("fleet")).unwrap();
+            fs::write(side.join("fleet").join("a.bin"), "abc").unwrap();
+            fs::write(side.join("MANIFEST.tsv"), "m").unwrap();
+        }
+        let same_mtime = |a: &Path, b: &Path| {
+            let t = fs::metadata(a).unwrap().modified().unwrap();
+            fs::File::options().write(true).open(b).unwrap().set_modified(t).unwrap();
+        };
+        same_mtime(&host.join("fleet").join("a.bin"), &sandbox.join("fleet").join("a.bin"));
+        same_mtime(&host.join("MANIFEST.tsv"), &sandbox.join("MANIFEST.tsv"));
+        assert_eq!(fp(&host, &[]), fp(&sandbox, &[]));
+        let base = fp(&host, &[]);
+        // held-out directories, present on the host, empty in the sandbox
+        for n in ["fleet-heldout", "Held-Out", "fleet/held_out"] {
+            fs::create_dir_all(host.join(n)).unwrap();
+            fs::write(host.join(n).join("x.bin"), "secret").unwrap();
+            fs::create_dir_all(sandbox.join(n)).unwrap();
+        }
+        // a held-out file: real on the host, an empty one (as /dev/null reads) in the sandbox
+        fs::write(host.join("gen-heldout.py"), "print(1)").unwrap();
+        fs::write(sandbox.join("gen-heldout.py"), "").unwrap();
+        // a `heldout_paths` entry by another name: relative to bench-data, and absolute
+        fs::create_dir_all(host.join("secret")).unwrap();
+        fs::write(host.join("secret").join("y.bin"), "y").unwrap();
+        fs::write(host.join("private.tsv"), "p").unwrap();
+        fs::write(sandbox.join("private.tsv"), "").unwrap();
+        let held_host = [PathBuf::from("secret"), host.join("private.tsv")];
+        let held_sandbox = [PathBuf::from("secret"), sandbox.join("private.tsv")];
+        assert_eq!(fp(&host, &held_host), fp(&sandbox, &held_sandbox));
+        // nothing else changes: the fingerprint is the one without any held-out data
+        assert_eq!(fp(&host, &held_host), base);
+        // ordinary data still counts
+        fs::write(host.join("fleet").join("b.bin"), "b").unwrap();
+        assert_ne!(fp(&host, &held_host), base);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_held_out_file_bound_to_dev_null_is_left_out() {
+        // a symlink to /dev/null stands in for the sandbox's bind mount: same metadata as read through it
+        let d = tmp("hofp-null");
+        let fp = |root: &Path| {
+            let mut h = Fnv::new();
+            bench_data_fingerprint(root, &[], &mut h);
+            h.hex()
+        };
+        let (host, sandbox) = (d.join("host"), d.join("sandbox"));
+        fs::create_dir_all(&host).unwrap();
+        fs::create_dir_all(&sandbox).unwrap();
+        fs::write(host.join("heldout-list.txt"), "secret paths").unwrap();
+        std::os::unix::fs::symlink("/dev/null", sandbox.join("heldout-list.txt")).unwrap();
+        assert_eq!(fp(&host), fp(&sandbox));
         let _ = fs::remove_dir_all(&d);
     }
 
