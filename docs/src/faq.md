@@ -179,7 +179,8 @@ Almost all of it: proofs may define their own tactics, elaborators and
 macros, since those run only while Lean checks the file. Before it runs
 Lean, `cargo djinn verify` refuses the Lean that reaches further:
 
-- commands that run code (`#eval`, `#guard`, `run_cmd`, `run_elab`, `run_meta`,
+- commands that run code (`#eval`, `#guard`, `#widget`, `#postprocess_traces`,
+  `register_error_explanation`, `idbg`, `run_cmd`, `run_elab`, `run_meta`,
   simprocs, Lean's `builtin_*` commands) or end the file early (`#exit`);
 - `initialize`, which runs code whenever the module is imported. Two forms
   are allowed: `` initialize registerTraceClass `x `` and
