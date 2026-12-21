@@ -504,6 +504,26 @@ pub(crate) fn wf_linear() -> bool {
     std::env::var("DJINN_WF_LINEAR").is_ok_and(|v| v == "1")
 }
 
+/// Does a structure of the specification's types (Aeneas's `Types.lean`, the Lean names of `type_names`)
+/// have a field of Aeneas's `Slice` type (a struct with a lifetime parameter, 2026-12-20)?
+fn spec_slice_fields(types_lean: &std::path::Path, type_names: &TypeNames) -> bool {
+    let Ok(text) = fs::read_to_string(types_lean) else { return false };
+    let spec_types: std::collections::HashSet<String> = type_names.values().map(|v| v.rsplit('.').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(".")).collect();
+    let mut cur: Option<String> = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("structure ") {
+            cur = rest.split_whitespace().next().map(|n| n.to_string());
+        } else if !line.starts_with(' ') && !line.trim().is_empty() {
+            cur = None;
+        } else if let Some(c) = &cur {
+            if spec_types.contains(c) && line.split_once(" : ").is_some_and(|(_, ty)| ty.split_whitespace().any(|w| w == "Slice")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The emitter's context for this crate.
 pub fn emit_cx<'a>(cfg: &'a Config, lowered: &[Lowered], impl_names: &'a HashMap<String, String>, type_names: &'a TypeNames) -> EmitCx<'a> {
     EmitCx {
@@ -520,6 +540,7 @@ pub fn emit_cx<'a>(cfg: &'a Config, lowered: &[Lowered], impl_names: &'a HashMap
         impl_names,
         type_names,
         has_types: cfg.lean_dir().join("Code").join("Types.lean").exists(),
+        slice_fields: spec_slice_fields(&cfg.lean_dir().join("Code").join("Types.lean"), type_names),
         has_funs: cfg.lean_dir().join("Code").join("Funs.lean").exists(),
         unfoldable: lowered
             .iter()

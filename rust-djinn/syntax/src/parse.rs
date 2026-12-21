@@ -665,6 +665,9 @@ fn convert_type_noref(ty: &syn::Type) -> Result<(RType, bool)> {
                 "HashSet" | "BTreeMap" | "BTreeSet" | "VecDeque" | "BinaryHeap" | "LinkedList" => bad(&format!("`{name}` has no model (of the standard library's collections, only `Vec`, slices, arrays and `HashMap` are modeled); use a `HashMap` or a `Vec`")),
                 "Box" | "Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" => bad(&format!("`{name}` has no place in a specification: it describes values, not ownership; use the value's type")),
                 _ if seg.arguments.is_empty() => Ok((RType::Named(name), false)),
+                // a struct with a lifetime parameter (`NodeRef<'a>`, `NodeRef<'_>`): the lifetime is not part of the value
+                _ if matches!(&seg.arguments, syn::PathArguments::AngleBracketed(ab)
+                    if !ab.args.is_empty() && ab.args.iter().all(|a| matches!(a, syn::GenericArgument::Lifetime(_)))) => Ok((RType::Named(name), false)),
                 _ => bad("generic user types are not supported in specification signatures"),
             }
         }
@@ -2093,8 +2096,15 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                 if !cfg::attrs_enabled(&s.attrs, features, cfg::CfgScope::Item)? {
                     continue;
                 }
+                // one lifetime parameter is allowed (2026-12-20): a struct whose fields borrow (`&'a [u8]`, `&'a T`),
+                // read like the owned field types (Aeneas: a shared borrow is its value). No type or const parameters.
                 if !s.generics.params.is_empty() {
-                    return Err(Error::new(s.ident.span(), "generic structs are not supported in specifications"));
+                    let one_lifetime = s.generics.params.len() == 1
+                        && matches!(s.generics.params.first(), Some(syn::GenericParam::Lifetime(l)) if l.bounds.is_empty())
+                        && s.generics.where_clause.is_none();
+                    if !one_lifetime {
+                        return Err(Error::new(s.ident.span(), "a struct of a specification may have one lifetime parameter (for fields that borrow: `&'a [u8]`, `&'a T`) and no type or const parameters"));
+                    }
                 }
                 let fields = match &s.fields {
                     syn::Fields::Named(n) => {
@@ -2102,6 +2112,9 @@ pub fn collect_types_with_features(file: &syn::File, features: &Features) -> Res
                         for f in &n.named {
                             if !cfg::attrs_enabled(&f.attrs, features, cfg::CfgScope::Item)? {
                                 continue;
+                            }
+                            if matches!(&f.ty, syn::Type::Reference(r) if r.mutability.is_some()) {
+                                return Err(Error::new(f.ty.span(), "a field cannot be a `&mut` borrow; a struct of a specification may only hold shared borrows (`&'a T`)"));
                             }
                             let ty = convert_field_type(&f.ty)?;
                             fs.push((f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(), ty));

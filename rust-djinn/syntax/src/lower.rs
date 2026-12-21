@@ -2848,7 +2848,7 @@ mod bit_tests {
         let l = lowered(src);
         let names = HashMap::new();
         let tn = crate::types::TypeNames::new();
-        let cx = EmitCx { ns: "T", impl_names: &names, type_names: &tn, has_types: false, has_funs: false, unfoldable: vec![], wf_linear: false, audit_kernel: false, ghost_types: String::new(), ghosts: vec![] };
+        let cx = EmitCx { ns: "T", impl_names: &names, type_names: &tn, has_types: false, slice_fields: false, has_funs: false, unfoldable: vec![], wf_linear: false, audit_kernel: false, ghost_types: String::new(), ghosts: vec![] };
         spec_lean(&cx, &l)
     }
 
