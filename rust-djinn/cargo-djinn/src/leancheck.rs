@@ -3,7 +3,8 @@
 //!
 //! The proofs run code while they elaborate (tactics, elaborators, macros), and that stays allowed:
 //! shipped proofs define their own tactics. What is refused is code that reaches past elaboration:
-//! the commands that evaluate compiled code or run at import (`#eval`, `#guard`, `run_cmd`, `run_elab`,
+//! the commands that evaluate compiled code or run at import (`#eval`, `#guard`, `#widget`,
+//! `#postprocess_traces`, `register_error_explanation`, `idbg`, `run_cmd`, `run_elab`,
 //! `run_meta`, `initialize` beyond registering a trace class or making an `IO.Ref`, the commands
 //! of Lean, Aesop and Aeneas known to expand to `initialize` except `register_simp_attr`,
 //! `register_label_attr` and `register_option`, simprocs, `#exit`), the attributes that bind or
@@ -36,9 +37,12 @@
 use std::path::{Path, PathBuf};
 
 /// Commands that evaluate code or end the file early: refused wherever Lean would lex them as the
-/// keyword (`keyword_at`).
+/// keyword (`keyword_at`). Besides the evaluation commands: `#widget` (evaluates its widget
+/// instance), `#postprocess_traces` and `postprocess_traces` (evaluate their trace
+/// postprocessor), `register_error_explanation` (evaluates its metadata) and the term and `do`
+/// element `idbg` (Lean v4.36: evaluates and connects to a debug server).
 const BANNED_COMMANDS: &[&str] = &[
-    "#eval", "#eval!", "#guard", "#exit", "#test", "#sample", "#find", "run_cmd", "run_elab", "run_meta", "simproc", "dsimproc",
+    "#eval", "#eval!", "#guard", "#widget", "#postprocess_traces", "postprocess_traces", "register_error_explanation", "idbg", "#exit", "#test", "#sample", "#find", "run_cmd", "run_elab", "run_meta", "simproc", "dsimproc",
     "simproc_decl", "dsimproc_decl", "simproc_pattern%",
 ];
 
@@ -62,7 +66,10 @@ pub const INIT_MACROS_ALLOWED: &[&str] = &["register_simp_attr", "register_label
 
 /// The kinds of the refused commands' syntax (`Lean.Parser.Command.eval`, `Lean.runCmd`, ...):
 /// refused as the last component of a name literal (a `Syntax.node` built by hand) and as strings.
-const COMMAND_KINDS: &[&str] = &["runCmd", "runElab", "runMeta", "eval", "evalBang", "guardCmd", "exit", "initialize", "initializeKeyword"];
+const COMMAND_KINDS: &[&str] = &[
+    "runCmd", "runElab", "runMeta", "eval", "evalBang", "guardCmd", "widgetCmd", "postprocessStoredTracesCmd", "postprocessTracesCmd",
+    "registerErrorExplanationStx", "idbg", "doIdbg", "exit", "initialize", "initializeKeyword",
+];
 
 /// Lean's tokens that begin with a refused symbol-led command and are other commands: Lean's
 /// lexer takes the longest token, so there the refused one is not read. `#guard_expr` compares
@@ -857,6 +864,27 @@ mod tests {
             "example : True := by\n  guard_target = True\n  trivial",
             "-- #guard true\ntheorem t : True := trivial",
         ] {
+            assert_eq!(problems(src), Vec::<String>::new(), "refused: {src:?}");
+        }
+    }
+
+    #[test]
+    fn evaluating_commands() {
+        // `#widget`, `#postprocess_traces`/`postprocess_traces`, `register_error_explanation` and
+        // `idbg` evaluate compiled code: refused as commands, terms and `do` elements
+        for (src, what) in [
+            ("#widget helloWidget", "#widget"),
+            ("#postprocess_traces t myPost", "#postprocess_traces"),
+            ("postprocess_traces myPost in\nexample : True := trivial", "postprocess_traces"),
+            ("register_error_explanation lean.foo { summary := \"x\", sinceVersion := \"4.0.0\" }", "register_error_explanation"),
+            ("def f (x : Nat) : IO Unit := do\n  idbg x\n  pure ()", "idbg"),
+            ("def g := idbg 1; 2", "idbg"),
+            ("def k := mkNode ``Lean.Parser.Term.idbg #[]", "idbg"),
+            ("def k := `Lean.Widget.widgetCmd", "widgetCmd"),
+        ] {
+            refused_for(src, what);
+        }
+        for src in ["def idbg_x := 1\ndef widget := 2\ndef Foo.idbg := 3", "-- #widget w\n/- idbg 1 -/\ntheorem t : True := trivial", "def register_error_explanations := 1"] {
             assert_eq!(problems(src), Vec::<String>::new(), "refused: {src:?}");
         }
     }

@@ -15,6 +15,10 @@ pub struct EmitCx<'a> {
     pub type_names: &'a TypeNames,
     /// Is the Aeneas `Types` module available (so `Spec.lean` may import it)?
     pub has_types: bool,
+    /// Does a type of the specification hold a borrowed slice (a struct with a lifetime parameter,
+    /// `&'a [u8]` read as Aeneas's `Slice`)? Then `Spec.lean` gives `Slice` an `Inhabited` instance
+    /// (Aeneas defines none; `l[i]!` on a list of such structs needs one). Off: the text is unchanged.
+    pub slice_fields: bool,
     /// Is the Aeneas `Funs` module available (needed by `Spec.lean` when a
     /// constraint calls an ambient function)?
     pub has_funs: bool,
@@ -125,6 +129,9 @@ pub fn spec_lean(cx: &EmitCx, decls: &[Lowered]) -> String {
             for (_, t) in d.inputs.iter().chain(d.outputs.iter()) {
                 collect_named(t, &mut named);
             }
+        }
+        if cx.slice_fields {
+            s.push_str("instance (priority := low) djinnInhabitedSlice {α : Type} : Inhabited (Aeneas.Std.Slice α) := ⟨Aeneas.Std.Slice.new α⟩\n");
         }
         for n in named.iter().filter(|n| !cx.ghosts.contains(n)) {
             if let Some(lean) = cx.type_names.get(n) {
@@ -1969,7 +1976,7 @@ mod tests {
     use super::*;
 
     fn cx_with<'a>(impl_names: &'a HashMap<String, String>, tn: &'a TypeNames) -> EmitCx<'a> {
-        EmitCx { ns: "T", impl_names, type_names: tn, has_types: false, has_funs: true, unfoldable: vec![], wf_linear: false, audit_kernel: false, ghost_types: String::new(), ghosts: vec![] }
+        EmitCx { ns: "T", impl_names, type_names: tn, has_types: false, slice_fields: false, has_funs: true, unfoldable: vec![], wf_linear: false, audit_kernel: false, ghost_types: String::new(), ghosts: vec![] }
     }
 
     fn wf_statement(src: &str, linear: bool) -> Option<String> {
