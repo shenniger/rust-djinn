@@ -1394,7 +1394,7 @@ fn run_ideator(cfg: &Config, opts: &OptOpts, ia: Agent, log: &OptimizeLog, diges
     let log_path = dir.join("ideator.log");
     let mut cost = 0.0;
     let ideas = ideator::run_with(&input, next_id, cycle, &mut |p| {
-        agent::one_shot(ia, opts.side.ideator_model.as_deref(), effort.as_deref(), p, &dir, 3600, Some(&log_path), opts.side.ideator_max_turns).map(|(t, c)| {
+        agent::one_shot(ia, opts.side.ideator_model.as_deref(), effort.as_deref(), p, &dir, 3600, Some(&log_path), opts.side.ideator_max_turns, &opts.agent.agent_env).map(|(t, c)| {
             cost += c;
             t
         })
@@ -2125,7 +2125,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             let pm_effort = opts.side.postmortem_effort.clone().or(Some("high".into()));
             let mut pm_cost = 0.0;
             let pm = match postmortem::write_with(&input, &mut |p| {
-                agent::one_shot(pa, pm_model.as_deref(), pm_effort.as_deref(), p, &jail, 1800, Some(&pm_log), opts.side.postmortem_max_turns).map(|(t, c)| {
+                agent::one_shot(pa, pm_model.as_deref(), pm_effort.as_deref(), p, &jail, 1800, Some(&pm_log), opts.side.postmortem_max_turns, &agent_opts.agent_env).map(|(t, c)| {
                     pm_cost += c;
                     t
                 })

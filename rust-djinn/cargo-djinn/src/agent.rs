@@ -1467,8 +1467,13 @@ struct Answer {
 /// `max_turns` bounds the agent's tool turns; when the turns run out, the
 /// answer is an error, or holds no JSON object or array, a Claude session is
 /// resumed ONCE with two more turns and told to answer at once.
-pub fn one_shot(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt: &str, workdir: &Path, timeout_s: u64, log: Option<&Path>, max_turns: usize) -> Result<(String, f64), String> {
-    let first = one_shot_run(agent, model, effort, prompt, workdir, timeout_s, log, max_turns, None)?;
+///
+/// `env`: the round's agent environment (`--agent-env` / `--agent-env-file`), set as for the round's agent: a lane whose
+/// agent signs in through it (a `CLAUDE_CODE_OAUTH_TOKEN` from a token pool, in a sandbox with no stored login) needs
+/// it for its post-mortem and ideator calls too.
+#[allow(clippy::too_many_arguments)]
+pub fn one_shot(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt: &str, workdir: &Path, timeout_s: u64, log: Option<&Path>, max_turns: usize, env: &[(String, String)]) -> Result<(String, f64), String> {
+    let first = one_shot_run(agent, model, effort, prompt, workdir, timeout_s, log, max_turns, None, env)?;
     let has_json = |t: &str| crate::postmortem::extract_json(t).is_some() || crate::postmortem::extract_json_array(t).is_some();
     let unusable = first.max_turns_hit || first.is_error || first.text.trim().is_empty() || !has_json(&first.text);
     if unusable && matches!(agent, Agent::Claude | Agent::Agy) {
@@ -1476,7 +1481,7 @@ pub fn one_shot(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
             let why = if first.max_turns_hit { "ran out of turns" } else if first.is_error { "answered with an error" } else { "gave no usable answer" };
             eprintln!("== one-shot {why}; resuming session {sid} for the answer");
             let log2 = log.map(|l| l.with_extension("resume.log"));
-            let again = one_shot_run(agent, model, effort, "Answer now with the JSON requested, nothing else; do not read more files.", workdir, timeout_s, log2.as_deref(), 2, Some(&sid))?;
+            let again = one_shot_run(agent, model, effort, "Answer now with the JSON requested, nothing else; do not read more files.", workdir, timeout_s, log2.as_deref(), 2, Some(&sid), env)?;
             if !again.is_error && !again.text.trim().is_empty() && has_json(&again.text) {
                 return Ok((again.text, first.cost_usd + again.cost_usd));
             }
@@ -1489,7 +1494,8 @@ pub fn one_shot(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
     Ok((first.text, first.cost_usd))
 }
 
-fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt: &str, workdir: &Path, timeout_s: u64, log: Option<&Path>, max_turns: usize, resume: Option<&str>) -> Result<Answer, String> {
+#[allow(clippy::too_many_arguments)]
+fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt: &str, workdir: &Path, timeout_s: u64, log: Option<&Path>, max_turns: usize, resume: Option<&str>, env: &[(String, String)]) -> Result<Answer, String> {
     use std::io::Write;
     let s = |x: &str| x.to_string();
     let out_file = workdir.join(".one-shot-out.txt");
@@ -1549,6 +1555,7 @@ fn one_shot_run(agent: Agent, model: Option<&str>, effort: Option<&str>, prompt:
     };
     let mut cmd = Command::new("timeout");
     cmd.arg(format!("{timeout_s}")).args(&argv).current_dir(workdir);
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", agent.name()))?;
     // the prompt goes in from its own thread: a child that writes before it has read all of its
@@ -1742,7 +1749,28 @@ mod tests {
     fn a_custom_agent_has_a_name_and_no_one_shot_calls() {
         assert_eq!(Agent::Custom.name(), "custom");
         let d = std::env::temp_dir();
-        assert!(one_shot(Agent::Custom, None, None, "x", &d, 5, None, 1).unwrap_err().contains("custom agent"));
+        assert!(one_shot(Agent::Custom, None, None, "x", &d, 5, None, 1, &[]).unwrap_err().contains("custom agent"));
+    }
+
+    #[test]
+    fn a_one_shot_gets_the_rounds_agent_environment() {
+        // a stand-in `claude` that answers whether it was signed in through the environment (as a lane's sandbox signs
+        // its agent in: a pool token in --agent-env-file, no stored login)
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("djinn-oneshot-env-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("bin")).unwrap();
+        let fake = d.join("bin").join("claude");
+        fs::write(&fake, "#!/bin/sh\ncat > /dev/null\nif [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"{\\\"signed_in\\\": true}\",\"total_cost_usd\":0.5}'; else echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in\"}'; fi\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        let env = vec![("PATH".to_string(), path.clone()), ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "stand-in".to_string())];
+        let (text, cost) = one_shot(Agent::Claude, None, None, "q", &d, 30, None, 1, &env).unwrap();
+        assert!(text.contains("signed_in") && cost == 0.5, "{text}");
+        // without it: what the lanes' post-mortems got
+        let e = one_shot(Agent::Claude, None, None, "q", &d, 30, None, 1, &[("PATH".to_string(), path), ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), String::new())]).unwrap_err();
+        assert!(e.contains("Not logged in"), "{e}");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
