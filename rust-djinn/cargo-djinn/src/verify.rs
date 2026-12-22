@@ -2066,6 +2066,7 @@ pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Report {
             let _ = fs::remove_file(&stage_file);
             log.stage_file = None;
         }
+        note_jail_pass(cfg, jail, &rep);
         return rep;
     }
     if cfg.is_verus() {
@@ -2074,6 +2075,7 @@ pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Report {
             let _ = fs::remove_file(&stage_file);
             log.stage_file = None;
         }
+        note_jail_pass(cfg, jail, &rep);
         return rep;
     }
     let result = verify_inner(cfg, jail, log, &mut report, true);
@@ -2108,12 +2110,23 @@ pub fn verify(cfg: &Config, jail: Option<&Path>, log: &mut Log) -> Report {
     report.log_tail = log.text.lines().rev().take(80).map(|s| s.to_string()).collect::<Vec<_>>().into_iter().rev().collect();
     report.finalize();
     report.save(cfg);
+    note_jail_pass(cfg, jail, &report);
     if let Some(j) = jail {
         if let Err(e) = jail::sync_forward(cfg, j) {
             log.line(&format!("warning: could not refresh the jail: {e}"));
         }
     }
     report
+}
+
+/// A full PASS of a jail's files (every `fn` implemented): the optimizer keeps them as the jail's last verified state
+/// (`optimize::note_jail_pass`), which a round cut by its time limit is judged on.
+fn note_jail_pass(cfg: &Config, jail: Option<&Path>, r: &Report) {
+    if let Some(j) = jail {
+        if r.pass && r.unimplemented().is_empty() {
+            crate::optimize::note_jail_pass(cfg, j, r.time);
+        }
+    }
 }
 
 /// `verify --no-replay`: the whole gate except the axiom audit's kernel replay phase,

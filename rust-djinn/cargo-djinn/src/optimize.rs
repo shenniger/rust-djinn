@@ -188,6 +188,9 @@ const FULL_POSTMORTEMS: usize = 8;
 /// The verdict of a cycle whose agent stopped on an API error.
 const API_ERROR_VERDICT: &str = "agent stopped on an API error";
 
+/// The verdict of a round whose jail ends with the checkpoint's solution and proofs: neither verified nor measured.
+pub const NO_CHANGE_VERDICT: &str = "no change: the agent left the solution and proofs as the checkpoint has them (not verified, not measured)";
+
 /// The session a resumed round continues, and why it continues none when it has one: the recorded session only
 /// when the agent now is the one that ran the round and can resume sessions (`agent::can_resume_session`: claude,
 /// agy and custom; a Codex thread id or an omp session is not continued, and another agent's session means nothing).
@@ -600,6 +603,8 @@ pub(crate) fn checkpoint(cfg: &Config) -> Result<(), String> {
         return Err(format!("{}: {e}", new.display()));
     }
     let _ = fs::remove_dir_all(&old);
+    // the crate is the checkpoint: no round's files are left in it unjudged
+    clear_round_marker(cfg);
     Ok(())
 }
 
@@ -821,6 +826,197 @@ pub fn verified_unchanged(cfg: &Config) -> Result<VerifiedStamp, String> {
     }
 }
 
+// ------------------------------------------------- a round under way
+
+/// `.djinnscratch/optimize/round.json`: a round is under way. Written before the agent starts, removed once the crate
+/// is the checkpoint again (`revert`) or the new checkpoint (`checkpoint`). The agent's verifies and the round's own
+/// verify sync the jail's files into the crate, so while this record exists the crate may hold files no verdict was
+/// given on. A run that finds it at its start (the previous one was killed mid-round: during the agent, its verify or
+/// the verdict's measurement) puts the crate back to the checkpoint instead of adopting it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct RoundMarker {
+    pub cycle: usize,
+    pub started: u64,
+    /// `held::checkpoint_fingerprint` when the round started
+    pub checkpoint: String,
+}
+
+pub fn round_marker_path(cfg: &Config) -> PathBuf {
+    cfg.state_dir().join("optimize").join("round.json")
+}
+
+pub fn load_round_marker(cfg: &Config) -> Option<RoundMarker> {
+    serde_json::from_str(&fs::read_to_string(round_marker_path(cfg)).ok()?).ok()
+}
+
+fn save_round_marker(cfg: &Config, m: &RoundMarker) -> Result<(), String> {
+    let p = round_marker_path(cfg);
+    let _ = fs::create_dir_all(p.parent().unwrap());
+    let tmp = p.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(m).unwrap_or_default()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// The round is over and the crate is the checkpoint (or `implement` / `clean` take the crate over).
+pub fn clear_round_marker(cfg: &Config) {
+    let _ = fs::remove_file(round_marker_path(cfg));
+}
+
+/// The verdict of a round the run was killed in (found at the next start, `recover_killed_round`). Starts with
+/// `interrupted (during`: it does not count toward `--cycles` (`interrupted_by_user`).
+pub const KILLED_VERDICT: &str = "interrupted (during the round: the run ended before its verdict; the crate went back to the checkpoint, never judged)";
+
+/// At the start of a run: a round the last run was killed in left the crate with files no verdict was given on.
+/// They go back to the checkpoint (`revert`, which verifies it), a copy of them to
+/// `.djinnscratch/optimize/unjudged/<cycle>-<time>/` for a person to look at; the round goes into the history as
+/// interrupted (`KILLED_VERDICT`) unless the history already has it. Without a checkpoint there is nothing to go
+/// back to: the record goes and the run starts from the crate as before. `Ok(true)`: the crate was reverted.
+pub(crate) fn recover_killed_round(cfg: &Config, log: Option<&mut OptimizeLog>) -> Result<bool, String> {
+    recover_killed_round_with(cfg, log, &|cfg, why| revert(cfg, why))
+}
+
+/// `recover_killed_round` with the revert given (the tests' does not run the verifier).
+fn recover_killed_round_with(cfg: &Config, log: Option<&mut OptimizeLog>, revert: &dyn Fn(&Config, &str) -> Result<(), String>) -> Result<bool, String> {
+    let Some(m) = load_round_marker(cfg) else { return Ok(false) };
+    if !checkpoint_dir(cfg).join("solution").exists() {
+        eprintln!("note: round {} did not finish, and there is no checkpoint to go back to: continuing from the crate as it is", m.cycle);
+        clear_round_marker(cfg);
+        return Ok(false);
+    }
+    if let Some(l) = log {
+        if !l.attempts.iter().any(|a| a.cycle == m.cycle) {
+            l.attempts.push(Attempt { cycle: m.cycle, job: String::new(), verdict: KILLED_VERDICT.into(), ns: None, points: Vec::new(), summary: String::new(), cost_usd: None, cost_is_estimate: false, tokens_in: 0, tokens_out: 0, elapsed_secs: now().saturating_sub(m.started), agent: String::new(), postmortem: None, analysis: None, idea_id: None });
+            l.save(cfg);
+        }
+    }
+    if crate::held::crate_fingerprint(cfg) == crate::held::checkpoint_fingerprint(cfg) {
+        clear_round_marker(cfg);
+        return Ok(false);
+    }
+    let keep = cfg.state_dir().join("optimize").join("unjudged").join(format!("{:04}-{}", m.cycle, now()));
+    let kept = (|| -> Result<(), String> {
+        copy_tree(&cfg.solution_dir(), &keep.join("solution"))?;
+        copy_tree(&cfg.proof_main(), &keep.join("Proofs.main"))?;
+        if cfg.proof_helpers().is_dir() {
+            copy_tree(&cfg.proof_helpers(), &keep.join("Proofs"))?;
+        }
+        Ok(())
+    })();
+    eprintln!(
+        "== optimize: round {} did not finish (the run ended during the agent, its verify or the verdict's measurement): the crate holds files no verdict was given on; going back to the checkpoint ({})",
+        m.cycle,
+        match &kept {
+            Ok(()) => format!("a copy of them is in {}", cfg.rel(&keep)),
+            Err(e) => format!("no copy kept: {e}"),
+        }
+    );
+    revert(cfg, "a round the last run was killed in")?;
+    clear_round_marker(cfg);
+    Ok(true)
+}
+
+/// The round's jail holds the checkpoint's solution and proofs: the agent changed nothing (or put everything back).
+pub fn changed_nothing(cfg: &Config, jail: &Path) -> bool {
+    crate::held::jail_fingerprint(cfg, jail) == crate::held::checkpoint_fingerprint(cfg)
+}
+
+// ------------------------------------------- a jail's last verified state
+
+/// `.djinnscratch/optimize/last-pass/`: the solution and proofs of the last full verify PASS of a jail (the crate's
+/// files as that verify read them, synced from the jail), with `stamp.json` (`LastPass`). Written by `verify` with a
+/// jail; at the round's time limit the round is judged on these files (`restore_last_pass`) instead of being thrown
+/// away.
+pub fn last_pass_dir(cfg: &Config) -> PathBuf {
+    cfg.state_dir().join("optimize").join("last-pass")
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct LastPass {
+    /// the jail the files came from (canonical)
+    pub jail: PathBuf,
+    /// `held::files_fingerprint` of the files
+    pub fingerprint: String,
+    /// the verify report's time
+    pub report_time: u64,
+}
+
+fn canonical(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// After a full verify PASS with a jail (every `fn` implemented): keep the crate's solution and proofs as the jail's
+/// last verified state. Written beside and swapped in, so a reader never sees half of one; a failure only warns.
+pub(crate) fn note_jail_pass(cfg: &Config, jail: &Path, report_time: u64) {
+    let d = last_pass_dir(cfg);
+    let new = d.with_extension("new");
+    let _ = fs::remove_dir_all(&new);
+    let written = (|| -> Result<(), String> {
+        copy_tree(&cfg.solution_dir(), &new.join("solution"))?;
+        copy_tree(&cfg.proof_main(), &new.join("Proofs.main"))?;
+        if cfg.proof_helpers().is_dir() {
+            copy_tree(&cfg.proof_helpers(), &new.join("Proofs"))?;
+        }
+        let fp = crate::held::files_fingerprint(&new.join("solution"), &new.join("Proofs.main"), &new.join("Proofs"));
+        let stamp = LastPass { jail: canonical(jail), fingerprint: fp, report_time };
+        fs::write(new.join("stamp.json"), serde_json::to_string_pretty(&stamp).unwrap_or_default()).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&d);
+        fs::rename(&new, &d).map_err(|e| e.to_string())
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_dir_all(&new);
+        eprintln!("warning: could not keep the jail's verified state in {}: {e}", d.display());
+    }
+}
+
+/// The jail's last verified state, when there is one and it is not the checkpoint's files (a state equal to the
+/// checkpoint is no change to judge).
+pub fn last_pass_of(cfg: &Config, jail: &Path) -> Option<LastPass> {
+    let d = last_pass_dir(cfg);
+    let s: LastPass = serde_json::from_str(&fs::read_to_string(d.join("stamp.json")).ok()?).ok()?;
+    if s.jail != canonical(jail) {
+        return None;
+    }
+    // the files must still be the ones stamped
+    if crate::held::files_fingerprint(&d.join("solution"), &d.join("Proofs.main"), &d.join("Proofs")) != s.fingerprint {
+        return None;
+    }
+    (s.fingerprint != crate::held::checkpoint_fingerprint(cfg)).then_some(s)
+}
+
+/// The round's time limit cut the agent: put the jail's last verified state (`last_pass_of`) into the jail, the
+/// agent's own last files kept in `.djinnscratch/optimize/time-limit/<jail>/`, so that the round is judged on what last
+/// verified rather than discarded. `Ok(None)`: no verified state differs from the checkpoint (the round stays
+/// resumable, as before).
+pub(crate) fn restore_last_pass(cfg: &Config, jail: &Path) -> Result<Option<LastPass>, String> {
+    let Some(s) = last_pass_of(cfg, jail) else { return Ok(None) };
+    let d = last_pass_dir(cfg);
+    let (jsol, jmain, jhelpers) = (crate::jail::sol_in(cfg, jail), jail.join(cfg.proof_main_rel()), jail.join(cfg.proof_helpers_rel()));
+    if crate::held::jail_fingerprint(cfg, jail) != s.fingerprint {
+        let name = jail.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "jail".into());
+        let keep = cfg.state_dir().join("optimize").join("time-limit").join(name);
+        let _ = fs::remove_dir_all(&keep);
+        copy_tree(&jsol, &keep.join("solution"))?;
+        if jmain.exists() {
+            copy_tree(&jmain, &keep.join("Proofs.main"))?;
+        }
+        if jhelpers.is_dir() {
+            copy_tree(&jhelpers, &keep.join("Proofs"))?;
+        }
+        let _ = fs::remove_dir_all(&jsol);
+        copy_tree(&d.join("solution"), &jsol)?;
+        copy_tree(&d.join("Proofs.main"), &jmain)?;
+        let _ = fs::remove_dir_all(&jhelpers);
+        if d.join("Proofs").is_dir() {
+            copy_tree(&d.join("Proofs"), &jhelpers)?;
+        }
+        eprintln!("== the agent's own last files (not verified since) are kept in {}", cfg.rel(&keep));
+    }
+    if crate::held::jail_fingerprint(cfg, jail) != s.fingerprint {
+        return Err(format!("restoring the jail's verified state into {} did not reproduce it", jail.display()));
+    }
+    Ok(Some(s))
+}
+
 /// Restore the last known-good state and re-run the verifier so the report
 /// and the generated code match it again.
 /// The idea a round was given goes back to the bank: the round never reached a verdict.
@@ -851,6 +1047,7 @@ pub(crate) fn revert(cfg: &Config, why: &str) -> Result<(), String> {
         return Err(format!("the restored checkpoint no longer verifies (stage {}) — this should not happen", r.stage));
     }
     record_verified(cfg);
+    clear_round_marker(cfg);
     Ok(())
 }
 
@@ -1197,7 +1394,7 @@ fn run_ideator(cfg: &Config, opts: &OptOpts, ia: Agent, log: &OptimizeLog, diges
     let log_path = dir.join("ideator.log");
     let mut cost = 0.0;
     let ideas = ideator::run_with(&input, next_id, cycle, &mut |p| {
-        agent::one_shot(ia, opts.side.ideator_model.as_deref(), effort.as_deref(), p, &dir, 3600, Some(&log_path), opts.side.ideator_max_turns).map(|(t, c)| {
+        agent::one_shot(ia, opts.side.ideator_model.as_deref(), effort.as_deref(), p, &dir, 3600, Some(&log_path), opts.side.ideator_max_turns, &opts.agent.agent_env).map(|(t, c)| {
             cost += c;
             t
         })
@@ -1347,6 +1544,9 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
     }
     let mut say = |s: &str| eprintln!("{s}");
 
+    // 0. a round the last run was killed in (during the agent, its verify or the verdict's measurement): the crate
+    // goes back to the checkpoint; it is never adopted without a verdict
+    recover_killed_round(cfg, prev.as_mut()).map_err(|e| format!("going back to the checkpoint after a round that did not finish: {e}"))?;
     // 1. the gate: a crate that is the checkpoint a verify already PASSed (same files, specification, toolchain and
     // cargo-djinn) is not verified again
     let confirmed = if prev.is_some() { verified_unchanged(cfg) } else { Err("a new history".to_string()) };
@@ -1368,7 +1568,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             return Err(format!("nothing to optimize: verify FAILs at {} — run `cargo djinn implement` first", r.stage));
         }
         if prev.is_some() && checkpoint_dir(cfg).join("solution").exists() && !same_as_checkpoint(cfg) {
-            eprintln!("note: the solution or proofs differ from the last checkpoint (a cycle cut short, or a manual edit); continuing from the crate as it is — it verifies");
+            eprintln!("note: the solution or proofs differ from the last checkpoint (a manual edit: no round was under way); continuing from the crate as it is — it verifies");
         }
         checkpoint(cfg)?;
         record_verified(cfg);
@@ -1521,6 +1721,8 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         let ctx = RoundCtx { tools_table: &tools_table, idea: idea_id.and_then(|id| log.ideas.iter().find(|i| i.id == id)), has_previous_analysis: previous_analysis.is_some() && !opts.no_history, cycle };
         let notes = read_prompt_extra(&opts);
         let extras = crate::jail::JailExtras { tools_dir: Some(tools_dir.clone()), previous_analysis: if opts.no_history { None } else { previous_analysis.clone() } };
+        // from here until the crate is the checkpoint again the crate may hold the round's files (`RoundMarker`)
+        save_round_marker(cfg, &RoundMarker { cycle, started: now(), checkpoint: held::checkpoint_fingerprint(cfg) })?;
         let run = match &resuming_now {
             None => {
                 let text = prompt(cfg, &opts, &current, &log, &ctx, opts.agent.extra_prompt.as_deref(), notes.as_deref())?;
@@ -1596,8 +1798,22 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             checkpoint: held::checkpoint_fingerprint(cfg),
             suspended_at: now(),
         };
-        // the round's time limit: interrupted, the jail and the session kept for `--resume`
+        // the round's time limit: judged on the jail's last verified state when it has one that is not the
+        // checkpoint's (`restore_last_pass`); otherwise interrupted, the jail and the session kept for `--resume`
+        let mut time_limit_note: Option<String> = None;
         if run.timed_out {
+            let m = opts.max_minutes.unwrap_or(0.0);
+            match restore_last_pass(cfg, &jail) {
+                Ok(Some(lp)) => {
+                    let note = format!("cut by the round time limit ({m} min): judged on the jail's last verified state (verify PASS at {} UTC)", fmt_time(lp.report_time));
+                    eprintln!("cycle {cycle}: {note}");
+                    time_limit_note = Some(note);
+                }
+                Ok(None) => eprintln!("cycle {cycle}: cut by the round time limit ({m} min); no verified state of the jail differs from the checkpoint"),
+                Err(e) => eprintln!("cycle {cycle}: cut by the round time limit ({m} min); the jail's last verified state could not be restored ({e})"),
+            }
+        }
+        if run.timed_out && time_limit_note.is_none() {
             let m = opts.max_minutes.unwrap_or(0.0);
             attempt.verdict = format!("interrupted (round time limit: {m} min)");
             rec.verdict = attempt.verdict.clone();
@@ -1614,7 +1830,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             }
             continue;
         }
-        if run.interrupted {
+        if run.interrupted && !run.timed_out {
             attempt.verdict = "interrupted".into();
             rec.verdict = attempt.verdict.clone();
             // a resumed round stays resumable, its record brought up to date (this run's cost, tokens, time and
@@ -1665,6 +1881,21 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
         let restore: Result<(), String>;
         let mut code = held::EXIT_REJECTED;
         let accepted = 'judge: {
+            // (0) the agent changed nothing (it died at its start, or left the files as they were): there is nothing to
+            // verify or measure, and no verdict measurement is spent on the checkpoint against itself
+            if changed_nothing(cfg, &jail) {
+                attempt.verdict = NO_CHANGE_VERDICT.into();
+                eprintln!("cycle {cycle}: {}", attempt.verdict);
+                // the agent's own verifies may have synced other files into the crate since
+                restore = if crate::held::crate_fingerprint(cfg) == crate::held::checkpoint_fingerprint(cfg) {
+                    clear_round_marker(cfg);
+                    Ok(())
+                } else {
+                    revert(cfg, "the round changed nothing")
+                };
+                rec.fingerprints = Some(crate::held::Fingerprints::take(cfg, crate::held::jail_fingerprint(cfg, &jail)));
+                break 'judge false;
+            }
             // (1) it must verify, with the agent's files synced from its jail
             let r = verify::verify(cfg, Some(&jail), &mut Log::new(false));
             // Ctrl-C during the verify (it reaches the verifier's processes too, so a FAIL may be the interrupt's):
@@ -1841,6 +2072,10 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
                 }
             }
         };
+        if let Some(n) = &time_limit_note {
+            attempt.verdict = format!("{} ({n})", attempt.verdict);
+            rec.time_limit = Some(n.clone());
+        }
         rec.verdict = attempt.verdict.clone();
         if let Err(e) = restore {
             // the round is on record (its verdict, its cost, its idea as tried) before the error
@@ -1890,7 +2125,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             let pm_effort = opts.side.postmortem_effort.clone().or(Some("high".into()));
             let mut pm_cost = 0.0;
             let pm = match postmortem::write_with(&input, &mut |p| {
-                agent::one_shot(pa, pm_model.as_deref(), pm_effort.as_deref(), p, &jail, 1800, Some(&pm_log), opts.side.postmortem_max_turns).map(|(t, c)| {
+                agent::one_shot(pa, pm_model.as_deref(), pm_effort.as_deref(), p, &jail, 1800, Some(&pm_log), opts.side.postmortem_max_turns, &agent_opts.agent_env).map(|(t, c)| {
                     pm_cost += c;
                     t
                 })
@@ -2150,6 +2385,137 @@ mod resume_tests {
         assert_ne!(crate::held::checkpoint_fingerprint(&cfg), before);
         assert_eq!(crate::held::checkpoint_fingerprint(&cfg), crate::held::crate_fingerprint(&cfg));
         assert!(!checkpoint_dir(&cfg).with_extension("old").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A jail beside the mini crate with the crate's solution and proofs (as `jail::create` lays them out).
+    fn mini_jail(d: &Path, cfg: &Config, name: &str) -> PathBuf {
+        let j = d.join(".djinnscratch").join("jails").join(name);
+        copy_tree(&cfg.solution_dir(), &crate::jail::sol_in(cfg, &j)).unwrap();
+        copy_tree(&cfg.proof_main(), &j.join(cfg.proof_main_rel())).unwrap();
+        j
+    }
+
+    /// `revert` without the verifier: the checkpoint's files back into the crate.
+    fn files_back(cfg: &Config, _why: &str) -> Result<(), String> {
+        let d = checkpoint_dir(cfg);
+        let _ = fs::remove_dir_all(cfg.solution_dir());
+        copy_tree(&d.join("solution"), &cfg.solution_dir())?;
+        copy_tree(&d.join("Proofs.main"), &cfg.proof_main())?;
+        let _ = fs::remove_dir_all(cfg.proof_helpers());
+        if d.join("Proofs").is_dir() {
+            copy_tree(&d.join("Proofs"), &cfg.proof_helpers())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_jail_with_the_checkpoints_files_changed_nothing() {
+        let (d, cfg) = verified_mini("nochange");
+        let j = mini_jail(&d, &cfg, "20261222-000000-opt1-claude");
+        assert!(changed_nothing(&cfg, &j), "the agent died at its start: the jail is the checkpoint");
+        // an edit, then put back: still nothing
+        fs::write(crate::jail::sol_in(&cfg, &j).join("mod.rs"), "// v2\n").unwrap();
+        assert!(!changed_nothing(&cfg, &j));
+        fs::write(crate::jail::sol_in(&cfg, &j).join("mod.rs"), "// v1\n").unwrap();
+        assert!(changed_nothing(&cfg, &j));
+        // a new helper file is a change
+        fs::create_dir_all(j.join(cfg.proof_helpers_rel())).unwrap();
+        fs::write(j.join(cfg.proof_helpers_rel()).join("H.lean"), "-- h\n").unwrap();
+        assert!(!changed_nothing(&cfg, &j));
+        assert!(NO_CHANGE_VERDICT.starts_with("no change"), "the scheduler classifies it as not judged by this prefix");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_round_killed_before_its_verdict_is_never_adopted() {
+        let (d, cfg) = verified_mini("killed");
+        let ck = crate::held::checkpoint_fingerprint(&cfg);
+        // the round starts, the agent's verify syncs its files into the crate, and the run is killed
+        save_round_marker(&cfg, &RoundMarker { cycle: 7, started: now(), checkpoint: ck.clone() }).unwrap();
+        fs::write(cfg.solution_dir().join("mod.rs"), "// the agent's, never judged\n").unwrap();
+        let mut log = OptimizeLog { attempts: vec![], ..Default::default() };
+        assert!(recover_killed_round_with(&cfg, Some(&mut log), &files_back).unwrap());
+        assert_eq!(crate::held::crate_fingerprint(&cfg), ck, "the crate is the checkpoint again");
+        assert_eq!(crate::held::checkpoint_fingerprint(&cfg), ck, "the checkpoint did not move");
+        assert!(load_round_marker(&cfg).is_none());
+        // the unjudged files are kept for a person, the round is in the history and does not count toward --cycles
+        let kept: Vec<_> = fs::read_dir(cfg.state_dir().join("optimize").join("unjudged")).unwrap().flatten().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(kept[0].path().join("solution").join("mod.rs")).unwrap(), "// the agent's, never judged\n");
+        assert_eq!(log.attempts.len(), 1);
+        assert_eq!((log.attempts[0].cycle, log.attempts[0].verdict.as_str()), (7, KILLED_VERDICT));
+        assert_eq!(log.cycles_done(), 0);
+        assert_eq!(log.next_cycle(), 8);
+        // nothing under way: nothing to do
+        assert!(!recover_killed_round_with(&cfg, Some(&mut log), &|_, _| panic!("no revert without a round under way")).unwrap());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_finished_round_clears_its_marker() {
+        let (d, cfg) = verified_mini("marker");
+        let m = RoundMarker { cycle: 3, started: 1, checkpoint: crate::held::checkpoint_fingerprint(&cfg) };
+        save_round_marker(&cfg, &m).unwrap();
+        assert_eq!(load_round_marker(&cfg), Some(m.clone()));
+        // a round accepted: the new checkpoint is the crate
+        fs::write(cfg.solution_dir().join("mod.rs"), "// v2\n").unwrap();
+        checkpoint(&cfg).unwrap();
+        assert!(load_round_marker(&cfg).is_none());
+        // killed with the crate equal to the checkpoint (before the agent synced anything): no revert, the round recorded
+        save_round_marker(&cfg, &m).unwrap();
+        let mut log = OptimizeLog::default();
+        assert!(!recover_killed_round_with(&cfg, Some(&mut log), &|_, _| panic!("nothing to revert")).unwrap());
+        assert!(load_round_marker(&cfg).is_none());
+        assert_eq!(log.attempts.len(), 1);
+        // a history that already has the round (the verdict was recorded before the kill) gets no second entry
+        save_round_marker(&cfg, &m).unwrap();
+        assert!(!recover_killed_round_with(&cfg, Some(&mut log), &|_, _| panic!("nothing to revert")).unwrap());
+        assert_eq!(log.attempts.len(), 1);
+        // without a checkpoint there is nothing to go back to
+        let _ = fs::remove_dir_all(checkpoint_dir(&cfg));
+        save_round_marker(&cfg, &m).unwrap();
+        fs::write(cfg.solution_dir().join("mod.rs"), "// v3\n").unwrap();
+        assert!(!recover_killed_round_with(&cfg, None, &|_, _| panic!("no checkpoint")).unwrap());
+        assert!(load_round_marker(&cfg).is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_time_limit_judges_the_jails_last_verified_state() {
+        let (d, cfg) = verified_mini("lastpass");
+        let j = mini_jail(&d, &cfg, "20261222-000000-opt2-claude");
+        let other = mini_jail(&d, &cfg, "20261222-000000-opt1-claude");
+        // no verify of this jail yet
+        assert_eq!(restore_last_pass(&cfg, &j).unwrap(), None);
+        // a verify of the checkpoint's own files is no state to judge
+        note_jail_pass(&cfg, &j, 100);
+        assert!(last_pass_of(&cfg, &j).is_none());
+        // the agent's version 2 verifies (the verify synced it into the crate)
+        fs::write(crate::jail::sol_in(&cfg, &j).join("mod.rs"), "// v2 verified\n").unwrap();
+        fs::write(cfg.solution_dir().join("mod.rs"), "// v2 verified\n").unwrap();
+        note_jail_pass(&cfg, &j, 200);
+        let v2 = crate::held::jail_fingerprint(&cfg, &j);
+        assert_eq!(last_pass_of(&cfg, &j).map(|s| (s.fingerprint, s.report_time)), Some((v2.clone(), 200)));
+        assert!(last_pass_of(&cfg, &other).is_none(), "another round's jail has no verified state");
+        // then the agent works on (version 3, not verified) until the time limit
+        fs::write(crate::jail::sol_in(&cfg, &j).join("mod.rs"), "// v3 half done\n").unwrap();
+        fs::create_dir_all(j.join(cfg.proof_helpers_rel())).unwrap();
+        fs::write(j.join(cfg.proof_helpers_rel()).join("New.lean"), "-- wip\n").unwrap();
+        let s = restore_last_pass(&cfg, &j).unwrap().expect("a verified state to judge");
+        assert_eq!(s.report_time, 200);
+        assert_eq!(crate::held::jail_fingerprint(&cfg, &j), v2, "the jail holds what last verified");
+        assert!(!j.join(cfg.proof_helpers_rel()).join("New.lean").exists());
+        assert!(!changed_nothing(&cfg, &j));
+        // the agent's own last files are kept
+        let keep = cfg.state_dir().join("optimize").join("time-limit").join("20261222-000000-opt2-claude");
+        assert_eq!(fs::read_to_string(keep.join("solution").join("mod.rs")).unwrap(), "// v3 half done\n");
+        assert!(keep.join("Proofs").join("New.lean").exists());
+        // a jail already at its verified state is left as it is
+        assert!(restore_last_pass(&cfg, &j).unwrap().is_some());
+        // a tampered copy is not used
+        fs::write(last_pass_dir(&cfg).join("solution").join("mod.rs"), "// edited\n").unwrap();
+        assert!(last_pass_of(&cfg, &j).is_none());
         let _ = fs::remove_dir_all(&d);
     }
 

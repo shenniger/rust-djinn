@@ -582,6 +582,11 @@ fn main() -> ExitCode {
             eprintln!("{msg}");
             return ExitCode::from(held::EXIT_PENDING);
         }
+        // the crate is taken over on purpose: a round a killed optimize left in it is not put back later
+        if optimize::load_round_marker(&cfg).is_some() {
+            eprintln!("note: an optimize round did not finish in this crate; {what} takes the crate as it is (the next optimize will not put the checkpoint back)");
+            optimize::clear_round_marker(&cfg);
+        }
     }
     if let Some(p) = &prompt_extra {
         match std::fs::read_to_string(p) {
