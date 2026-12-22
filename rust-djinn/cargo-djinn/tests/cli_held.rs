@@ -399,3 +399,95 @@ sol=$(ls -d djinn/solution djinn/verus/solution 2>/dev/null | head -1)\necho \"/
     assert_eq!(c, 0);
     let _ = fs::remove_dir_all(&scratch);
 }
+
+/// The round robustness rules on a crate that verifies (`DJINN_E2E_CRATE`, as `round_defer_accept_reject`):
+/// - a round whose agent changed nothing is neither verified nor measured (`no change`, exit 10);
+/// - a round cut by its time limit is judged on the jail's last verified state (held, `round.time_limit`), the agent's
+///   later unverified files kept aside;
+/// - a run killed in the middle of a round (here: after the agent's verify synced its files into the crate) never
+///   adopts those files: the next run puts the checkpoint back.
+#[test]
+#[ignore]
+fn no_change_time_limit_and_killed_rounds() {
+    let Some(dir) = std::env::var_os("DJINN_E2E_CRATE").map(PathBuf::from) else {
+        eprintln!("DJINN_E2E_CRATE is not set: skipped");
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("djinn-e2e3-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let stub = |name: &str, body: &str| -> String {
+        let p = scratch.join(name);
+        fs::write(&p, format!("#!/bin/bash\ncat > /dev/null\nsol=$(ls -d djinn/solution djinn/verus/solution 2>/dev/null | head -1)\n{body}")).unwrap();
+        Command::new("chmod").arg("+x").arg(&p).status().unwrap();
+        p.to_str().unwrap().to_string()
+    };
+    let status = || -> serde_json::Value {
+        let (_, out, _) = run(&dir, &["status", "--json"]);
+        json(&out)
+    };
+    let base = |agent: &str| -> Vec<String> { ["optimize", "--round", "--defer", "--json", "--min-time", "0.2", "--agent-cmd", agent].iter().map(|s| s.to_string()).collect() };
+    let go = |a: &[String]| {
+        let a: Vec<&str> = a.iter().map(|s| s.as_str()).collect();
+        run_env(&dir, &a, &[])
+    };
+
+    // (1) the agent does nothing
+    let noop = stub("noop.sh", "echo done\n");
+    let (c, v, err) = go(&base(&noop));
+    assert_eq!(c, 10, "{err}");
+    let r = &v["round"];
+    assert!(r["verdict"].as_str().unwrap().starts_with("no change"), "{v}");
+    assert!(r["candidate"].is_null() && r["stats"].is_null() && r["advice"].is_null(), "{v}");
+    let after_agent = err.rsplit("agent exited").next().unwrap();
+    assert!(!after_agent.contains("== bench:") && !after_agent.contains("== charon"), "nothing measured or verified after the agent:\n{after_agent}");
+    let st = status();
+    assert_eq!(st["checkpoint"], st["solution"]);
+    let ck0 = st["checkpoint"].clone();
+
+    // (2) the agent verifies a change, works on, and the time limit cuts it
+    let tl = stub(
+        "time-limit.sh",
+        "echo \"// tl-verified $(date +%s%N)\" >> $sol/mod.rs\n./verify > verify-stub.out 2>&1 || echo VERIFY-FAILED > verify-stub.failed\n\
+echo '// tl-unverified' >> $sol/mod.rs\necho '{\"session_id\":\"T9\"}'\nsleep 900\n",
+    );
+    let mut a = base(&tl);
+    a.extend(["--max-minutes".into(), "4".into()]);
+    let (c, v, err) = go(&a);
+    let r = &v["round"];
+    let jail = PathBuf::from(r["jail"].as_str().unwrap());
+    assert!(!jail.join("verify-stub.failed").exists(), "the stub's verify failed: {}", fs::read_to_string(jail.join("verify-stub.out")).unwrap_or_default());
+    assert_eq!(c, 11, "held: {err}");
+    assert!(r["time_limit"].as_str().unwrap().contains("last verified state"), "{v}");
+    assert!(r["verdict"].as_str().unwrap().contains("round time limit"), "{v}");
+    assert!(r["resume"].is_null(), "judged, nothing to resume: {v}");
+    let sol = if jail.join("djinn/verus/solution").is_dir() { jail.join("djinn/verus/solution/mod.rs") } else { jail.join("djinn/solution/mod.rs") };
+    let judged = fs::read_to_string(&sol).unwrap();
+    assert!(judged.contains("tl-verified") && !judged.contains("tl-unverified"), "{judged}");
+    let kept = dir.join(".djinnscratch/optimize/time-limit").join(jail.file_name().unwrap());
+    assert!(fs::read_to_string(kept.join("solution/mod.rs")).unwrap().contains("tl-unverified"));
+    let st = status();
+    assert_eq!((&st["checkpoint"], &st["solution"]), (&ck0, &ck0), "held: the crate is the checkpoint");
+    let (c, _, _) = run(&dir, &["optimize", "reject"]);
+    assert_eq!(c, 0);
+
+    // (3) the run is killed after the agent's verify synced its files into the crate
+    let kill = stub("kill.sh", "echo \"// killed $(date +%s%N)\" >> $sol/mod.rs\n./verify > verify-stub.out 2>&1\nkill -9 $DJINN_DRIVER_PID\nexit 0\n");
+    let out = Command::new(bin()).arg("djinn").args(base(&kill)).arg("--manifest-path").arg(dir.join("Cargo.toml")).output().unwrap();
+    assert_eq!(out.status.code(), None, "killed by a signal: {}", String::from_utf8_lossy(&out.stderr));
+    let st = status();
+    assert_eq!(st["checkpoint"], ck0);
+    assert_ne!(st["solution"], ck0, "the killed round's files are in the crate");
+    assert!(dir.join(".djinnscratch/optimize/round.json").exists());
+    // the next run goes back to the checkpoint first (it does not adopt the crate), then runs its round
+    let (c, v, err) = go(&base(&noop));
+    assert_eq!(c, 10, "{err}");
+    assert!(err.contains("did not finish") && !err.contains("continuing from the crate as it is"), "{err}");
+    assert!(v["round"]["verdict"].as_str().unwrap().starts_with("no change"), "{v}");
+    let st = status();
+    assert_eq!((&st["checkpoint"], &st["solution"]), (&ck0, &ck0));
+    assert!(!dir.join(".djinnscratch/optimize/round.json").exists());
+    let log: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(".djinnscratch/optimize.json")).unwrap()).unwrap();
+    assert!(log["attempts"].as_array().unwrap().iter().any(|a| a["verdict"].as_str().unwrap().starts_with("interrupted (during the round")), "{log}");
+    assert!(fs::read_dir(dir.join(".djinnscratch/optimize/unjudged")).unwrap().count() >= 1);
+    let _ = fs::remove_dir_all(&scratch);
+}

@@ -372,6 +372,10 @@ pub struct RoundRecord {
     /// how often this round was continued (`--resume`) before it ended
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub resumes: u32,
+    /// the round's time limit cut the agent, and the round was judged on the jail's last verified state
+    /// (`optimize::restore_last_pass`): what happened, in words
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<String>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
