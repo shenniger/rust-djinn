@@ -19,3 +19,8 @@ site-url = "/"
 [output.html.fold]
 enable = true
 level = 1
+
+[output.html.playground]
+# djinn code does not run on the Rust playground: no "run" buttons, no hidden
+# `fn main` around the examples, no request to play.rust-lang.org.
+runnable = false
