@@ -12,6 +12,10 @@
 
 @import url("https://fonts.googleapis.com/css2?family=EB+Garamond:wght@600&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap");
 
+html {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
 :root {
     --djinn-jade: #0F3B3A;
     --djinn-jade-deep: #0A2B2A;
@@ -23,6 +27,7 @@
     --djinn-serif: "Libre Baskerville", Baskerville, Georgia, serif;
     --djinn-wordmark: "EB Garamond", Garamond, serif;
     --content-max-width: 840px;
+    --mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 .light, html:not(.js) {
