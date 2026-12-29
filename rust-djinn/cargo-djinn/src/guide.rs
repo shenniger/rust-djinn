@@ -10,6 +10,11 @@ pub fn guide(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, String>)
     if cfg.is_verus() {
         return crate::guide_verus::guide(cfg, lowered, names);
     }
+    let g = lean_guide(cfg, lowered, names);
+    if cfg.is_anneal() { crate::guide_anneal::adapt(cfg, &g) } else { g }
+}
+
+fn lean_guide(cfg: &Config, lowered: &[Lowered], names: &HashMap<String, String>) -> String {
     let ns = &cfg.ns;
     let tn = crate::verify::parse_spec(cfg).map(|p| crate::verify::type_names(cfg, &p)).unwrap_or_default();
     let cx = crate::verify::emit_cx(cfg, lowered, names, &tn);
@@ -234,7 +239,8 @@ checks each `Proofs.X` in the kernel against the type `Statements.lean` gives
         g.push_str(&format!("### `{}` ({}{})\n\n", d.name, d.kind.word(), if d.total { ", total" } else { "" }));
         if d.kind == Kind::Func {
             let lean = names.get(&d.name).cloned().unwrap_or_else(|| format!("{ns}.{}", d.name));
-            g.push_str(&format!("Implement `pub fn {}` in `{sol}/`; Aeneas model `{lean}`.\n\n", d.name, sol = cfg.sol_rel()));
+            let model = if cfg.is_anneal() { String::new() } else { format!("; Aeneas model `{lean}`") };
+            g.push_str(&format!("Implement `pub fn {}` in `{sol}/`{model}.\n\n", d.name, sol = cfg.sol_rel()));
         } else {
             g.push_str("A relation: never implemented.\n\n");
         }

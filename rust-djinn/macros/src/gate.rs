@@ -106,6 +106,7 @@ fn project_with(with_deps: bool) -> Option<Project> {
             _ => work.join("proofs"),
         },
         Backend::Verus => verus_dir.clone(),
+        Backend::Anneal => work.join("anneal").join("proofs"),
     };
     let name = toml.get("package").and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or_default();
     let ns = djinn_syntax::project::namespace(get("namespace").as_deref(), name);

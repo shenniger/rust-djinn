@@ -1283,9 +1283,9 @@ you changed and why, the timing you observed, and the variants you measured and 
         sol = cfg.sol_rel(),
         pmain = cfg.proof_main_rel(),
         phelpers = cfg.proof_helpers_rel(),
-        backend = if cfg.is_verus() { "Verus" } else { "Aeneas" },
-        verifier = if cfg.is_verus() { "Verus" } else { "Aeneas" },
-        model = if cfg.is_verus() { String::new() } else { format!(" (the Aeneas model of your new code appears in `{}/{}/Code/` after a `verify`)", cfg.proofs_rel(), cfg.ns) },
+        backend = cfg.backend_title(),
+        verifier = cfg.backend_title(),
+        model = if cfg.is_verus() { String::new() } else if cfg.is_anneal() { format!(" (the MIR of your new code appears in `{}/{}/Captured.lean` after a `verify`)", cfg.proofs_rel(), cfg.ns) } else { format!(" (the Aeneas model of your new code appears in `{}/{}/Code/` after a `verify`)", cfg.proofs_rel(), cfg.ns) },
         goal = goal,
         timing = timing,
         rule = rule,
@@ -1310,7 +1310,7 @@ saying why in your final message.\n\n{}\n",
     let mut m = std::collections::BTreeMap::new();
     m.insert("default", default);
     m.insert("head", head);
-    m.insert("backend", if cfg.is_verus() { "Verus" } else { "Aeneas" }.to_string());
+    m.insert("backend", cfg.backend_title().to_string());
     m.insert("crate", cfg.crate_name.clone());
     m.insert("solution_dir", cfg.sol_rel());
     m.insert("proof_main", cfg.proof_main_rel());
@@ -1388,7 +1388,7 @@ fn run_ideator(cfg: &Config, opts: &OptOpts, ia: Agent, log: &OptimizeLog, diges
     );
     let pms: Vec<(usize, PostMortem)> = log.attempts.iter().filter_map(|a| a.postmortem.clone().map(|p| (a.cycle, p))).collect();
     let summary = ideator::proofs_summary(&cfg.proof_main());
-    let input = ideator::Input { backend: if cfg.is_verus() { "Verus" } else { "Aeneas" }, goal: &goal, solution: &solution, proofs_summary: &summary, report: Some(digest), postmortems: &pms, banked: &log.ideas, n_ideas: 4, max_turns: opts.side.ideator_max_turns };
+    let input = ideator::Input { backend: cfg.backend_title(), goal: &goal, solution: &solution, proofs_summary: &summary, report: Some(digest), postmortems: &pms, banked: &log.ideas, n_ideas: 4, max_turns: opts.side.ideator_max_turns };
     let next_id = log.ideas.iter().map(|i| i.id + 1).max().unwrap_or(1);
     let effort = opts.side.ideator_effort.clone().or(Some("xhigh".into()));
     let log_path = dir.join("ideator.log");
@@ -2108,7 +2108,7 @@ pub fn optimize(cfg: &Config, opts: OptOpts, bin: &Path) -> Result<u8, String> {
             let idea_text = idea_id.and_then(|id| log.ideas.iter().find(|i| i.id == id)).map(|i| i.text_for_prompt());
             let input = postmortem::Input {
                 cycle,
-                backend: if cfg.is_verus() { "Verus" } else { "Aeneas" },
+                backend: cfg.backend_title(),
                 agent: agent_opts.agent.name(),
                 verdict: &attempt.verdict,
                 accepted,

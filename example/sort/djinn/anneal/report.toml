@@ -1,0 +1,88 @@
+# Written by `cargo djinn` after every verify. Per declaration: its tokens as
+# verified, what it uses, and the status of each obligation. The `djinn!`
+# macro refuses to compile a `fn` that is not `ok` here or whose tokens (or a
+# used declaration's) differ from this file, and the whole crate when the
+# solution or proof files differ from `run.evidence` (edit them, verify again).
+# Commit it with solution/ and proofs/.
+
+[run]
+time = "2026-12-29 20:43:02 UTC"
+unix_time = 1798576982
+duration_secs = 151
+pass = true
+stage = "done"
+errors = []
+evidence = """
+sha256v1:02663aae7f32760859853d0c919f1b8879c0a24c045b0818f63162e7fa188015:21
+87ee0827caf413884bd4d7c6adb9fb2231224e1d3e4ea4a8ff704a47fd51f94e Cargo.lock
+cc483c3b6a1f481c6978581c34d8d773414e54d69674fb54dbdd6d940e5b0b36 Cargo.toml
+f41c51a11cb2d60f6cc0979a39a86956650eff2047b3f5fc479b9ba7225254ff build.rs
+58eea153c8059341567d9f80d15bd1fa22995b8510ae0c6926a382637489b262 djinn/anneal/proofs/SortProg.lean
+d81f3050a4fb166a26a25a7f5f0187b209664b949389a9b6003aefb8886d828d djinn/anneal/proofs/SortProg/Proofs.lean
+8ae836781516641c7253ed7bc7bea3176c33d5c4d8fb66d70f401ab235b18687 djinn/anneal/proofs/SortProg/Proofs/MaxMir.lean
+cc7f4aa0b381abb09de38be250e6bc9a4daf9a46b6b961c766d7a54be8d49ed2 djinn/anneal/proofs/SortProg/Proofs/SortInner.lean
+3f804a37efd25e5f1cc8b82afd99e13fdaa59b53889f67837558e86df248e37f djinn/anneal/proofs/SortProg/Proofs/SortMem.lean
+c7998dcaf349f31cfeedfd1446bd4449a83de94d0da2fbf6620aae6c33f31ca0 djinn/anneal/proofs/SortProg/Proofs/SortMir.lean
+ff379e4c2d77670e43c74116e313c1a3788e0a7ada6d524016f0b32d82064e5b djinn/anneal/proofs/SortProg/Proofs/SortOuter.lean
+43eb7540abd93ff32f8b8c5ef115aaac5c30ba0d7736ab419f64cf33d4feaaed djinn/anneal/proofs/SortProg/Proofs/SpecFacts.lean
+7822873eb028d63dd47f618666201013309f82e06e6b964a8e243b552cf7d7ad djinn/anneal/proofs/SortProg/Proofs/VecBorrow.lean
+f7cf33e238e5f754c853ba405bd5abc050b79ee7d9178a490348dcdbcd5c4d9c djinn/anneal/proofs/SortProg/Proofs/VecMem.lean
+34d7aed18414b97591a363386ca02bcaa5b75057e9e6e46e0d08a1d1532b710d djinn/anneal/proofs/lake-manifest.json
+b4ee9005bb9d9b8c650292afc044302ff0bb26455bb6d668abdb0efdad2dedc3 djinn/anneal/proofs/lakefile.lean
+ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c djinn/anneal/proofs/lean-toolchain
+37a76df80397a77b2672dfef58ccd8eef17b9661e6efc41bd5a682909eef8059 djinn/anneal/solution/mod.rs
+885246bc7e0c7187d6e5eb238f05c8535457b2488bd5533b4c81c0f7608e11d5 src/bench.rs
+f45738e09100f0b15f7379f01ab55b7ce63d37650421f6d06498a6d172ecf0fd src/lib.rs
+22566cd2301d341c3d336a273c578220b107621792dd58232bbf0bc0aecf9c0a src/main.rs
+93bc05fb1f4c42046be37fd30fbb658ad1147e9fdd84f008aef5f684793e4dae src/spec.rs"""
+backend = "anneal"
+
+[[decl]]
+name = "perm"
+kind = "rel"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ total ] pub rel perm ( list : & [ i32 ] ) - > t : Vec < i32 > { t . len () = = list . len () ; for x in list { t . iter () . filter ( | y | y = = x ) . count () = = list . iter () . filter ( | y | y = = x ) . count () ; } for x in t { t . iter () . filter ( | y | y = = x ) . count () = = list . iter () . filter ( | y | y = = x ) . count () ; } }"
+
+[decl.obligations]
+exists = "proved"
+
+[[decl]]
+name = "permsuperset"
+kind = "rel"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ total ] pub rel permsuperset ( list : & [ i32 ] ) - > t : Vec < i32 > { t . len () > = list . len () ; for x in list { t . iter () . filter ( | y | y = = x ) . count () = = list . iter () . filter ( | y | y = = x ) . count () ; } }"
+
+[decl.obligations]
+exists = "proved"
+
+[[decl]]
+name = "sort"
+kind = "func"
+implemented = true
+ok = true
+uses = ["perm"]
+tokens = "pub fn sort ( v : & mut Vec < i32 > ) { perm ( old ( v ) ) = = v ; for i in 0 . . v . len () - 1 { v [ i ] < = v [ i + 1 ] ; } }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+wf = "proved"
+
+[[decl]]
+name = "max"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ requires ( list . len () > = 1 ) ] # [ ensures ( r in list ) ] pub fn max ( list : & [ i32 ] ) - > r : i32 { r in list ; for x in list { x < = r ; } }"
+
+[decl.obligations]
+ens_0 = "proved"
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"

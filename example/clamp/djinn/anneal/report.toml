@@ -1,0 +1,105 @@
+# Written by `cargo djinn` after every verify. Per declaration: its tokens as
+# verified, what it uses, and the status of each obligation. The `djinn!`
+# macro refuses to compile a `fn` that is not `ok` here or whose tokens (or a
+# used declaration's) differ from this file, and the whole crate when the
+# solution or proof files differ from `run.evidence` (edit them, verify again).
+# Commit it with solution/ and proofs/.
+
+[run]
+time = "2026-12-29 20:43:02 UTC"
+unix_time = 1798576982
+duration_secs = 115
+pass = true
+stage = "done"
+errors = []
+evidence = """
+sha256v1:9f3d63e8951e6b3e1d3ebb134a373b77c3107e312772ea5762623779e8be4849:13
+f1bd92a2e49979c9bd592609a15d7927109fe429424d0044e72790f8f15f497c Cargo.lock
+5ce005fbfcf7e431689e81aabe36b1c734fce520856f2227513a1c2fb78f4755 Cargo.toml
+b6e62b8971f049e44748a79b5271e828e94430d85fb729a52d94e5e01953d989 build.rs
+09c2286af1fad0e6616db37aa28a0fd1a689a4673b57ba1a820d8454ba989eec djinn/anneal/proofs/ClampDemo.lean
+06c03531c69d339bd80b4b6c102b9a379c73a64edc2b95c389d7c862d45613ac djinn/anneal/proofs/ClampDemo/Proofs.lean
+419f8d83c9deb34444ce7d4e0c2e961ca58d7be1527935f1ec308800657e36c0 djinn/anneal/proofs/lake-manifest.json
+73bda2fc6a74d394ea302b23a0b0a8f1ded93b2ff660af44ba938e82e25b0716 djinn/anneal/proofs/lakefile.lean
+ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c djinn/anneal/proofs/lean-toolchain
+d4dfaa7cc157ababb386b421ab8616a66d41206b3b9f9e28d147cef908fde470 djinn/anneal/solution/mod.rs
+1e6302846cf8ce7dac13bdcc03569709acd1bab60e7ce46e6856e7cb4d9df13c src/bench.rs
+b2ef82f52fe248201c65307bb7af98d4026092db46be1fc531c3565b23e2e958 src/lib.rs
+642dcff81fc0c7d2f177b248c784dd1ece68f022600055e6459c86dd81a2a591 src/main.rs
+a8f912de0734c65324c8d14d6bbdd5f1ca11ba28b6c1e3f29a8021ddba6bc543 src/spec.rs"""
+backend = "anneal"
+
+[[decl]]
+name = "clamp"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "# [ requires ( lo < = hi ) ] pub fn clamp ( x : i32 , lo : i32 , hi : i32 ) - > r : i32 { lo < = r < = hi ; x < lo = > r = = lo ; x > hi = > r = = hi ; lo < = x < = hi = > r = = x ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+
+[[decl]]
+name = "count_negative"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "pub fn count_negative ( v : & [ i32 ] ) - > r : usize { r = = v . iter () . filter ( | y | y < 0 ) . count () ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+
+[[decl]]
+name = "min"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "pub fn min ( a : i32 , b : i32 ) - > r : i32 { r < = a ; r < = b ; r = = a | | r = = b ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+
+[[decl]]
+name = "max"
+kind = "func"
+implemented = true
+ok = true
+uses = []
+tokens = "pub fn max ( a : i32 , b : i32 ) - > r : i32 { r > = a ; r > = b ; r = = a | | r = = b ; }"
+
+[decl.obligations]
+exists = "proved"
+impl_correct = "proved"
+unambiguous = "proved"
+
+[[decl]]
+name = "min_commutes"
+kind = "lemma"
+implemented = true
+ok = true
+uses = ["min"]
+tokens = "lemma min_commutes { for a : i32 , b : i32 , m : i32 , n : i32 { min ( a , b ) = = m & & min ( b , a ) = = n = > m = = n ; } }"
+
+[decl.obligations]
+holds = "proved"
+
+[[decl]]
+name = "clamp_is_an_endpoint_or_x"
+kind = "lemma"
+implemented = true
+ok = true
+uses = ["clamp"]
+tokens = "lemma clamp_is_an_endpoint_or_x : for x : i32 , lo : i32 , hi : i32 , r : i32 { lo < = hi & & clamp ( x , lo , hi ) = = r = > r = = lo | | r = = hi | | r = = x ; }"
+
+[decl.obligations]
+holds = "proved"
+wf = "proved"

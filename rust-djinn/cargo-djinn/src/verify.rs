@@ -536,6 +536,7 @@ pub fn emit_cx<'a>(cfg: &'a Config, lowered: &[Lowered], impl_names: &'a HashMap
         // parsed (only `Spec.lean` uses them)
         ghost_types: String::new(),
         ghosts: Vec::new(),
+        mir: cfg.is_anneal().then(|| crate::anneal::mir_cx(cfg)),
         ns: &cfg.ns,
         impl_names,
         type_names,
@@ -1111,7 +1112,7 @@ pub fn translate(cfg: &Config, log: &mut Log) -> Result<Vec<Lowered>, String> {
 pub fn proofs_started(cfg: &Config) -> bool {
     let text = fs::read_to_string(cfg.proof_main()).unwrap_or_default();
     match cfg.backend {
-        Backend::Lean => text.matches("theorem ").count() > text.matches(":= by\n  sorry").count(),
+        Backend::Lean | Backend::Anneal => text.matches("theorem ").count() > text.matches(":= by\n  sorry").count(),
         Backend::Verus => text.matches("proof fn ").count() > text.matches(djinn_syntax::emit_verus::TODO).count(),
     }
 }
@@ -1127,19 +1128,20 @@ pub fn proofs_started(cfg: &Config) -> bool {
 pub(crate) fn gate_build_script(cfg: &Config, log: &mut Log) -> Result<(), String> {
     // the implementer's proof files of the backend: `<proofs>/<NS>/` (Lean),
     // `<verus>/src/` (Verus: `proofs.rs` and `proofs/`)
-    // — this backend's, and the other's too once it has a solution (a crate
+    // — this backend's, and the others' too once they have a solution (a crate
     // may hold one implementation per backend); a missing path would rerun
     // the script on every build, so only existing ones are listed. The
     // backend itself (`DJINN_BACKEND`) picks the solution `djinn::solution!`
     // compiles.
     let mut dirs = Vec::new();
-    for b in [cfg.backend, if cfg.is_verus() { Backend::Lean } else { Backend::Verus }] {
+    for b in std::iter::once(cfg.backend).chain(Backend::ALL.into_iter().filter(|b| *b != cfg.backend)) {
         let sol = b.solution_dir(&cfg.work_dir, &cfg.verus_dir);
         if b != cfg.backend && !sol.is_dir() {
             continue;
         }
         let proof_dir = match b {
-            Backend::Lean => cfg.lean_dir(),
+            Backend::Lean => cfg.lean_proofs.join(&cfg.ns),
+            Backend::Anneal => cfg.work_dir.join("anneal").join("proofs").join(&cfg.ns),
             Backend::Verus => cfg.verus_src(),
         };
         dirs.push(cfg.rel(&sol));
@@ -1391,6 +1393,15 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result
     } else {
         w("Tables.lean", emit::tables_lean(&cfg.ns, &tables))?;
     }
+    if let Some(m) = &cx.mir {
+        w("Mir.lean", djinn_syntax::emit_anneal::mir_lean())?;
+        w("MirProof.lean", djinn_syntax::emit_anneal::mir_proof_lean(&cfg.ns))?;
+        if m.fns.is_empty() {
+            let _ = fs::remove_file(dir.join("Views.lean"));
+        } else {
+            w("Views.lean", djinn_syntax::emit_anneal::views_lean(&cx, m, &lowered, &prog.types)?)?;
+        }
+    }
     w("Spec.lean", spec)?;
     w("Obligations.lean", emit::obligations_lean(&cx, &lowered))?;
     w("Statements.lean", emit::statements_lean(&cx, &lowered))?;
@@ -1493,6 +1504,12 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result
         let _ = std::os::unix::fs::symlink(&cfg.lake_packages, &pk);
         log.line(&format!("linked {} to the shared package cache {}", cfg.rel(&pk), cfg.lake_packages.display()));
     }
+    let anneal = if cfg.is_anneal() {
+        crate::anneal::link_library(cfg, log)?;
+        format!("require anneal from \"{}\"\n", crate::anneal::LINK)
+    } else {
+        String::new()
+    };
     let lakefile = cfg.proofs.join("lakefile.lean");
     if !lakefile.exists() {
         let aeneas_lean = cfg.aeneas_lean.clone().ok_or(
@@ -1501,7 +1518,7 @@ pub fn translate_opts(cfg: &Config, log: &mut Log, archive_rust: bool) -> Result
         fs::write(
             &lakefile,
             format!(
-                "import Lake\nopen Lake DSL\n\nrequire aeneas from \"{aeneas_lean}\"\n\npackage «{0}» {{}}\n\n@[default_target] lean_lib «{1}» {{}}\n",
+                "import Lake\nopen Lake DSL\n\nrequire aeneas from \"{aeneas_lean}\"\n{anneal}\npackage «{0}» {{}}\n\n@[default_target] lean_lib «{1}» {{}}\n",
                 cfg.crate_name, cfg.ns
             ),
         )
@@ -1555,6 +1572,9 @@ fn sync_lake_files(cfg: &Config, log: &mut Log) -> Result<(), String> {
             }
         }
         pk.insert(0, serde_json::json!({"type": "path", "scope": "", "name": "aeneas", "manifestFile": "lake-manifest.json", "inherited": false, "dir": require, "configFile": "lakefile.lean"}));
+        if cfg.is_anneal() {
+            pk.insert(1, serde_json::json!({"type": "path", "scope": "", "name": "anneal", "manifestFile": "lake-manifest.json", "inherited": false, "dir": crate::anneal::LINK, "configFile": "lakefile.lean"}));
+        }
     }
     // the lakefile's `package «name»`
     let lakefile = fs::read_to_string(cfg.proofs.join("lakefile.lean")).unwrap_or_default();
@@ -1950,7 +1970,8 @@ pub(crate) fn lake_build_with_statements(cfg: &Config, log: &mut Log) -> Result<
 /// Before any `lake build`: the lakefile is the one `translate` writes (requiring the configured
 /// Aeneas backend), and no implementer Lean file uses what `crate::leancheck` refuses.
 fn check_lean_inputs(cfg: &Config) -> Result<(), String> {
-    crate::leancheck::check_lakefile(&cfg.proofs, &cfg.ns, cfg.aeneas_lean.as_deref().map(Path::new))?;
+    let anneal = if cfg.is_anneal() { Some(crate::anneal::library_dir(cfg)?) } else { None };
+    crate::leancheck::check_lakefile(&cfg.proofs, &cfg.ns, cfg.aeneas_lean.as_deref().map(Path::new), anneal.as_deref())?;
     let ev = djinn_syntax::project::evidence(&cfg.crate_dir, &cfg.solution_dir(), &cfg.proof_root(), &cfg.ns, cfg.backend).map_err(|e| format!("FAIL: the proof files cannot be fingerprinted: {e}"))?;
     let files: Vec<std::path::PathBuf> = ev.files.into_iter().filter(|f| f.starts_with(&cfg.proofs)).collect();
     crate::leancheck::check_files(&files, &|f| cfg.rel(f))
@@ -2212,7 +2233,7 @@ fn quick_key(cfg: &Config, sources: &BTreeMap<std::path::PathBuf, Vec<u8>>) -> S
     }
     let mut gen: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
     files(&cfg.lean_dir().join("Code"), &mut gen);
-    for f in ["Spec.lean", "Obligations.lean", "Statements.lean"] {
+    for f in ["Spec.lean", "Obligations.lean", "Statements.lean"].iter().chain(if cfg.is_anneal() { djinn_syntax::project::GENERATED_ANNEAL } else { &[] }) {
         let p = cfg.lean_dir().join(f);
         gen.push((p.clone(), fs::read(&p).unwrap_or_default()));
     }
@@ -2466,6 +2487,10 @@ pub fn aeneas_pipeline(cfg: &Config, log: &mut Log) -> Result<(), (String, Strin
     }
     // what `Code/` now translates (see `types_available`)
     fs::write(types_record_path(cfg), types_record(cfg, &prog)).map_err(|e| stage("aeneas", e.to_string()))?;
+    // 6. the Anneal backend: the solution's MIR, which `impl_correct` is about there
+    if cfg.is_anneal() {
+        crate::anneal::capture(cfg, log)?;
+    }
     Ok(())
 }
 

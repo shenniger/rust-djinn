@@ -61,7 +61,8 @@ pub fn ghost(_attr: TokenStream, _item: TokenStream) -> TokenStream {
 
 /// `djinn::solution!();` in `src/lib.rs`: the `solution` module, read from
 /// the solution directory of the backend the build is for (`djinn/solution`
-/// for Lean, `djinn/verus/solution` for Verus; `Backend::resolve`), with
+/// for Lean, `djinn/verus/solution` for Verus, `djinn/anneal/solution` for
+/// Anneal; `Backend::resolve`), with
 /// `#[forbid(unsafe_code)]`. `DJINN_BACKEND` is also read through
 /// `option_env!`, so that changing it recompiles the crate.
 ///

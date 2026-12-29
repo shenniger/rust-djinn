@@ -50,8 +50,7 @@ theorem sort.unambiguous :
 /-- GUARANTEE: well-formedness and call sites — every partial operation is in
     its domain and every callee's precondition holds, wherever its side matters. -/
 theorem sort.wf :
-    ∀ (v_old : List I32) (v : List I32),
-      sort_spec v_old v →
+    ∀ (v_old : List I32) (v : List I32), sort_spec v_old v →
       ∀ i : ℤ, 0 ≤ i → i < ((v.length : ℤ) - 1) → (0 ≤ i ∧ i < (v.length : ℤ)) ∧ (0 ≤ (i + 1) ∧ (i + 1) < (v.length : ℤ)) :=
   SortProg.Proofs.sort.wf
 

@@ -22,8 +22,9 @@ const SPEC_ONLY: u8 = 3;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cargo djinn <command> [--manifest-path Cargo.toml] [--backend lean|verus] [--no-default-features] [--features LIST]
-  --backend lean|verus                         the verifier: Lean over the Aeneas model (default), or Verus;
+        "usage: cargo djinn <command> [--manifest-path Cargo.toml] [--backend lean|verus|anneal] [--no-default-features] [--features LIST]
+  --backend lean|verus|anneal                  the verifier: Lean over the Aeneas model (default), Verus, or
+                                               Lean over the captured MIR (Anneal);
                                                also DJINN_BACKEND, [package.metadata.djinn] backend, else
                                                the backend of the last report
   --no-default-features / --features LIST      verify/implement a specific Cargo feature profile (non-default
@@ -300,7 +301,7 @@ fn main() -> ExitCode {
                 backend = match Backend::parse(&v) {
                     Some(b) => Some(b),
                     None => {
-                        eprintln!("--backend expects `lean` or `verus`");
+                        eprintln!("--backend expects `lean`, `verus` or `anneal`");
                         return ExitCode::from(2);
                     }
                 }

@@ -185,6 +185,10 @@ pub fn toolchain_parts(cfg: &Config) -> BTreeMap<String, String> {
         put("lean", fs::read_to_string(cfg.proofs.join("lean-toolchain")).unwrap_or_default());
         put("charon", file_id(&cfg.charon));
         put("aeneas", file_id(&cfg.aeneas));
+        if cfg.is_anneal() {
+            put("anneal", fs::read_link(cfg.proofs.join(crate::anneal::LINK)).map(|p| p.display().to_string()).unwrap_or_default());
+            put("anneal-rustc-capture", file_id(&cfg.anneal_capture));
+        }
     }
     parts
 }

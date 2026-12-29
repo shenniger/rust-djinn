@@ -665,13 +665,24 @@ pub fn check_files(files: &[PathBuf], shown: &dyn Fn(&Path) -> String) -> Result
 
 /// The lakefile `cargo djinn translate` writes, and nothing else: `require aeneas from "<path>"`
 /// (the path must resolve to `aeneas` when one is configured), `package «<name>» {}` and
-/// `@[default_target] lean_lib «<ns>» {}`. A lakefile is a Lean program Lake runs, so a
+/// `@[default_target] lean_lib «<ns>» {}`. With `anneal`, the Anneal backend's, which also
+/// requires the link `crate::anneal::LINK`: that link must lead to `anneal`. A lakefile is a Lean program Lake runs, so a
 /// different one is refused rather than run.
-pub fn check_lakefile(proofs: &Path, ns: &str, aeneas: Option<&Path>) -> Result<(), String> {
+pub fn check_lakefile(proofs: &Path, ns: &str, aeneas: Option<&Path>, anneal: Option<&Path>) -> Result<(), String> {
     let path = proofs.join("lakefile.lean");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let lines: Vec<&str> = text.lines().map(|l| l.trim_end()).filter(|l| !l.is_empty()).collect();
+    let mut lines: Vec<&str> = text.lines().map(|l| l.trim_end()).filter(|l| !l.is_empty()).collect();
     let bad = |why: &str| Err(format!("FAIL: lakefile.lean: {why}; it must be exactly what `cargo djinn translate` writes (import Lake / open Lake DSL / require aeneas from \"…\" / package «…» {{}} / @[default_target] lean_lib «{ns}» {{}})"));
+    if let Some(want) = anneal {
+        let link = crate::anneal::LINK;
+        if lines.get(3) != Some(&format!("require anneal from \"{link}\"").as_str()) {
+            return bad(&format!("no `require anneal from \"{link}\"` line"));
+        }
+        lines.remove(3);
+        if std::fs::read_link(proofs.join(link)).ok().as_deref() != Some(want) {
+            return Err(format!("FAIL: {link} does not lead to Anneal's library ({})", want.display()));
+        }
+    }
     if lines.len() != 5 || lines[0] != "import Lake" || lines[1] != "open Lake DSL" {
         return bad("unexpected content");
     }
@@ -1048,13 +1059,15 @@ mod tests {
         std::fs::create_dir_all(d.join("a")).unwrap();
         let w = |t: &str| std::fs::write(d.join("lakefile.lean"), t).unwrap();
         w("import Lake\nopen Lake DSL\n\nrequire aeneas from \"a\"\n\npackage «x-y» {}\n\n@[default_target] lean_lib «NS» {}\n");
-        assert!(check_lakefile(&d, "NS", Some(Path::new("a"))).is_ok());
-        assert!(check_lakefile(&d, "Other", None).is_err());
-        assert!(check_lakefile(&d, "NS", Some(Path::new("."))).is_err());
+        assert!(check_lakefile(&d, "NS", Some(Path::new("a")), None).is_ok());
+        assert!(check_lakefile(&d, "Other", None, None).is_err());
+        // Anneal's library: only where the backend put it
+        assert!(check_lakefile(&d, "NS", Some(Path::new("a")), Some(Path::new("a"))).is_err());
+        assert!(check_lakefile(&d, "NS", Some(Path::new(".")), None).is_err());
         w("import Lake\nopen Lake DSL\n\nrequire aeneas from \"a\"\n\npackage «x» {}\n\n@[default_target] lean_lib «NS» {}\n#eval 1\n");
-        assert!(check_lakefile(&d, "NS", None).is_err());
+        assert!(check_lakefile(&d, "NS", None, None).is_err());
         w("import Lake\nopen Lake DSL\nrequire aeneas from \"a\"\npackage «x» { moreLeanArgs := #[\"-Dx\"] }\n@[default_target] lean_lib «NS» {}\n");
-        assert!(check_lakefile(&d, "NS", None).is_err());
+        assert!(check_lakefile(&d, "NS", None, None).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

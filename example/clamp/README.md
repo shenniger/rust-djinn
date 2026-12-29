@@ -73,3 +73,16 @@ before them was stopped by its $6 spending limit and left nothing behind.
 ```sh
 cargo djinn optimize --cycles 2 --limit 5 --agent codex
 ```
+
+## With the Anneal backend
+
+`djinn/anneal/` holds a second solution and its proofs, of the MIR rustc makes from
+it ([ANNEAL.md](../../docs/implementation-notes/ANNEAL.md)). Lean stays the default:
+
+```sh
+cargo djinn verify --backend anneal
+DJINN_BACKEND=anneal cargo build
+```
+
+`count_negative` shows a loop over a slice: `count_loop` in
+`djinn/anneal/proofs/ClampDemo/Proofs.lean` is its invariant and induction.

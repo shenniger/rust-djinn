@@ -247,7 +247,7 @@ pub(crate) fn lake(proofs: &Path, writable: &[PathBuf], tmp_parent: &Path) -> Re
 
 /// What a Lean build of the project `proofs` reads besides the system: the project itself, its
 /// package cache (`.lake/packages`, a link to the shared cache) and the Aeneas backend its
-/// lakefile requires, each as the real directories behind any link (and the links among their
+/// lakefile requires (and the Anneal backend's library), each as the real directories behind any link (and the links among their
 /// packages), and git's configuration (Lake asks git about the packages).
 fn lean_reads(proofs: &Path) -> Vec<PathBuf> {
     let mut out = vec![proofs.to_path_buf()];
@@ -265,6 +265,8 @@ fn lean_reads(proofs: &Path) -> Vec<PathBuf> {
         roots.push(backend.join(".lake").join("packages"));
         roots.push(backend);
     }
+    // Anneal's library (`crate::anneal`): a link, checked by `leancheck::check_lakefile`
+    roots.push(proofs.join(crate::anneal::LINK));
     for r in roots {
         let Ok(c) = r.canonicalize() else { continue };
         for e in fs::read_dir(&c).into_iter().flatten().flatten() {

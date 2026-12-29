@@ -6,6 +6,7 @@ pub mod ast;
 pub mod cfg;
 pub mod check;
 pub mod emit;
+pub mod emit_anneal;
 pub mod emit_verus;
 pub mod lower;
 pub mod lower_verus;

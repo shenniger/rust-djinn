@@ -6,20 +6,27 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-12-09 01:09:30 UTC"
-unix_time = 1796778570
-duration_secs = 14
+time = "2026-12-29 20:44:57 UTC"
+unix_time = 1798577097
+duration_secs = 55
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:36b5b84d5ceebe60:6
-efd65b1e4bca3f5f djinn/proofs/ClampDemo.lean
-0e6385775ed84af1 djinn/proofs/ClampDemo/Proofs.lean
-b4c797f294953fac djinn/proofs/lake-manifest.json
-012c7315c5b0d374 djinn/proofs/lakefile.lean
-9e815189fac6df14 djinn/proofs/lean-toolchain
-ddf7e81c3dc72006 djinn/solution/mod.rs"""
+sha256v1:5699af229ee9af915138b85f79353d26dc466eddbe05187169478bea714724fc:13
+f1bd92a2e49979c9bd592609a15d7927109fe429424d0044e72790f8f15f497c Cargo.lock
+5ce005fbfcf7e431689e81aabe36b1c734fce520856f2227513a1c2fb78f4755 Cargo.toml
+b6e62b8971f049e44748a79b5271e828e94430d85fb729a52d94e5e01953d989 build.rs
+09c2286af1fad0e6616db37aa28a0fd1a689a4673b57ba1a820d8454ba989eec djinn/proofs/ClampDemo.lean
+c91885f33efd78dc51bf440344f1171409bf51b7c5fea211531eb73a34748c1d djinn/proofs/ClampDemo/Proofs.lean
+9f0e649d38fa569709e81bb50040f3cc1cb1e75fc2f1a85ee417c0de129fa5e0 djinn/proofs/lake-manifest.json
+6614235c17655e4f07264b13796c35d9cf9db3c0048740052282140fca2c1b3e djinn/proofs/lakefile.lean
+ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c djinn/proofs/lean-toolchain
+d4dfaa7cc157ababb386b421ab8616a66d41206b3b9f9e28d147cef908fde470 djinn/solution/mod.rs
+1e6302846cf8ce7dac13bdcc03569709acd1bab60e7ce46e6856e7cb4d9df13c src/bench.rs
+b2ef82f52fe248201c65307bb7af98d4026092db46be1fc531c3565b23e2e958 src/lib.rs
+642dcff81fc0c7d2f177b248c784dd1ece68f022600055e6459c86dd81a2a591 src/main.rs
+a8f912de0734c65324c8d14d6bbdd5f1ca11ba28b6c1e3f29a8021ddba6bc543 src/spec.rs"""
 backend = "lean"
 
 [[decl]]

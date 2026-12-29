@@ -2,11 +2,13 @@
 //! and by `rust-djinn-lsp`.
 
 pub mod agent;
+pub mod anneal;
 pub mod bench;
 pub mod config;
 pub mod expand;
 pub mod funsplit;
 pub mod guide;
+pub mod guide_anneal;
 pub mod guide_verus;
 pub mod held;
 pub mod jail;

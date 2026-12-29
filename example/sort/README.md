@@ -60,3 +60,18 @@ Both proofs were rewritten by the agent (the recursive `quicksort` is a
 `.djinnscratch/optimize.json`, and `cargo djinn status` shows the summary
 line. A Ctrl-C during a cycle stops the agent and restores the last
 verified checkpoint.
+
+## With the Anneal backend
+
+`djinn/anneal/` holds a second solution and its proofs, of the MIR rustc makes from
+it ([ANNEAL.md](../../docs/implementation-notes/ANNEAL.md)). Lean stays the default:
+
+```sh
+cargo djinn verify --backend anneal
+DJINN_BACKEND=anneal cargo build
+```
+
+It is an in-place selection sort, written and proved from scratch by one
+`implement` run (Claude Code, claude-opus-5-6: 14 m, 3 verifier calls, $4.58).
+`Proofs/VecMem.lean` and `Proofs/VecBorrow.lean` are about borrowing a slice from
+a `Vec` and writing to it, not about sorting.

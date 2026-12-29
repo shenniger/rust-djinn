@@ -15,4 +15,5 @@ namespace = "ClampDemo"
 aeneas_lean = "../../../../tools/aeneas/backends/lean"
 charon = "../../tools/aeneas/charon/bin/charon"
 aeneas = "../../tools/aeneas/bin/aeneas"
+anneal = "../../tools/anneal"   # for `--backend anneal`
 bench = "bench::workload"

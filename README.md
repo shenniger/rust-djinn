@@ -42,7 +42,8 @@ Specifications are `djinn! { … }` blocks in normal Rust crates; you can mix
 them freely with Rust functions. The generated implementations are plain Rust,
 compiled by `rustc`; the proofs are Lean 4 over the [Aeneas](https://github.com/AeneasVerif/aeneas)
 model of that Rust — or, with `cargo djinn --backend verus`, [Verus](https://github.com/verus-lang/verus)
-annotations and proofs on the Rust itself.
+annotations and proofs on the Rust itself, or, with `--backend anneal` (experimental), Lean proofs
+over the compiler's MIR in [Anneal](https://github.com/google/anneal)'s semantics.
 
 **Documentation:** the djinn book, at **[djinn.rs](https://djinn.rs/introduction.html)**. Its
 sources are in [docs/](docs/src/SUMMARY.md); to read it locally, build it with
@@ -53,7 +54,7 @@ sources are in [docs/](docs/src/SUMMARY.md); to read it locally, build it with
 - **Djinn by Example:** [docs/src/by-example.md](docs/src/by-example.md)
 - **Optimization:** [docs/src/optimization/index.md](docs/src/optimization/index.md)
 - **Language reference:** [docs/src/reference.md](docs/src/reference.md)
-- **Implementation notes** (the Verus backend, `no_std`, checked calls, the
+- **Implementation notes** (the Verus and Anneal backends, `no_std`, checked calls, the
   kernel audit, macros, modules, the `optimize` reference, specification-only
   extensions for stating an operational semantics):
   [docs/implementation-notes/](docs/implementation-notes/)
@@ -175,6 +176,8 @@ cargo build   compiles solution/mod.rs only if the verification report matches t
    specification to Verus `spec fn`s instead and generates a verification
    crate in which the obligations are pinned contracts and Verus verifies the
    implementation directly ([docs/implementation-notes/VERUS.md](docs/implementation-notes/VERUS.md)).
+   With `--backend anneal` it also captures the implementation's MIR, which the
+   correctness theorems are then about ([docs/implementation-notes/ANNEAL.md](docs/implementation-notes/ANNEAL.md)).
 3. `cargo djinn implement` runs an agent in a jail with `cargo djinn verify`
    as a tool: Claude models through Claude Code, or GPT models through Codex,
    billed to whichever subscription you already have. It writes
@@ -198,7 +201,7 @@ with Rust.
 
 ```
 docs/              the djinn book (mdBook: src/, theme/, book.toml)
-  implementation-notes/  OPTIMIZE.md, VERUS.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md, MODULES.md, SPEC_EXTENSIONS.md
+  implementation-notes/  OPTIMIZE.md, VERUS.md, ANNEAL.md, NO_STD.md, CHECKED_CALLS.md, KERNEL_AUDIT.md, MACROS.md, MODULES.md, SPEC_EXTENSIONS.md
 rust-djinn/        the tools (Cargo workspace)
   syntax/            parser, checks, lowering to Lean and to Verus, emitters
   macros/            the `djinn! { … }` macro
@@ -207,7 +210,8 @@ rust-djinn/        the tools (Cargo workspace)
 editors/           VS Code extension, Neovim config, a scripted LSP client
 example/           sort, clamp, sudoku, lz77 (from the paper), gzip, calib, choice, strmap,
                    checked-call (preconditions checked at the glue boundary),
-                   broken (what smoke-test catches), clamp-verus (clamp, verified with the Verus backend)
+                   broken (what smoke-test catches), clamp-verus (clamp, verified with the Verus backend);
+                   sort and clamp are also verified with the Anneal backend, in djinn/anneal/
 ```
 
 ## Status and limits

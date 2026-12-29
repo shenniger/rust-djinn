@@ -11,6 +11,7 @@
         - [2a: Aeneas and Lean](install/lean.md)
         - [2b: Verus](install/verus.md)
         - [2c: Aeneas and Rocq](install/rocq.md)
+        - [2d: Anneal](install/anneal.md)
     - [Step 3: A coding agent](install/step3-agent.md)
     - [Step 4 (optional): Your editor](install/step4-editor.md)
     - [Next steps](install/next-steps.md)

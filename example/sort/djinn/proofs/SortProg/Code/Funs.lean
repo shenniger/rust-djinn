@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace SortProg
 
 /-- [sortprog::solution::insert]:
-    Source: 'src/../djinn/solution/mod.rs' -/
+    Source: 'djinn/solution/mod.rs' -/
 def solution.insert
   (list : Slice Std.I32) (n : Std.Usize) (x : Std.I32) :
   Result (alloc.vec.Vec Std.I32)
@@ -40,7 +40,7 @@ def solution.insert
 partial_fixpoint
 
 /-- [sortprog::solution::sort_prefix]:
-    Source: 'src/../djinn/solution/mod.rs' -/
+    Source: 'djinn/solution/mod.rs' -/
 def solution.sort_prefix
   (list : Slice Std.I32) (n : Std.Usize) : Result (alloc.vec.Vec Std.I32) := do
   if n = 0#usize
@@ -54,7 +54,7 @@ def solution.sort_prefix
 partial_fixpoint
 
 /-- [sortprog::solution::sort]:
-    Source: 'src/../djinn/solution/mod.rs'
+    Source: 'djinn/solution/mod.rs'
     Visibility: public -/
 def solution.sort
   (v : alloc.vec.Vec Std.I32) : Result (alloc.vec.Vec Std.I32) := do
@@ -63,7 +63,7 @@ def solution.sort
   solution.sort_prefix s i
 
 /-- [sortprog::solution::max_prefix]:
-    Source: 'src/../djinn/solution/mod.rs' -/
+    Source: 'djinn/solution/mod.rs' -/
 def solution.max_prefix
   (list : Slice Std.I32) (n : Std.Usize) : Result Std.I32 := do
   if n <= 1#usize
@@ -78,7 +78,7 @@ def solution.max_prefix
 partial_fixpoint
 
 /-- [sortprog::solution::max]:
-    Source: 'src/../djinn/solution/mod.rs'
+    Source: 'djinn/solution/mod.rs'
     Visibility: public -/
 def solution.max (list : Slice Std.I32) : Result Std.I32 := do
   let i := Slice.len list

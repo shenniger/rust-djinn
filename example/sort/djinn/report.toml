@@ -6,20 +6,27 @@
 # Commit it with solution/ and proofs/.
 
 [run]
-time = "2026-12-09 00:44:30 UTC"
-unix_time = 1796777070
-duration_secs = 9
+time = "2026-12-29 20:45:33 UTC"
+unix_time = 1798577133
+duration_secs = 55
 pass = true
 stage = "done"
 errors = []
 evidence = """
-fnv1a64v2:43cd7532460a37db:6
-bb9ffbee0b9fe727 djinn/proofs/SortProg.lean
-1201010c93c756ee djinn/proofs/SortProg/Proofs.lean
-fae7568a60f6e36c djinn/proofs/lake-manifest.json
-66ce56deb25995e6 djinn/proofs/lakefile.lean
-9e815189fac6df14 djinn/proofs/lean-toolchain
-ac859098377eff1e djinn/solution/mod.rs"""
+sha256v1:0a33e42a4670d557d165ff4dfb17754c1719e344160ae2afdcf7bd720a1ea1d7:13
+87ee0827caf413884bd4d7c6adb9fb2231224e1d3e4ea4a8ff704a47fd51f94e Cargo.lock
+cc483c3b6a1f481c6978581c34d8d773414e54d69674fb54dbdd6d940e5b0b36 Cargo.toml
+f41c51a11cb2d60f6cc0979a39a86956650eff2047b3f5fc479b9ba7225254ff build.rs
+58eea153c8059341567d9f80d15bd1fa22995b8510ae0c6926a382637489b262 djinn/proofs/SortProg.lean
+746f9ba80ef7767572f816824853931db90e673995bba810ca6af62c86c51490 djinn/proofs/SortProg/Proofs.lean
+9ef44392255e9f1fc4148e71fd9b7f5719e0e5ad65c8d81bcba9469d2239ce98 djinn/proofs/lake-manifest.json
+07c180803f431e50e17a33856fb639a9b7335e6f8cb1c8018e930cc44c26e7da djinn/proofs/lakefile.lean
+ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c djinn/proofs/lean-toolchain
+2a8e2732214f285c6d18ffed263c60eef5ba0e7e71f821b3481452cd74959c8c djinn/solution/mod.rs
+885246bc7e0c7187d6e5eb238f05c8535457b2488bd5533b4c81c0f7608e11d5 src/bench.rs
+f45738e09100f0b15f7379f01ab55b7ce63d37650421f6d06498a6d172ecf0fd src/lib.rs
+22566cd2301d341c3d336a273c578220b107621792dd58232bbf0bc0aecf9c0a src/main.rs
+93bc05fb1f4c42046be37fd30fbb658ad1147e9fdd84f008aef5f684793e4dae src/spec.rs"""
 backend = "lean"
 
 [[decl]]

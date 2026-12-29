@@ -32,6 +32,17 @@ pub struct Config {
     pub verus_dir: PathBuf,
     /// The `verus` driver (`verus` in the metadata, `DJINN_VERUS`, or on `PATH`).
     pub verus: String,
+    /// The root of an Anneal checkout (`anneal`, `DJINN_ANNEAL`): the Anneal backend's Lean library.
+    pub anneal: Option<PathBuf>,
+    /// Anneal's `anneal-rustc-capture` (`anneal_capture`, `DJINN_ANNEAL_CAPTURE`, or on `PATH`).
+    pub anneal_capture: String,
+    /// The sysroot of the compiler the capture is built against (`anneal_sysroot`,
+    /// `DJINN_ANNEAL_SYSROOT`; otherwise rustup's).
+    pub anneal_sysroot: Option<PathBuf>,
+    /// Where the prebuilt libraries are (`DJINN_ANNEAL_CACHE`): `~/.cache/djinn/anneal`.
+    pub anneal_cache: PathBuf,
+    /// The Lean backend's project, whatever `backend` is (`proofs` is the backend's own).
+    pub lean_proofs: PathBuf,
     /// The crate's edition (`package.edition`), which the Verus project is
     /// verified under too.
     pub edition: String,
@@ -78,7 +89,7 @@ impl Config {
     /// `<crate>/.djinnscratch`: everything disposable — jails, job records,
     /// backups, the bench runner, Charon/Aeneas intermediates, the agent's
     /// guide. Self-ignoring for git. `djinn/` keeps only what is committed.
-    /// The Verus backend's runs keep theirs in `.djinnscratch/verus`, apart from Lean's.
+    /// The other backends' runs keep theirs in `.djinnscratch/verus` and `.djinnscratch/anneal`, apart from Lean's.
     pub fn state_dir(&self) -> PathBuf {
         let base = match &self.profile_subdir {
             Some(sub) => self.crate_dir.join(".djinnscratch").join(sub),
@@ -87,6 +98,7 @@ impl Config {
         match self.backend {
             Backend::Lean => base,
             Backend::Verus => base.join("verus"),
+            Backend::Anneal => base.join("anneal"),
         }
     }
     /// Extra Cargo feature arguments (`--no-default-features`, `--features ...`)
@@ -119,8 +131,8 @@ impl Config {
     pub fn translation_path(&self) -> PathBuf {
         self.state_dir().join("translation.json")
     }
-    /// The LLM-owned implementation: `<work_dir>/solution` (Lean) or
-    /// `<verus_dir>/solution` (Verus), included from `src/lib.rs` by
+    /// The LLM-owned implementation: `<work_dir>/solution` (Lean), `<verus_dir>/solution` (Verus)
+    /// or `<work_dir>/anneal/solution` (Anneal), included from `src/lib.rs` by
     /// `djinn::solution!();` (or, Lean only, `#[path = "../djinn/solution/mod.rs"] pub mod solution;`).
     pub fn solution_dir(&self) -> PathBuf {
         self.backend.solution_dir(&self.work_dir, &self.verus_dir)
@@ -146,11 +158,22 @@ impl Config {
     pub fn is_verus(&self) -> bool {
         self.backend == Backend::Verus
     }
+    pub fn is_anneal(&self) -> bool {
+        self.backend == Backend::Anneal
+    }
+    /// The backend's name in prompts: what the implementer proves its code correct against.
+    pub fn backend_title(&self) -> &'static str {
+        match self.backend {
+            Backend::Lean => "Aeneas",
+            Backend::Verus => "Verus",
+            Backend::Anneal => "Anneal",
+        }
+    }
     /// The proof project of the backend: the Lean project `proofs`, or the
     /// Verus project `verus_dir`.
     pub fn proof_root(&self) -> PathBuf {
         match self.backend {
-            Backend::Lean => self.proofs.clone(),
+            Backend::Lean | Backend::Anneal => self.proofs.clone(),
             Backend::Verus => self.verus_dir.clone(),
         }
     }
@@ -161,7 +184,7 @@ impl Config {
     /// `<verus>/src/proofs.rs`.
     pub fn proof_main(&self) -> PathBuf {
         match self.backend {
-            Backend::Lean => self.lean_dir().join("Proofs.lean"),
+            Backend::Lean | Backend::Anneal => self.lean_dir().join("Proofs.lean"),
             Backend::Verus => self.verus_dir.join("src").join("proofs.rs"),
         }
     }
@@ -172,7 +195,7 @@ impl Config {
     /// `<verus>/src/proofs/`.
     pub fn proof_helpers(&self) -> PathBuf {
         match self.backend {
-            Backend::Lean => self.lean_dir().join("Proofs"),
+            Backend::Lean | Backend::Anneal => self.lean_dir().join("Proofs"),
             Backend::Verus => self.verus_dir.join("src").join("proofs"),
         }
     }
@@ -186,7 +209,7 @@ impl Config {
     /// The generated file a declaration's obligations are stated in.
     pub fn obligations_file(&self) -> PathBuf {
         match self.backend {
-            Backend::Lean => self.lean_dir().join("Obligations.lean"),
+            Backend::Lean | Backend::Anneal => self.lean_dir().join("Obligations.lean"),
             Backend::Verus => self.verus_src().join("obligations.rs"),
         }
     }
@@ -339,15 +362,20 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         Some(p) => crate_dir.join(p),
         None => base_work_dir.join("proofs"),
     };
-    let proofs = match &profile_subdir {
+    let lean_proofs = match &profile_subdir {
         None => base_proofs.clone(),
         Some(_) => work_dir.join("proofs"),
     };
+    let proofs = if backend == Backend::Anneal { work_dir.join("anneal").join("proofs") } else { lean_proofs.clone() };
     // `aeneas_lean` in Cargo.toml is relative to the default Lean project
     // (`djinn/proofs/`); for a nested profile (`djinn/profiles/<p>/proofs/`),
     // resolve it against `base_proofs` so `lakefile.lean` still finds it.
     let aeneas_lean = get("aeneas_lean").or_else(|| env("DJINN_AENEAS_LEAN")).map(|p| {
-        if profile_subdir.is_some() && !Path::new(&p).is_absolute() {
+        if backend == Backend::Anneal && !Path::new(&p).is_absolute() {
+            // the same, for `djinn/anneal/proofs/`; still relative, since the lakefile (which the
+            // build gate fingerprints) holds it
+            relative(&base_proofs.join(&p), &proofs)
+        } else if profile_subdir.is_some() && !Path::new(&p).is_absolute() {
             let resolved = base_proofs.join(&p);
             resolved.canonicalize().unwrap_or(resolved).to_string_lossy().into_owned()
         } else {
@@ -376,6 +404,11 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         proofs,
         verus_dir,
         verus: abs_tool(&crate_dir, get("verus").or_else(|| env("DJINN_VERUS")).unwrap_or_else(|| "verus".into())),
+        anneal: get("anneal").map(|p| crate_dir.join(p)).or_else(|| env("DJINN_ANNEAL").filter(|v| !v.is_empty()).map(PathBuf::from)),
+        anneal_capture: abs_tool(&crate_dir, get("anneal_capture").or_else(|| env("DJINN_ANNEAL_CAPTURE")).unwrap_or_else(|| "anneal-rustc-capture".into())),
+        anneal_sysroot: get("anneal_sysroot").map(|p| crate_dir.join(p)).or_else(|| env("DJINN_ANNEAL_SYSROOT").filter(|v| !v.is_empty()).map(PathBuf::from)),
+        anneal_cache: env("DJINN_ANNEAL_CACHE").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env("HOME").unwrap_or_else(|| "/tmp".into())).join(".cache").join("djinn").join("anneal")),
+        lean_proofs,
         edition: toml.get("package").and_then(|p| p.get("edition")).and_then(|v| v.as_str()).unwrap_or("2021").to_string(),
         backend,
         work_dir,
@@ -397,6 +430,29 @@ pub fn load_config_with_features(manifest: &Path, backend: Option<Backend>, no_d
         crate_name,
         ns,
     })
+}
+
+/// `target` relative to the directory `from`, by their names alone (neither need exist).
+fn relative(target: &Path, from: &Path) -> String {
+    use std::path::Component as C;
+    let plain = |p: &Path| {
+        let mut v: Vec<std::ffi::OsString> = Vec::new();
+        for c in p.components() {
+            match c {
+                C::CurDir => {}
+                C::ParentDir if v.last().is_some_and(|l| l != ".." && l != "/") => {
+                    v.pop();
+                }
+                c => v.push(c.as_os_str().to_owned()),
+            }
+        }
+        v
+    };
+    let (t, f) = (plain(target), plain(from));
+    let n = t.iter().zip(&f).take_while(|(a, b)| a == b).count();
+    let mut out: Vec<String> = vec!["..".into(); f.len() - n];
+    out.extend(t[n..].iter().map(|c| c.to_string_lossy().into_owned()));
+    out.join("/")
 }
 
 /// A tool path given relative to the crate directory becomes absolute; a bare
@@ -440,6 +496,14 @@ pub fn id_time(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_paths() {
+        let r = |t: &str, f: &str| relative(Path::new(t), Path::new(f));
+        assert_eq!(r("/r/tools/aeneas", "/r/example/c/djinn/anneal/proofs"), "../../../../../tools/aeneas");
+        assert_eq!(r("/r/example/c/../../tools/a", "/r/example/c/djinn"), "../../../tools/a");
+        assert_eq!(r("/r/a/b", "/r/a"), "b");
+    }
 
     #[test]
     fn load_config_routes_non_default_feature_profiles() {

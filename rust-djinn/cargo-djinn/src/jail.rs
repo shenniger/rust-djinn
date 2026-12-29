@@ -172,7 +172,7 @@ pub(crate) fn jail_cargo_toml(cfg: &Config) -> Result<String, String> {
         }
     }
     if let Some(meta) = doc.get_mut("package").and_then(|p| p.get_mut("metadata")).and_then(|m| m.get_mut("djinn")).and_then(|d| d.as_table_mut()) {
-        for k in ["charon", "aeneas", "spec", "lake_packages", "verus", "expand"] {
+        for k in ["charon", "aeneas", "spec", "lake_packages", "verus", "expand", "anneal", "anneal_capture", "anneal_sysroot"] {
             if let Some(v) = meta.get_mut(k) {
                 absolutize(v, &cfg.crate_dir);
             }
@@ -245,6 +245,9 @@ pub fn create_with(cfg: &Config, id: &str, bin: &Path, extras: &JailExtras) -> R
             let jl = jproofs.join(".lake");
             fs::create_dir_all(&jl).map_err(|e| e.to_string())?;
             let _ = std::os::unix::fs::symlink(&real, jl.join("packages"));
+        }
+        if let (true, Ok(lib)) = (cfg.is_anneal(), fs::read_link(cfg.proofs.join(crate::anneal::LINK))) {
+            crate::anneal::make_link(&lib, &jproofs.join(crate::anneal::LINK))?;
         }
         // the project's own build artifacts (Spec, Code, Obligations oleans), so
         // that `lake env lean` works before the first `lake build`; Lake's trace
@@ -465,6 +468,9 @@ Shell commands allowed (by prefix; this list supersedes the one in `GUIDE.md`): 
         shell.join("`, `")
     )
 }
+/// The generated Lean files a jail gets afresh after every verify (besides `Code/`).
+const GENERATED: &[&str] = &["Spec.lean", "Obligations.lean", "Audit.lean"];
+
 /// Mark the non-owned files read-only (a reminder, not a security boundary).
 fn protect(cfg: &Config, jail: &Path) {
     for f in cfg.spec_sources() {
@@ -477,7 +483,7 @@ fn protect(cfg: &Config, jail: &Path) {
         }
     } else {
         let ld = jp.join(&cfg.ns);
-        for f in ["Spec.lean", "Obligations.lean", "Audit.lean"] {
+        for f in GENERATED.iter().chain(djinn_syntax::project::GENERATED_ANNEAL) {
             set_readonly(&ld.join(f), true);
         }
         set_readonly_tree(&ld.join("Code"), true);
@@ -586,7 +592,7 @@ pub fn sync_forward(cfg: &Config, jail: &Path) -> Result<(), String> {
         }
     } else {
         fs::create_dir_all(&jd).map_err(|e| e.to_string())?;
-        for f in ["Spec.lean", "Obligations.lean", "Audit.lean"] {
+        for f in GENERATED.iter().chain(if cfg.is_anneal() { djinn_syntax::project::GENERATED_ANNEAL } else { &[] }) {
             if ld.join(f).exists() {
                 unprotect_copy(&ld.join(f), &jd.join(f))?;
             }

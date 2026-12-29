@@ -320,7 +320,7 @@ fn mirrors(cfg: &Config, prog: &Program, lowered: &[Lowered], cx: &EmitCx, ambie
 
 /// `pub mod child;` lines (and inline intermediate modules) for the
 /// specification modules directly below `module`.
-fn child_modules(specs: &[SpecFile], module: Option<&str>) -> String {
+pub(crate) fn child_modules(specs: &[SpecFile], module: Option<&str>) -> String {
     let prefix = module.map(|m| format!("{m}::")).unwrap_or_default();
     // the relative paths of the spec modules below this one
     let below: Vec<Vec<String>> = specs

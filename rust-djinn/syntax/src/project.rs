@@ -387,6 +387,15 @@ mod tests {
         assert_eq!(module_of(c, Path::new("/c/spec/x.rs")), Some("x".into()));
     }
     #[test]
+    fn the_anneal_backend_has_its_own_directory() {
+        assert_eq!(Backend::parse("anneal").unwrap(), Backend::Anneal);
+        assert_eq!(Backend::Anneal.name(), "anneal");
+        assert!(Backend::Anneal.is_lean_project() && !Backend::Verus.is_lean_project());
+        let (c, w) = (Path::new("/c"), Path::new("djinn"));
+        let dirs: std::collections::BTreeSet<PathBuf> = Backend::ALL.iter().map(|b| b.solution_dir(c, w)).collect();
+        assert_eq!(dirs.len(), Backend::ALL.len());
+    }
+    #[test]
     fn merged() {
         let a = "djinn! { pub fn f(x: u32) -> y: u32 { y == g(x); } }".to_string();
         let b = "djinn! { pub fn g(x: u32) -> y: u32 { y == x; } }".to_string();
@@ -440,6 +449,12 @@ pub struct Evidence {
 /// The Lean files `cargo djinn translate` regenerates in `<proofs>/<ns>/`.
 pub const GENERATED_LEAN: &[&str] = &["Spec.lean", "Obligations.lean", "Statements.lean", "Audit.lean", "Vocab.lean", "Tables.lean"];
 
+/// The Lean files the Anneal backend generates in `<proofs>/<ns>/` besides `GENERATED_LEAN`: the
+/// captured MIR, the trusted vocabulary of `impl_correct` over it, the representations of the
+/// crate's own types, and the (proved) proof library. Only that backend skips them: in a Lean
+/// project a file of these names is the implementer's.
+pub const GENERATED_ANNEAL: &[&str] = &["Captured.lean", "Mir.lean", "Views.lean", "MirProof.lean"];
+
 /// The verifier a crate's proofs are written for. `cargo djinn` and the build
 /// gate must agree on it: `report.toml` records it (`run.backend`), and the
 /// gate fingerprints the proof project of that backend.
@@ -451,13 +466,23 @@ pub enum Backend {
     Lean,
     /// Verus, verifying the Rust itself: the proof project is `<work_dir>/verus`.
     Verus,
+    /// Lean 4 over the MIR `rustc` produces for the Rust, with Anneal's MIR semantics
+    /// (docs/implementation-notes/ANNEAL.md): the proof project, a Lean project like
+    /// `Lean`'s, is `<work_dir>/anneal/proofs`.
+    Anneal,
 }
 
 impl Backend {
+    pub const ALL: [Backend; 3] = [Backend::Lean, Backend::Verus, Backend::Anneal];
+    /// Are the proofs a Lean project (`Lean`, `Anneal`)?
+    pub fn is_lean_project(self) -> bool {
+        matches!(self, Backend::Lean | Backend::Anneal)
+    }
     pub fn parse(s: &str) -> Option<Backend> {
         match s.trim().to_lowercase().as_str() {
             "lean" | "aeneas" | "lean4" => Some(Backend::Lean),
             "verus" => Some(Backend::Verus),
+            "anneal" => Some(Backend::Anneal),
             _ => None,
         }
     }
@@ -465,6 +490,7 @@ impl Backend {
         match self {
             Backend::Lean => "lean",
             Backend::Verus => "verus",
+            Backend::Anneal => "anneal",
         }
     }
     /// The proof project's directory under the work directory.
@@ -472,6 +498,7 @@ impl Backend {
         match self {
             Backend::Lean => "proofs",
             Backend::Verus => "verus",
+            Backend::Anneal => "anneal/proofs",
         }
     }
     /// The implementer's Rust: `<work>/solution` for Lean, `<verus_dir>/solution`
@@ -480,6 +507,7 @@ impl Backend {
         match self {
             Backend::Lean => work.join("solution"),
             Backend::Verus => verus_dir.join("solution"),
+            Backend::Anneal => work.join("anneal").join("solution"),
         }
     }
     /// The verifier's report, next to the solution it certifies:
@@ -488,6 +516,7 @@ impl Backend {
         match self {
             Backend::Lean => work.join("report.toml"),
             Backend::Verus => verus_dir.join("report.toml"),
+            Backend::Anneal => work.join("anneal").join("report.toml"),
         }
     }
     /// The backend when no `--backend` is given: `DJINN_BACKEND`, else the
@@ -496,9 +525,10 @@ impl Backend {
     /// resolve it alike, so a crate compiles the solution its command meant.
     pub fn resolve(env: Option<&str>, meta: Option<&str>, work: &Path, verus_dir: &Path) -> Result<Backend, String> {
         match env.filter(|s| !s.trim().is_empty()).or(meta) {
-            Some(n) => Backend::parse(n).ok_or_else(|| format!("unknown backend `{n}`: use `lean` or `verus`")),
+            Some(n) => Backend::parse(n).ok_or_else(|| format!("unknown backend `{n}`: use `lean`, `verus` or `anneal`")),
             None if Backend::Lean.report_path(work, verus_dir).exists() => Ok(Backend::Lean),
             None if Backend::Verus.report_path(work, verus_dir).exists() => Ok(Backend::Verus),
+            None if Backend::Anneal.report_path(work, verus_dir).exists() => Ok(Backend::Anneal),
             None => Ok(Backend::Lean),
         }
     }
@@ -521,9 +551,9 @@ impl Backend {
     /// `src/proofs.rs` and `src/proofs/`.
     pub fn is_generated(self, proofs: &Path, ns: &str, p: &Path) -> bool {
         match self {
-            Backend::Lean => {
+            Backend::Lean | Backend::Anneal => {
                 let lean = proofs.join(ns);
-                p == proofs.join(".lake") || p == lean.join("Code") || p == lean.join("Deps") || (p.parent() == Some(lean.as_path()) && GENERATED_LEAN.iter().any(|g| p.file_name().is_some_and(|n| n == *g)))
+                (self == Backend::Anneal && p.parent() == Some(lean.as_path()) && GENERATED_ANNEAL.iter().any(|g| p.file_name().is_some_and(|n| n == *g))) || p == proofs.join(".lake") || p == lean.join("Code") || p == lean.join("Deps") || (p.parent() == Some(lean.as_path()) && GENERATED_LEAN.iter().any(|g| p.file_name().is_some_and(|n| n == *g)))
             }
             Backend::Verus => {
                 let src = proofs.join("src");

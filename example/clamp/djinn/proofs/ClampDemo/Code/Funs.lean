@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace ClampDemo
 
 /-- [clampdemo::solution::clamp]:
-    Source: 'src/../djinn/solution/mod.rs'
+    Source: 'djinn/solution/mod.rs'
     Visibility: public -/
 def solution.clamp
   (x : Std.I32) (lo : Std.I32) (hi : Std.I32) : Result Std.I32 := do
@@ -33,7 +33,7 @@ def solution.clamp
        else ok x
 
 /-- [clampdemo::solution::count_negative]: loop body 0:
-    Source: 'src/../djinn/solution/mod.rs'
+    Source: 'djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
 def solution.count_negative_loop.body
@@ -52,7 +52,7 @@ def solution.count_negative_loop.body
   else ok (done count)
 
 /-- [clampdemo::solution::count_negative]: loop 0:
-    Source: 'src/../djinn/solution/mod.rs'
+    Source: 'djinn/solution/mod.rs'
     Visibility: public -/
 @[rust_loop]
 def solution.count_negative_loop
@@ -64,14 +64,14 @@ def solution.count_negative_loop
     (count, i)
 
 /-- [clampdemo::solution::count_negative]:
-    Source: 'src/../djinn/solution/mod.rs'
+    Source: 'djinn/solution/mod.rs'
     Visibility: public -/
 @[reducible]
 def solution.count_negative (v : Slice Std.I32) : Result Std.Usize := do
   solution.count_negative_loop v 0#usize 0#usize
 
 /-- [clampdemo::solution::min]:
-    Source: 'src/../djinn/solution/mod.rs'
+    Source: 'djinn/solution/mod.rs'
     Visibility: public -/
 def solution.min (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   if a <= b
@@ -79,7 +79,7 @@ def solution.min (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   else ok b
 
 /-- [clampdemo::solution::max]:
-    Source: 'src/../djinn/solution/mod.rs'
+    Source: 'djinn/solution/mod.rs'
     Visibility: public -/
 def solution.max (a : Std.I32) (b : Std.I32) : Result Std.I32 := do
   if a >= b

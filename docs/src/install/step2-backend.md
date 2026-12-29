@@ -33,6 +33,15 @@ to an existing Rocq library (CompCert, say) in your specifications. No
 `optimize` or smoke-test yet.
 
 </div>
+<div>
+
+### [2d: Anneal](anneal.md)
+
+**Experimental.** Lean proofs about the MIR the Rust compiler makes from your
+code, which also rule out undefined behavior. A smaller language and harder
+proofs.
+
+</div>
 </div>
 
 **If you're not sure, pick Aeneas + Lean.** You can add another backend later
